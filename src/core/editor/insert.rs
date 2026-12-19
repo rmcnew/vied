@@ -6,8 +6,10 @@
 
 use std::num::NonZeroUsize;
 
+use crate::core::buffer::{BufferId, Revision};
 use crate::core::edit::word::{BLANK, class};
 use crate::core::edit::{Action, InsertEntry, Mode, NormalCommand, PutStyle};
+use crate::core::event::ListedEntry;
 use crate::core::keymap::{Key, KeyInput};
 use crate::core::options::OptionId;
 use crate::core::registers::{RegisterKind, RegisterName};
@@ -16,6 +18,7 @@ use crate::core::text::{
     first_non_blank, next_grapheme_boundary, prev_grapheme_boundary,
 };
 
+use super::cmdcomplete::{FileQuery, ListingTarget};
 use super::operator::{indent_of, make_indent};
 use super::visual::{insert_point, str_width};
 use super::{END_OF_LINE, Editor};
@@ -68,6 +71,8 @@ enum Pending {
     },
     /// `<C-g>`.
     CtrlG,
+    /// `<C-x>` (`:help i_CTRL-X`).
+    CtrlX,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +115,26 @@ struct Completion {
     backward: bool,
 }
 
+/// A `<C-x><C-f>` waiting for its directory listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FileCompletionWait {
+    buffer: BufferId,
+    revision: Revision,
+    cursor: Position,
+    /// Where the file name starts.
+    start: ByteCol,
+    original: String,
+    query: FileQuery,
+}
+
+/// The message when `<C-x><C-f>` finds nothing.
+const FILE_COMPLETION_FAILED: &str = "-- File name completion (^F^N^P) Pattern not found";
+
+/// Returns `true` for a character of a file name, as the default Unix 'isfname' has it.
+fn is_file_name_char(c: char) -> bool {
+    c.is_alphanumeric() || "/.-_+,#$%~=".contains(c)
+}
+
 /// The completion popup, for drawing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompletionMenu<'a> {
@@ -122,6 +147,20 @@ pub struct CompletionMenu<'a> {
 }
 
 impl Editor {
+    /// Returns `true` if mappings apply to `key` in Insert mode: not to the key after
+    /// `<C-v>`, `<C-r>`, or `<C-g>`, nor to the keys of the `<C-x>` submodes after `<C-x>`
+    /// (Vim's `at_ins_compl_key()`).
+    pub(super) fn insert_maps_key(&self, key: KeyInput) -> bool {
+        let Some(session) = self.insert.as_ref() else {
+            return true;
+        };
+        match session.pending {
+            Pending::None => true,
+            Pending::CtrlX => !is_ctrl_x_key(key),
+            Pending::Register(_) | Pending::Literal { .. } | Pending::CtrlG => false,
+        }
+    }
+
     /// Returns the completion popup, while keyword completion is active.
     #[must_use]
     pub fn completion_menu(&self) -> Option<CompletionMenu<'_>> {
@@ -136,7 +175,7 @@ impl Editor {
 
     /// `i a I A gI o O gi R` (`:help inserting`).
     pub(super) fn start_insert(&mut self, entry: InsertEntry, count: Option<NonZeroUsize>) {
-        if !self.check_read() {
+        if !self.check_modifiable() {
             return;
         }
         let n = count.map_or(1, NonZeroUsize::get);
@@ -337,6 +376,17 @@ impl Editor {
                 }
                 return;
             }
+            // `<C-x><C-f>` completes file names; `<C-x><C-n>` and `<C-x><C-p>` complete
+            // keywords as `<C-n>` and `<C-p>` do. Any other key ends the submode and is
+            // handled as usual.
+            Pending::CtrlX => {
+                if key == KeyInput::ctrl('f') {
+                    self.record_insert_key(key);
+                    self.end_completion();
+                    self.start_file_completion();
+                    return;
+                }
+            }
         }
         if self.completion_key(key) {
             return;
@@ -385,6 +435,10 @@ impl Editor {
             }),
             Key::Char('r') if ctrl => self.set_pending(Pending::Register(RegisterInsert::Typed)),
             Key::Char('g') if ctrl => self.set_pending(Pending::CtrlG),
+            Key::Char('x') if ctrl => {
+                self.set_pending(Pending::CtrlX);
+                self.info("-- ^X mode (^F^N^P)");
+            }
             Key::Char('a') if ctrl => self.insert_last_inserted(false),
             Key::Char('@') if ctrl => self.insert_last_inserted(true),
             Key::Char(' ') if ctrl => self.insert_last_inserted(true),
@@ -935,11 +989,22 @@ impl Editor {
         }
     }
 
-    /// What 'backspace' allows.
+    /// What 'backspace' allows; `nostop` allows what `start` does.
     fn backspace_allows(&self, item: &str) -> bool {
         self.list_option(OptionId::Backspace).iter().any(|i| {
-            i == item || (i == "2" || i == "3") && matches!(item, "indent" | "eol" | "start")
+            i == item
+                || (i == "2" || i == "3") && matches!(item, "indent" | "eol" | "start")
+                || i == "nostop" && item == "start"
         })
+    }
+
+    /// Whether `<C-w>` and `<C-u>` stop once at the start of the insert: unless 'backspace'
+    /// holds `nostop` (`:help 'backspace'`).
+    fn stops_at_insert_start(&self) -> bool {
+        !self
+            .list_option(OptionId::Backspace)
+            .iter()
+            .any(|i| i == "nostop")
     }
 
     fn insert_backspace(&mut self) {
@@ -1154,7 +1219,8 @@ impl Editor {
             }
         }
         // Stop at the start of the insert first, unless already there.
-        if session.start.line == cursor.line
+        if self.stops_at_insert_start()
+            && session.start.line == cursor.line
             && cursor.col > session.start.col
             && col < session.start.col.get()
         {
@@ -1182,7 +1248,10 @@ impl Editor {
         } else {
             indent
         };
-        let col = if session.start.line == cursor.line && cursor.col > session.start.col {
+        let col = if self.stops_at_insert_start()
+            && session.start.line == cursor.line
+            && cursor.col > session.start.col
+        {
             session.start.col.get()
         } else if cursor.col.get() > indent {
             if cursor <= session.start && !self.backspace_allows("start") {
@@ -1292,67 +1361,20 @@ impl Editor {
 
     /// `<C-v>`: the next key is inserted literally, or a character code is read
     /// (`:help i_CTRL-V_digit`).
-    fn literal_key(&mut self, key: KeyInput, radix: u32, mut digits: String, max: usize) {
-        if radix == 0 {
-            let (radix, max) = match key.plain_char() {
-                Some('x' | 'X') => (16, 2),
-                Some('u') => (16, 4),
-                Some('U') => (16, 8),
-                Some('o' | 'O') => (8, 3),
-                Some(c) if c.is_ascii_digit() => {
-                    self.set_pending(Pending::Literal {
-                        radix: 10,
-                        digits: c.to_string(),
-                        max: 3,
-                    });
-                    return;
-                }
-                _ => {
-                    let text = literal_text(key);
-                    self.insert_text(&text);
-                    return;
-                }
-            };
-            self.set_pending(Pending::Literal {
-                radix,
-                digits: String::new(),
-                max,
-            });
-            return;
-        }
-        let digit = key.plain_char().filter(|c| c.is_digit(radix));
-        if let Some(d) = digit {
-            digits.push(d);
-            let value = u32::from_str_radix(&digits, radix).unwrap_or(0);
-            let full = digits.len() >= max || (radix == 10 && value * 10 > 255);
-            if !full {
+    fn literal_key(&mut self, key: KeyInput, radix: u32, digits: String, max: usize) {
+        match literal_step(key, radix, digits, max) {
+            LiteralStep::More { radix, digits, max } => {
                 self.set_pending(Pending::Literal { radix, digits, max });
-                return;
             }
-            if let Some(c) = char::from_u32(value) {
-                self.insert_text(&c.to_string());
+            LiteralStep::Done(text, then) => {
+                if !text.is_empty() {
+                    self.insert_text(&text);
+                }
+                if let Some(key) = then {
+                    self.insert_key(key);
+                }
             }
-            return;
         }
-        // A non-digit ends the code; it is then handled as a key of its own.
-        if !digits.is_empty()
-            && let Some(c) = u32::from_str_radix(&digits, radix)
-                .ok()
-                .and_then(char::from_u32)
-        {
-            self.insert_text(&c.to_string());
-        }
-        if digits.is_empty() && radix != 10 {
-            // `<C-v>x` with no digits inserts the letter.
-            let letter = match (radix, max) {
-                (16, 2) => "x",
-                (16, 4) => "u",
-                (16, 8) => "U",
-                _ => "o",
-            };
-            self.insert_text(letter);
-        }
-        self.insert_key(key);
     }
 
     /// `<C-r>{register}` and its forms (`:help i_CTRL-R`).
@@ -2026,7 +2048,8 @@ impl Editor {
         if let Some(session) = self.insert.as_mut() {
             // Drop the completion keys recorded and replay the word instead.
             while session.keys.last().is_some_and(|k| {
-                k.modifiers().ctrl && matches!(k.code(), Key::Char('n' | 'p' | 'e' | 'y'))
+                k.modifiers().ctrl
+                    && matches!(k.code(), Key::Char('n' | 'p' | 'e' | 'y' | 'x' | 'f'))
             }) {
                 session.keys.pop();
             }
@@ -2039,6 +2062,83 @@ impl Editor {
             }
             session.typed.push_str(&word);
         }
+        self.redraw = true;
+    }
+
+    /// `<C-x><C-f>` (`:help i_CTRL-X_CTRL-F`): completes the file name before the cursor,
+    /// relative to the current directory, once the file service has listed its directory.
+    fn start_file_completion(&mut self) {
+        let cursor = self.window.cursor();
+        let Some(buf) = self.current_buffer() else {
+            return;
+        };
+        let (buffer, revision) = (buf.id(), buf.revision());
+        let Some(line) = buf.text().line(cursor.line).map(|l| l.to_string()) else {
+            return;
+        };
+        let before = line.get(..cursor.col.get()).unwrap_or("");
+        let start = before
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| is_file_name_char(c))
+            .last()
+            .map_or(before.len(), |(i, _)| i);
+        let original = before.get(start..).unwrap_or("").to_string();
+        let query = FileQuery::new(&original, false);
+        let dir = if query.dir.is_empty() {
+            "."
+        } else {
+            query.dir.as_str()
+        };
+        let Ok(location) = self.locate(dir) else {
+            self.error(FILE_COMPLETION_FAILED);
+            return;
+        };
+        let wait = FileCompletionWait {
+            buffer,
+            revision,
+            cursor,
+            start: ByteCol::new(start),
+            original,
+            query,
+        };
+        self.request_listing(location, ListingTarget::Insert(wait));
+    }
+
+    /// The listing for `<C-x><C-f>` arrived: its matches replace the file name, if the
+    /// buffer and the cursor did not change since it was asked for.
+    pub(super) fn file_completion_listed(
+        &mut self,
+        wait: FileCompletionWait,
+        entries: Option<Vec<ListedEntry>>,
+    ) {
+        let unchanged = self.mode.is_insert()
+            && self.insert.as_ref().is_some_and(|s| s.completion.is_none())
+            && self.window.buffer() == wait.buffer
+            && self.window.cursor() == wait.cursor
+            && self.current_buffer().map(|b| b.revision()) == Some(wait.revision);
+        if !unchanged {
+            return;
+        }
+        let names = entries.map(|e| wait.query.matches(&e)).unwrap_or_default();
+        if names.is_empty() {
+            self.error(FILE_COMPLETION_FAILED);
+            return;
+        }
+        let matches = names
+            .iter()
+            .map(|name| format!("{}{name}", wait.query.dir))
+            .collect();
+        if let Some(session) = self.insert.as_mut() {
+            session.completion = Some(Completion {
+                start: wait.start,
+                original: wait.original,
+                matches,
+                selected: None,
+                backward: false,
+            });
+        }
+        self.set_completion(Some(0));
         self.redraw = true;
     }
 }
@@ -2102,8 +2202,85 @@ fn collect_completions(
     matches
 }
 
-/// The text `<C-v>` inserts for a key.
-fn literal_text(key: KeyInput) -> String {
+/// What a key typed after `<C-v>` does, in Insert mode and on the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LiteralStep {
+    /// More digits of a character code may follow.
+    More {
+        radix: u32,
+        digits: String,
+        max: usize,
+    },
+    /// The text to insert, and then a key to handle as a key of its own: the non-digit that
+    /// ended a code.
+    Done(String, Option<KeyInput>),
+}
+
+/// Takes the key after `<C-v>` (`radix` 0) or a key after some digits of a code
+/// (`:help i_CTRL-V_digit`): up to three decimal digits up to 255, `x` and two hex digits,
+/// `u` and four, `U` and eight, or `o` and three octal digits; any other key goes in
+/// literally.
+pub(super) fn literal_step(
+    key: KeyInput,
+    radix: u32,
+    mut digits: String,
+    max: usize,
+) -> LiteralStep {
+    if radix == 0 {
+        let (radix, max) = match key.plain_char() {
+            Some('x' | 'X') => (16, 2),
+            Some('u') => (16, 4),
+            Some('U') => (16, 8),
+            Some('o' | 'O') => (8, 3),
+            Some(c) if c.is_ascii_digit() => {
+                return LiteralStep::More {
+                    radix: 10,
+                    digits: c.to_string(),
+                    max: 3,
+                };
+            }
+            _ => return LiteralStep::Done(literal_text(key), None),
+        };
+        return LiteralStep::More {
+            radix,
+            digits: String::new(),
+            max,
+        };
+    }
+    let digit = key.plain_char().filter(|c| c.is_digit(radix));
+    if let Some(d) = digit {
+        digits.push(d);
+        let value = u32::from_str_radix(&digits, radix).unwrap_or(0);
+        let full = digits.len() >= max || (radix == 10 && value * 10 > 255);
+        if !full {
+            return LiteralStep::More { radix, digits, max };
+        }
+        let text = char::from_u32(value).map(String::from).unwrap_or_default();
+        return LiteralStep::Done(text, None);
+    }
+    // A non-digit ends the code; it is then handled as a key of its own.
+    let mut text = String::new();
+    if !digits.is_empty()
+        && let Some(c) = u32::from_str_radix(&digits, radix)
+            .ok()
+            .and_then(char::from_u32)
+    {
+        text.push(c);
+    }
+    if digits.is_empty() && radix != 10 {
+        // `<C-v>x` with no digits inserts the letter.
+        text.push_str(match (radix, max) {
+            (16, 2) => "x",
+            (16, 4) => "u",
+            (16, 8) => "U",
+            _ => "o",
+        });
+    }
+    LiteralStep::Done(text, Some(key))
+}
+
+/// The text a key stands for when it is inserted literally (`:help i_CTRL-V`).
+pub(super) fn literal_text(key: KeyInput) -> String {
     let ctrl = key.modifiers().ctrl;
     match key.code() {
         Key::Char(c) if ctrl => {
@@ -2131,6 +2308,17 @@ fn literal_key_for(c: char) -> KeyInput {
         '\t' => KeyInput::key(Key::Tab),
         c => KeyInput::char(c),
     }
+}
+
+/// Returns `true` for the keys that `<C-x>` gives a meaning (Vim's `vim_is_ctrl_x_key()` for
+/// `CTRL_X_NOT_DEFINED_YET`).
+fn is_ctrl_x_key(key: KeyInput) -> bool {
+    let key = key.simplified();
+    if key == KeyInput::key(Key::Tab) || key == KeyInput::char('s') {
+        return true;
+    }
+    key.modifiers() == crate::core::keymap::Modifiers::CTRL
+        && matches!(key.code(), Key::Char(c) if "xyelf]idpntvquoskz".contains(c))
 }
 
 #[cfg(test)]

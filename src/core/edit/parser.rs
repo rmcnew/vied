@@ -7,7 +7,7 @@
 
 use super::{
     Action, Count, FindKind, InsertEntry, Motion, MotionKind, NormalCommand, Operator, PutStyle,
-    Scroll, Target, TextObject, TextObjectKind, VisualKind,
+    Scroll, Side, Target, TextObject, TextObjectKind, VisualKind, WindowCommand,
 };
 use crate::core::keymap::{Key, KeyInput};
 use crate::core::registers::RegisterName;
@@ -58,6 +58,9 @@ enum State {
     TextObject {
         inner: bool,
     },
+    /// After `CTRL-W`: the count before it is in `operator_count`, the count after it in
+    /// `count`, and the two multiply, as in Vim.
+    Window,
 }
 
 /// The Normal-mode command parser.
@@ -109,6 +112,21 @@ impl NormalParser {
     #[must_use]
     pub fn operator_pending(&self) -> bool {
         self.operator.is_some()
+    }
+
+    /// Returns `true` if the next key starts a command, an operator's motion, or a count, so
+    /// that mappings apply to it. A key that completes a command (the character after `f`,
+    /// the register after `"`, the second key of `gg`) is never mapped (`:help map-overview`).
+    #[must_use]
+    pub fn takes_mapped_key(&self) -> bool {
+        self.state == State::Start
+    }
+
+    /// Returns `true` while a count is being typed, when `0` belongs to it and is not mapped
+    /// (Vim's `no_zero_mapping`).
+    #[must_use]
+    pub fn counting(&self) -> bool {
+        self.count.is_some()
     }
 
     /// Forgets a partly typed command.
@@ -171,6 +189,7 @@ impl NormalParser {
                 Some(kind) => self.text_object(TextObject { kind, inner }, context),
                 None => ParseStep::Invalid,
             },
+            State::Window => self.window(key),
         };
         match step {
             ParseStep::Pending => {}
@@ -215,6 +234,9 @@ impl NormalParser {
             (Key::Tab, false) if self.operator.is_none() && !visual => {
                 self.complete_action(Action::JumpNewer)
             }
+            (Key::F(1), false) if self.operator.is_none() && !visual => {
+                self.complete_action(Action::Help)
+            }
             (Key::Char(c), true) => self.start_ctrl(c, context),
             _ => ParseStep::Invalid,
         }
@@ -245,7 +267,50 @@ impl NormalParser {
             'g' if !visual => self.complete_action(Action::FileInfo),
             'o' if !visual => self.complete_action(Action::JumpOlder),
             'i' if !visual => self.complete_action(Action::JumpNewer),
+            '^' if !visual => self.complete_action(Action::Alternate),
+            ']' if !visual => self.complete_action(Action::JumpToTag),
+            't' if !visual => self.complete_action(Action::PopTag),
+            'z' => self.complete_action(Action::Suspend),
+            'w' => {
+                self.operator_count = self.count.take();
+                self.wait(State::Window)
+            }
             _ => ParseStep::Invalid,
+        }
+    }
+
+    /// The key after `CTRL-W` (`:help CTRL-W`), or a digit of the count typed after it.
+    fn window(&mut self, key: KeyInput) -> ParseStep {
+        if let Some(digit) = key.plain_char().and_then(|c| c.to_digit(10))
+            && (digit != 0 || self.count.is_some())
+        {
+            let n = self.count.unwrap_or(0);
+            self.count = Some(
+                n.saturating_mul(10)
+                    .saturating_add(digit as usize)
+                    .min(MAX_COUNT),
+            );
+            return ParseStep::Pending;
+        }
+        let ctrl = key.modifiers().ctrl && !key.modifiers().alt;
+        let command = match (key.code(), ctrl) {
+            (Key::Up, false) => Some(WindowCommand::Go(Side::Top)),
+            (Key::Down, false) => Some(WindowCommand::Go(Side::Bottom)),
+            (Key::Left | Key::Backspace, false) => Some(WindowCommand::Go(Side::Left)),
+            (Key::Right, false) => Some(WindowCommand::Go(Side::Right)),
+            // `CTRL-W CTRL-C` cancels, as `CTRL-C` always does.
+            (Key::Char('c'), true) => None,
+            (Key::Char(c), true) if c.is_ascii_lowercase() || c == '^' || c == '_' => {
+                WindowCommand::from_key(c)
+            }
+            (Key::Char(c), false) if key.modifiers().is_empty() || !c.is_ascii_alphabetic() => {
+                WindowCommand::from_key(c)
+            }
+            _ => None,
+        };
+        match command {
+            Some(command) => self.complete_action(Action::Window(command)),
+            None => ParseStep::Invalid,
         }
     }
 
@@ -290,6 +355,18 @@ impl NormalParser {
             'H' => Some(Motion::ScreenTop),
             'M' => Some(Motion::ScreenMiddle),
             'L' => Some(Motion::ScreenBottom),
+            '/' => Some(Motion::Search { forward: true }),
+            '?' => Some(Motion::Search { forward: false }),
+            'n' => Some(Motion::SearchNext { reverse: false }),
+            'N' => Some(Motion::SearchNext { reverse: true }),
+            '*' => Some(Motion::SearchWord {
+                forward: true,
+                whole: true,
+            }),
+            '#' => Some(Motion::SearchWord {
+                forward: false,
+                whole: true,
+            }),
             _ => None,
         };
         if let Some(motion) = motion {
@@ -318,7 +395,7 @@ impl NormalParser {
             };
         }
         if visual {
-            return self.start_visual(c);
+            return self.start_visual(c, context.visual == Some(VisualKind::Block));
         }
         if let Some(operator) = operator_key(c) {
             return self.set_operator(operator);
@@ -359,12 +436,14 @@ impl NormalParser {
             'v' => Action::Visual(VisualKind::Char),
             'V' => Action::Visual(VisualKind::Line),
             ':' => Action::CommandLine,
+            '&' => Action::SubstituteRepeat,
+            'K' => Action::Keyword,
             _ => return ParseStep::Invalid,
         };
         self.complete_action(action)
     }
 
-    fn start_visual(&mut self, c: char) -> ParseStep {
+    fn start_visual(&mut self, c: char, block: bool) -> ParseStep {
         let operator = match c {
             'd' | 'x' => Some(Operator::Delete),
             'c' | 's' => Some(Operator::Change),
@@ -372,6 +451,7 @@ impl NormalParser {
             '<' => Some(Operator::ShiftLeft),
             '>' => Some(Operator::ShiftRight),
             '=' => Some(Operator::Indent),
+            '!' => Some(Operator::Filter),
             '~' => Some(Operator::ToggleCase),
             'u' => Some(Operator::Lowercase),
             'U' => Some(Operator::Uppercase),
@@ -387,8 +467,13 @@ impl NormalParser {
             'r' => return self.wait(State::ReplaceChar),
             'm' => return self.wait(State::SetMark),
             'z' => return self.wait(State::Z),
-            // Linewise forms (`:help v_D`, `v_X`, `v_Y`, `v_C`, `v_S`, `v_R`); in a block,
-            // `D` and `C` act up to the end of each line.
+            // Linewise forms (`:help v_D`, `v_X`, `v_Y`, `v_C`, `v_S`, `v_R`), as Vim's
+            // v_visop() and nv_Replace() make them: in a block, `D` and `C` act up to the end
+            // of each line and `X` and `Y` on the block, while `S` and `R` stay linewise.
+            'D' if block => return self.visual_to_line_end(Operator::Delete),
+            'C' if block => return self.visual_to_line_end(Operator::Change),
+            'X' if block => return self.visual_operator(Operator::Delete),
+            'Y' if block => return self.visual_operator(Operator::Yank),
             'D' | 'X' => return self.visual_linewise(Operator::Delete),
             'Y' => return self.visual_linewise(Operator::Yank),
             'C' | 'S' | 'R' => return self.visual_linewise(Operator::Change),
@@ -439,6 +524,16 @@ impl NormalParser {
             'g' => Some(Motion::FirstLine),
             'e' => Some(Motion::WordEndBackward { big: false }),
             'E' => Some(Motion::WordEndBackward { big: true }),
+            '*' => Some(Motion::SearchWord {
+                forward: true,
+                whole: false,
+            }),
+            '#' => Some(Motion::SearchWord {
+                forward: false,
+                whole: false,
+            }),
+            'd' => Some(Motion::Declaration { global: false }),
+            'D' => Some(Motion::Declaration { global: true }),
             _ => None,
         };
         if let Some(motion) = motion {
@@ -477,6 +572,9 @@ impl NormalParser {
             '+' => Action::UndoNewer,
             ';' => Action::ChangeOlder,
             ',' => Action::ChangeNewer,
+            '&' => Action::SubstituteAll,
+            't' => Action::TabNext,
+            'T' => Action::TabPrevious,
             _ => return ParseStep::Invalid,
         };
         self.complete_action(action)
@@ -657,6 +755,14 @@ impl NormalParser {
         self.operator_target(Target::Selection)
     }
 
+    /// `D` and `C` on a Visual block: the block is extended to the end of every line, which
+    /// a blockwise force on the selection stands for.
+    fn visual_to_line_end(&mut self, operator: Operator) -> ParseStep {
+        self.operator = Some(operator);
+        self.force = Some(MotionKind::Blockwise);
+        self.operator_target(Target::Selection)
+    }
+
     fn complete_action(&mut self, action: Action) -> ParseStep {
         if self.operator.is_some() {
             return ParseStep::Invalid;
@@ -669,10 +775,13 @@ impl NormalParser {
     }
 }
 
-/// Maps keys that terminals send for the same thing to one form: `<C-[>` is `<Esc>`.
+/// Maps keys that terminals send for the same thing to one form: `<C-[>` is `<Esc>`, and
+/// `<C-6>` is `<C-^>` (`:help CTRL-^`), as terminals send `<C-^>` for both.
 fn canonical(key: KeyInput) -> KeyInput {
     if key == KeyInput::ctrl('[') {
         KeyInput::key(Key::Esc)
+    } else if key == KeyInput::ctrl('6') {
+        KeyInput::ctrl('^')
     } else {
         key
     }
@@ -695,6 +804,7 @@ fn operator_key(c: char) -> Option<Operator> {
         '<' => Some(Operator::ShiftLeft),
         '>' => Some(Operator::ShiftRight),
         '=' => Some(Operator::Indent),
+        '!' => Some(Operator::Filter),
         _ => None,
     }
 }

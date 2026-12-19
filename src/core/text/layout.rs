@@ -99,6 +99,20 @@ pub fn line_width(line: RopeSlice<'_>, tabstop: usize) -> usize {
 pub fn wrapped_rows(line: RopeSlice<'_>, tabstop: usize, width: usize, max_rows: usize) -> usize {
     let width = width.max(1);
     let max_rows = max_rows.max(1);
+    // Printable ASCII, the most common text, takes one cell a byte: no need to lay it out.
+    let printable = line
+        .chunks()
+        .all(|chunk| chunk.bytes().all(|b| (0x20..0x7f).contains(&b)));
+    if printable {
+        let len = line.len_bytes();
+        let rows = if len == 0 { 1 } else { (len - 1) / width + 1 };
+        return rows.min(max_rows);
+    }
+    laid_out_rows(line, tabstop, width, max_rows)
+}
+
+/// [`wrapped_rows`] by laying out every cell.
+fn laid_out_rows(line: RopeSlice<'_>, tabstop: usize, width: usize, max_rows: usize) -> usize {
     // `row` counts the rows before the current one, so the line has `row + 1` rows so far.
     let mut row = 0;
     let mut x = 0;
@@ -200,6 +214,22 @@ pub fn first_non_blank(line: RopeSlice<'_>) -> ByteCol {
 mod tests {
     use super::*;
     use ropey::Rope;
+
+    proptest::proptest! {
+        /// The shortcut for printable ASCII counts the rows that laying the line out does.
+        #[test]
+        fn printable_ascii_rows_match_the_layout(
+            line in "[ -~]{0,300}",
+            width in 1..100usize,
+            max_rows in 1..20usize,
+        ) {
+            let rope = Rope::from_str(&line);
+            proptest::prop_assert_eq!(
+                wrapped_rows(rope.slice(..), 8, width, max_rows),
+                laid_out_rows(rope.slice(..), 8, width, max_rows)
+            );
+        }
+    }
 
     #[test]
     fn tabs_and_wide_characters_take_their_columns() {

@@ -23,8 +23,8 @@ use tokio_util::time::delay_queue::Key;
 use crate::clipboard::ClipboardRequest;
 use crate::core::buffer::BufferId;
 use crate::core::event::{
-    Effect, Event, ExitStatus, JournalBatch, LoadFailure, LoadFailureKind, ServiceMessage, TimerId,
-    WriteFailure,
+    Effect, Event, ExitStatus, JournalBatch, LoadFailure, LoadFailureKind, ServiceMessage,
+    ShellMode, TimerId, WriteFailure,
 };
 use crate::files::FileRequest;
 use crate::persist::{PersistRequest, RecoveryRegistry};
@@ -76,6 +76,10 @@ pub struct Dispatcher {
     resync: HashSet<BufferId>,
     /// Find and remove requests waiting for room in the writer's queue, in order.
     backlog: VecDeque<PersistRequest>,
+    /// The background search worker.
+    search: Option<super::search::SearchWorker>,
+    /// Runs captured shell commands.
+    jobs: Option<super::jobs::JobRunner>,
 }
 
 impl Dispatcher {
@@ -92,7 +96,23 @@ impl Dispatcher {
             registry: None,
             resync: HashSet::new(),
             backlog: VecDeque::new(),
+            search: None,
+            jobs: None,
         }
+    }
+
+    /// Runs captured shell commands with `jobs`.
+    #[must_use]
+    pub fn with_jobs(mut self, jobs: super::jobs::JobRunner) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    /// Sends search jobs to the background search worker.
+    #[must_use]
+    pub fn with_search(mut self, worker: super::search::SearchWorker) -> Self {
+        self.search = Some(worker);
+        self
     }
 
     /// Sends recovery requests to the journal writer, and publishes each journal batch's text
@@ -225,11 +245,13 @@ impl Dispatcher {
                 buffer,
                 location,
                 binary,
+                encoding,
             } => {
                 let request = FileRequest::Load {
                     buffer,
                     location,
                     binary,
+                    encoding,
                 };
                 if let Err(error) = self.files.try_send(request) {
                     tracing::warn!(%error, "could not queue a file to read");
@@ -290,6 +312,39 @@ impl Dispatcher {
             }
             Effect::UnwatchFile { buffer } => {
                 let _ = self.files.try_send(FileRequest::Unwatch { buffer });
+                None
+            }
+            Effect::ListDirectory { id, location } => {
+                // A listing that cannot be queued leaves the completion waiting until the
+                // command line changes.
+                if self
+                    .files
+                    .try_send(FileRequest::ListDirectory { id, location })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue a directory listing");
+                }
+                None
+            }
+            Effect::LoadConfig { path } => {
+                if self
+                    .files
+                    .try_send(FileRequest::LoadConfig { path })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue reading the configuration");
+                }
+                None
+            }
+            Effect::CheckDirectory { location } => {
+                // A check that cannot be queued leaves the directory as set.
+                if self
+                    .files
+                    .try_send(FileRequest::CheckDirectory { location })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue a directory check");
+                }
                 None
             }
             Effect::SetTimer { id, after } => {
@@ -379,6 +434,34 @@ impl Dispatcher {
                 self.persist_in_order(PersistRequest::Remove { buffer, found }, feedback);
                 None
             }
+            Effect::Search(job) => {
+                // Without a worker (in tests), counts and previews are not shown.
+                if let Some(worker) = &self.search {
+                    worker.submit(*job);
+                }
+                None
+            }
+            Effect::RunShell(job) => {
+                match (&mut self.jobs, &job.mode) {
+                    (Some(jobs), ShellMode::Captured { .. }) => jobs.start(*job),
+                    _ => feedback.push(Event::Service(ServiceMessage::ShellDone {
+                        id: job.id,
+                        result: Err("vied: shell commands cannot run here".to_string()),
+                    })),
+                }
+                None
+            }
+            Effect::CancelShell { id } => {
+                if let Some(jobs) = &mut self.jobs {
+                    jobs.cancel(id);
+                }
+                None
+            }
+            // The event loop suspends; a dispatcher has no terminal.
+            Effect::Suspend => {
+                feedback.push(Event::Service(ServiceMessage::Resumed));
+                None
+            }
             Effect::Exit(status) => Some(status),
         }
     }
@@ -409,6 +492,7 @@ mod tests {
             buffer: BufferId::default(),
             location: Location::local(EnvPath::new("/f").expect("absolute path")),
             binary: false,
+            encoding: None,
         }
     }
 

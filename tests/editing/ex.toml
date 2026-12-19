@@ -1,0 +1,486 @@
+# Ex ranges and the ex commands that act on lines (plan M2.1, M2.6; :help cmdline-ranges,
+# :help ex-edit-index).
+
+[[case]]
+name = "colon_number_goes_to_the_line_first_non_blank"
+help = ":range"
+before = "|a\nb\n  c\nd"
+keys = ":3<CR>"
+after = "a\nb\n  |c\nd"
+
+[[case]]
+name = "colon_number_past_the_end_goes_to_the_last_line"
+help = ":range"
+before = "|a\nb\nc"
+keys = ":99<CR>"
+after = "a\nb\n|c"
+vim = false
+# Interactive Vim 9.1 goes to the last line, as here; in Ex mode (`vim -es`) the cursor stays.
+
+[[case]]
+name = "colon_zero_goes_to_the_first_line"
+help = ":range"
+before = "a\nb\n|c"
+keys = ":0<CR>"
+after = "|a\nb\nc"
+
+[[case]]
+name = "colon_number_is_a_jump"
+help = ":range"
+before = "a\n|b\nc\nd"
+keys = ":4<CR><C-o>"
+after = "a\n|b\nc\nd"
+
+[[case]]
+name = "colon_offsets_add_up"
+help = ":range"
+before = "|1\n2\n3\n4\n5\n6\n7\n8"
+keys = ":.+2+1<CR>"
+after = "1\n2\n3\n|4\n5\n6\n7\n8"
+
+[[case]]
+name = "colon_dollar_minus"
+help = ":$"
+before = "|1\n2\n3\n4\n5"
+keys = ":$-2<CR>"
+after = "1\n2\n|3\n4\n5"
+
+[[case]]
+name = "colon_mark_address"
+help = ":'"
+before = "1\n2\n|3\n4\n5"
+keys = "ma:1<CR>:'a+1<CR>"
+after = "1\n2\n3\n|4\n5"
+
+[[case]]
+name = "colon_unset_mark_fails"
+help = "E20"
+before = "1\n|2\n3"
+keys = ":'z<CR>"
+after = "1\n|2\n3"
+message = "E20: Mark not set"
+
+[[case]]
+name = "nosol_colon_number_keeps_the_column"
+help = ":range"
+options = "nosol"
+before = "abc|d\nx\n  efgh"
+keys = ":3<CR>"
+after = "abcd\nx\n  e|fgh"
+
+[[case]]
+name = "d_deletes_the_range"
+help = ":d"
+before = "1\n|2\n3\n4\n5"
+keys = ":2,4d<CR>"
+after = "1\n|5"
+registers = { '"' = { text = "2\n3\n4\n", type = "V" } }
+
+[[case]]
+name = "d_with_a_count_deletes_from_the_last_address"
+help = ":d"
+before = "|1\n2\n3\n4\n5"
+keys = ":2d 2<CR>"
+after = "1\n|4\n5"
+
+[[case]]
+name = "d_into_a_register"
+help = ":d"
+before = "|1\n2\n3"
+keys = ":d a<CR>"
+after = "|2\n3"
+registers = { a = { text = "1\n", type = "V" } }
+
+[[case]]
+name = "d_appends_to_an_uppercase_register"
+help = ":d"
+before = "|1\n2\n3"
+keys = ":d a<CR>:d A<CR>"
+after = "|3"
+registers = { a = { text = "1\n2\n", type = "V" } }
+
+[[case]]
+name = "d_with_a_semicolon_range"
+help = ":;"
+before = "1\n|2\n3\n4\n5\n6"
+keys = ":3;+1d<CR>"
+after = "1\n2\n|5\n6"
+
+[[case]]
+name = "d_percent_empties_the_buffer"
+help = ":%"
+before = "1\n|2\n3"
+keys = ":%d<CR>"
+after = "|"
+
+[[case]]
+name = "d_is_a_jump"
+help = ":d"
+before = "1\n2\n3\n|4\n5"
+keys = ":1d<CR>``"
+after = "2\n3\n|4\n5"
+
+[[case]]
+name = "d_past_the_end_is_e16"
+help = "E16"
+before = "|1\n2\n3"
+keys = ":2,9d<CR>"
+after = "|1\n2\n3"
+message = "E16: Invalid range"
+
+[[case]]
+name = "y_yanks_without_moving"
+help = ":y"
+before = "1\n|2\n3\n4"
+keys = ":3,4y<CR>"
+after = "1\n|2\n3\n4"
+registers = { '"' = { text = "3\n4\n", type = "V" }, "0" = { text = "3\n4\n", type = "V" } }
+
+[[case]]
+name = "y_with_a_count"
+help = ":y"
+before = "|1\n2\n3\n4"
+keys = ":y b 3<CR>"
+after = "|1\n2\n3\n4"
+registers = { b = { text = "1\n2\n3\n", type = "V" } }
+
+[[case]]
+name = "shift_right_ends_on_the_last_line"
+help = ":>"
+options = "sw=4 et"
+before = "|a\nb\nc"
+keys = ":1,2><CR>"
+after = "    a\n    |b\nc"
+
+[[case]]
+name = "shift_right_twice"
+help = ":>"
+options = "sw=2 et"
+before = "|a\nb"
+keys = ":>><CR>"
+after = "    |a\nb"
+
+[[case]]
+name = "shift_left_with_a_count"
+help = ":<"
+options = "sw=4 et"
+before = "|        a\n        b\n        c"
+keys = ":< 2<CR>"
+after = "    a\n    |b\n        c"
+
+[[case]]
+name = "put_puts_linewise_below"
+help = ":pu"
+before = "|ab\ncd"
+keys = "yl:pu<CR>"
+after = "ab\n|a\ncd"
+
+[[case]]
+name = "put_bang_puts_above"
+help = ":pu"
+before = "ab\n|cd"
+keys = "yy:1pu!<CR>"
+after = "|cd\nab\ncd"
+
+[[case]]
+name = "zero_put_puts_above_the_first_line"
+help = ":pu"
+before = "ab\n|cd"
+keys = "yy:0pu<CR>"
+after = "|cd\nab\ncd"
+
+[[case]]
+name = "put_ends_on_the_last_new_line"
+help = ":pu"
+before = "|1\n2\n3"
+keys = ":1,2y<CR>:$pu<CR>"
+after = "1\n2\n3\n1\n|2"
+
+[[case]]
+name = "put_from_a_register"
+help = ":pu"
+before = "|1\n2"
+keys = "\"ayy:2pu a<CR>"
+after = "1\n2\n|1"
+
+[[case]]
+name = "put_from_an_empty_register_fails"
+help = "E353"
+before = "|1\n2"
+keys = ":pu q<CR>"
+after = "|1\n2"
+message = "E353: Nothing in register q"
+
+[[case]]
+name = "m_moves_lines_to_the_end"
+help = ":m"
+before = "|a\nb\nc\nd\ne"
+keys = ":2,3m$<CR>"
+after = "a\nd\ne\nb\n|c"
+
+[[case]]
+name = "m_zero_moves_lines_to_the_top"
+help = ":m"
+before = "a\nb\nc\n|d\ne"
+keys = ":m0<CR>"
+after = "|d\na\nb\nc\ne"
+
+[[case]]
+name = "m_moves_lines_up"
+help = ":m"
+before = "a\nb\nc\nd\n|e"
+keys = ":4,5m1<CR>"
+after = "a\nd\n|e\nb\nc"
+
+[[case]]
+name = "m_into_itself_is_e134"
+help = "E134"
+before = "|a\nb\nc\nd"
+keys = ":1,3m2<CR>"
+after = "|a\nb\nc\nd"
+message = "E134: Cannot move a range of lines into itself"
+
+[[case]]
+name = "m_onto_itself_moves_only_the_cursor"
+help = ":m"
+before = "|a\nb\nc\nd"
+keys = ":2,3m3<CR>"
+after = "a\nb\n|c\nd"
+
+[[case]]
+name = "m_without_an_address_is_e14"
+help = "E14"
+before = "|a\nb"
+keys = ":m<CR>"
+after = "|a\nb"
+message = "E14: Invalid address"
+
+[[case]]
+name = "m_keeps_marks_on_the_moved_lines"
+help = ":m"
+before = "a\n|b\nc\nd"
+keys = "mx:2m$<CR>gg'x"
+after = "a\nc\nd\n|b"
+
+[[case]]
+name = "m_dot_relative_destination"
+help = ":m"
+before = "|a\nb\nc\nd"
+keys = ":m+1<CR>"
+after = "b\n|a\nc\nd"
+
+[[case]]
+name = "t_copies_lines_below_an_address"
+help = ":t"
+before = "|a\nb\nc"
+keys = ":1,2t$<CR>"
+after = "a\nb\nc\na\n|b"
+
+[[case]]
+name = "t_zero_copies_above_the_first_line"
+help = ":t"
+before = "a\nb\n|c"
+keys = ":t0<CR>"
+after = "|c\na\nb\nc"
+
+[[case]]
+name = "co_copies_into_the_range_itself"
+help = ":co"
+before = "|a\nb\nc"
+keys = ":1,3co1<CR>"
+after = "a\na\nb\n|c\nb\nc"
+
+[[case]]
+name = "j_joins_with_the_next_line"
+help = ":j"
+before = "|a\n  b\nc"
+keys = ":j<CR>"
+after = "|a b\nc"
+
+[[case]]
+name = "j_joins_a_range"
+help = ":j"
+before = "  |a\nb\nc\nd"
+keys = ":1,3j<CR>"
+after = "  |a b c\nd"
+
+[[case]]
+name = "j_bang_keeps_white_space"
+help = ":j"
+before = "|a\n  b"
+keys = ":j!<CR>"
+after = "|a  b"
+
+[[case]]
+name = "j_with_a_count"
+help = ":j"
+before = "|a\nb\nc\nd"
+keys = ":j 3<CR>"
+after = "|a b c\nd"
+
+[[case]]
+name = "j_with_one_line_range_does_nothing"
+help = ":j"
+before = "|a\nb"
+keys = ":1,1j<CR>"
+after = "|a\nb"
+
+[[case]]
+name = "center_centers_in_80_columns"
+help = ":ce"
+before = "|abcd"
+keys = ":ce<CR>"
+after = "\t\t\t\t      |abcd"
+
+[[case]]
+name = "center_with_a_width"
+help = ":ce"
+options = "et"
+before = "|ab\n\ncd  "
+keys = ":%ce 10<CR>"
+after = "    |ab\n\n    cd  "
+
+[[case]]
+name = "right_aligns_at_textwidth"
+help = ":ri"
+options = "tw=10 et"
+before = "|ab\n  cd"
+keys = ":%ri<CR>"
+after = "        |ab\n        cd"
+
+[[case]]
+name = "left_sets_the_indent"
+help = ":le"
+options = "et"
+before = "    |ab\ncd\n"
+keys = ":%le 2<CR>"
+after = "  |ab\n  cd"
+
+[[case]]
+name = "left_without_an_argument_removes_the_indent"
+help = ":le"
+before = "\t|ab\n  cd"
+keys = ":%le<CR>"
+after = "|ab\ncd"
+
+[[case]]
+name = "retab_changes_tabs_for_a_new_tabstop"
+help = ":retab"
+before = "\t|a\n\t\tb"
+keys = ":retab 4<CR>"
+after = "\t\t|a\n\t\t\t\tb"
+
+[[case]]
+name = "retab_with_expandtab_uses_spaces"
+help = ":retab"
+options = "et ts=4"
+before = "\t|a\n  \tb"
+keys = ":retab<CR>"
+after = "    |a\n    b"
+
+[[case]]
+name = "retab_bang_replaces_runs_of_spaces"
+help = ":retab"
+before = "        |a b"
+keys = ":retab!<CR>"
+after = "\t|a b"
+
+[[case]]
+name = "k_sets_a_mark_on_a_line"
+help = ":k"
+before = "|a\n  b\nc"
+keys = ":2ka<CR>G'a"
+after = "a\n  |b\nc"
+
+[[case]]
+name = "mark_sets_a_mark"
+help = ":mark"
+before = "|a\nb\nc"
+keys = ":3mark b<CR>`b"
+after = "a\nb\n|c"
+
+[[case]]
+name = "visual_colon_inserts_the_selection_range"
+help = "v_:"
+before = "a\n|b\nc\nd"
+keys = "Vj:d<CR>"
+after = "a\n|d"
+
+[[case]]
+name = "count_colon_inserts_a_range"
+help = "N:"
+before = "|a\nb\nc\nd"
+keys = "3:d<CR>"
+after = "|d"
+
+[[case]]
+name = "bar_runs_commands_in_turn"
+help = ":bar"
+before = "|a\nb\nc\nd"
+keys = ":1d | $d<CR>"
+after = "b\n|c"
+
+[[case]]
+name = "a_failing_command_stops_the_line"
+help = ":bar"
+before = "|a\nb\nc"
+keys = ":1,9d | 1d<CR>"
+after = "|a\nb\nc"
+
+[[case]]
+name = "undo_command_undoes_one_change"
+help = ":undo"
+before = "|abc"
+keys = "xx:undo<CR>"
+after = "|bc"
+
+[[case]]
+name = "undo_zero_goes_to_the_original_text"
+help = ":undo"
+before = "|abc"
+keys = "xxx:undo 0<CR>"
+after = "|abc"
+
+[[case]]
+name = "undo_number_goes_to_a_state"
+help = ":undo"
+before = "|abcd"
+keys = "xxx:undo 1<CR>"
+after = "|bcd"
+
+[[case]]
+name = "undo_number_crosses_branches"
+help = "undo-branches"
+before = "|abc"
+keys = "xuix<Esc>:undo 1<CR>"
+after = "|bc"
+
+[[case]]
+name = "redo_command_redoes"
+help = ":redo"
+before = "|abc"
+keys = "xxuu:redo<CR>"
+after = "|bc"
+
+[[case]]
+name = "earlier_and_later_count_changes"
+help = ":earlier"
+before = "|abcd"
+keys = "xxx:earlier 2<CR>:later 1<CR>"
+after = "|cd"
+
+[[case]]
+name = "delmarks_removes_marks"
+help = ":delmarks"
+before = "|a\nb"
+keys = "majmb:delm a<CR>:'a<CR>"
+after = "a\n|b"
+message = "E20: Mark not set"
+
+[[case]]
+name = "delmarks_bang_removes_all_lowercase_marks"
+help = ":delmarks"
+before = "|a\nb"
+keys = "majmb:delm!<CR>:'b<CR>"
+after = "a\n|b"
+message = "E20: Mark not set"

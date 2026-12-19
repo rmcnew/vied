@@ -1,0 +1,100 @@
+# :normal (plan M2.5; :help :normal).
+
+[[case]]
+name = "normal_runs_keys_on_the_cursor_line"
+help = ":normal"
+before = "a|b\ncd"
+keys = ":normal Ax<CR>"
+after = "ab|x\ncd"
+
+[[case]]
+name = "normal_with_a_range_runs_on_each_line_from_column_zero"
+help = ":normal"
+before = "|ab\ncd\nef"
+keys = ":%normal lx<CR>"
+after = "a\nc\n|e"
+
+[[case]]
+name = "normal_range_lines_are_fixed_numbers"
+help = ":normal"
+before = "|1\n2\n3\n4\n5"
+keys = ":2,3normal dd<CR>"
+after = "1\n3\n|5"
+
+[[case]]
+name = "normal_ends_insert_mode"
+help = ":normal"
+before = "|ab"
+keys = ":normal ihi<CR>"
+after = "h|iab"
+
+[[case]]
+name = "normal_cancels_a_pending_operator"
+help = ":normal"
+before = "a|bc"
+keys = ":normal d<CR>x"
+after = "a|c"
+
+[[case]]
+name = "normal_cancels_an_unfinished_command_line"
+help = ":normal"
+before = "|abc"
+keys = ":normal :s/a/x/<CR>"
+after = "|abc"
+
+[[case]]
+name = "normal_with_a_count"
+help = ":normal"
+before = "|abcd"
+keys = ":normal 2x<CR>"
+after = "|cd"
+
+[[case]]
+name = "normal_bang_runs_the_same_keys"
+help = ":normal"
+before = "|abcd"
+keys = ":normal! x<CR>"
+after = "|bcd"
+
+[[case]]
+name = "normal_failure_drops_the_rest_of_its_keys"
+help = ":normal"
+before = "|ab\ncd"
+keys = ":normal jjx<CR>"
+after = "ab\n|cd"
+
+[[case]]
+name = "normal_failure_on_one_line_goes_on_with_the_next"
+help = ":normal"
+before = "|ab\nc\nde"
+keys = ":%normal lx<CR>"
+after = "a\nc\n|d"
+
+[[case]]
+name = "normal_is_one_undo_step"
+help = ":normal"
+before = "|ab\ncd"
+keys = ":%normal Ax<CR>u"
+after = "a|b\ncd"
+
+[[case]]
+name = "normal_changes_can_be_repeated"
+help = ":normal"
+before = "|abcd"
+keys = ":normal x<CR>."
+after = "|cd"
+
+[[case]]
+name = "normal_inside_a_macro"
+help = ":normal"
+before = "|a\nb\nc"
+keys = "qq:normal Ax<CR>jq2@q"
+after = "ax\nbx\nc|x"
+
+[[case]]
+name = "normal_needs_an_argument"
+help = "E471"
+before = "|ab"
+keys = ":normal<CR>"
+after = "|ab"
+message = "E471: Argument required"

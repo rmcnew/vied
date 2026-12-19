@@ -8,7 +8,7 @@ foobar foobaz fooqux
 ~ foobaz                      
 ~ fooqux                      
 ~                             
- /c.txt               2,9 All 
+ /c.txt [+]           2,9 All 
 match 2 of 3                  
 cursor: 8,1
 ..............................

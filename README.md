@@ -2,11 +2,14 @@
 
 A terminal text editor with Vim key bindings and grammar, written in async Rust.
 
-vied is at an early stage. It edits files with Vim's Normal, Insert, Replace, and Visual modes,
-operators, motions, text objects, counts, registers (including the system clipboard), macros,
-marks, the jump and change lists, and an undo tree. It saves files safely, notices when
-another program changes them, and journals every edit for crash recovery. The rest of the
-planned features are described in the
+vied is at an early stage. It edits files with Vim's Normal, Insert, Replace, Visual, and
+Command-line modes, operators, motions, text objects, counts, registers (including the system
+clipboard), macros, marks, the jump and change lists, and an undo tree. It has Vim's ex
+commands for editing, searching (`/`, `?`, `:s`, `:g`, `:sort`, `:normal`), options (`:set`),
+mappings, windows, tab pages, buffers, and shell commands and filters (`:!`, `:r !`, `!`),
+with command-line history (kept between sessions) and completion, and a `:help` that
+documents all of them. It saves files safely, notices when another program changes them, and
+journals every edit for crash recovery. The rest of the planned features are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
@@ -20,12 +23,19 @@ vied [OPTIONS] [FILE]...
 | `-R` | Read-only: set `readonly` for every file, so writing needs `!` (as `vim -R`) |
 | `-b` | Binary: read and write every file byte for byte (as `vim -b`) |
 | `-r` | Recovery: list the recovery data and exit; with files, recover the first (as `vim -r`) |
-| `--clean` | Start without reading the configuration file |
+| `-o[N]`, `-O[N]`, `-p[N]` | Open a window for each file, stacked or side by side, or a tab page for each (`N` of them if given) |
+| `+{command}` | Run an ex command once the first file has been read; `+` alone goes to the last line, `+N` to line N (at most ten) |
+| `--clean` | Start without reading the configuration file or the saved history, and save no history |
 | `--log-level LEVEL` | Log level: `error`, `warn`, `info`, `debug`, or `trace` |
 
-Files are opened in buffers; the first is shown. These ex commands work so far: `:w`, `:w!`,
-`:w {file}`, `:wq`, `:x`, `:e`, `:e!`, `:e {file}`, `:recover`, `:q`, `:q!`, and `:qa`, plus
-`ZZ` and `ZQ`.
+Files are opened in buffers; the first is shown. `-o`, `-O`, and `-p` open them in windows or
+tab pages, and `+{command}` runs an ex command once the first file has been read. `:help`
+lists the commands, options, and configuration; `:help vied-differences` lists every
+deliberate difference from Vim.
+
+Patterns use Perl syntax (the subset that `fancy-regex` gives the same meaning), not Vim's
+regex dialect, and `^` and `$` match at every line. Constructs whose meaning would differ from
+Perl's are rejected with a message that names them (`:help perl-patterns`).
 
 ### Saving and changes made by others
 
@@ -95,6 +105,13 @@ than four times `[files] max_file_size_mib` is reported instead of read.
 - `:wq` and `:wq!` do not quit if the text was changed while the file was being written (by
   keys typed during a slow write); the change is kept and an error says why. Vim writes the
   file before it takes another key.
+- `%` and `#` in a shell command are inserted quoted for the shell, so that a file name with
+  spaces or shell characters stays one word and runs nothing. Vim inserts them as they are.
+- The command-line and search histories are kept in `$XDG_STATE_HOME/vied/state.json`, a JSON
+  file merged by every instance that exits, not in a viminfo file. Lines typed while a file on
+  the persistence skip list is edited are not kept.
+
+`:help vied-differences` has the complete list.
 
 ## Development
 

@@ -234,7 +234,7 @@ impl Editor {
                 // Edit anyway: the persist service reports the edits as unprotected.
                 _ => {}
             },
-            PromptPurpose::FileChanged { .. } => {}
+            PromptPurpose::FileChanged { .. } | PromptPurpose::BackwardsRange { .. } => {}
         }
     }
 

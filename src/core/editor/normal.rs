@@ -1,7 +1,7 @@
 //! Normal-mode commands: motions, marks, jumps, and the actions that are not operators
 //! (`:help motion.txt`, `:help mark-motions`, `:help change.txt`).
 
-use crate::core::buffer::Buffer;
+use crate::core::buffer::{Buffer, LoadState};
 use crate::core::edit::motion::{self, Curswant, MotionContext, MotionOutcome, WhichWrap};
 use crate::core::edit::word::Keywords;
 use crate::core::edit::{
@@ -9,7 +9,7 @@ use crate::core::edit::{
     PutStyle,
 };
 use crate::core::keymap::KeyInput;
-use crate::core::marks::Jump;
+use crate::core::marks::{Jump, MarkError};
 use crate::core::options::OptionId;
 use crate::core::registers::{RegisterKind, RegisterName, RegisterValue};
 use crate::core::text::{
@@ -17,9 +17,11 @@ use crate::core::text::{
     next_grapheme_boundary, prev_grapheme_boundary,
 };
 
+use super::buflist::ReturnColumn;
 use super::operator::{indent_of, make_indent};
 use super::view::ScreenLine;
 use super::visual::insert_point;
+use super::windows::Leave;
 use super::{END_OF_LINE, Editor};
 
 impl Editor {
@@ -43,6 +45,13 @@ impl Editor {
 
     /// Runs one Normal-mode command as one undo step (plan M1.6).
     pub(super) fn run_command(&mut self, command: NormalCommand) {
+        // A search typed at the prompt runs once it has been entered.
+        if let Some(forward) = super::search::typed_search(&command)
+            && self.search.typed.is_none()
+        {
+            self.open_search_prompt(command, forward);
+            return;
+        }
         if self.records_redo(command) && !self.repeating {
             self.redo_pending = Some(self.redo_record(command));
         }
@@ -118,14 +127,66 @@ impl Editor {
     // ---------------------------------------------------------------------------------------
 
     fn run_motion(&mut self, motion: Motion, count: Option<Count>) {
+        let switched = match motion {
+            Motion::Mark { name, .. } if self.visual.is_none() => {
+                match self.enter_file_mark_buffer(name) {
+                    Ok(switched) => switched,
+                    Err(()) => {
+                        self.fail();
+                        return;
+                    }
+                }
+            }
+            _ => false,
+        };
+        if switched
+            && self.current_buffer().is_some_and(|b| {
+                matches!(
+                    b.load_state(),
+                    LoadState::NotLoaded | LoadState::Loading { .. }
+                )
+            })
+        {
+            // The cursor goes to the mark's line when the file has been read.
+            return;
+        }
         let Some(outcome) = self.resolve_motion(motion, count, None) else {
             self.fail();
             return;
         };
-        if motion.is_jump() {
+        if motion.is_jump() && !switched {
             self.set_pcmark();
         }
         self.move_cursor(outcome);
+    }
+
+    /// `'A` to `'Z` and `` `A `` to `` `Z `` without an operator edit the mark's buffer when
+    /// it is another one (Vim's `getmark()` with `changefile`), as `CTRL-^` would: the
+    /// previous context mark is set first, and the buffer left must be hidden or unchanged
+    /// (E37). Returns whether the window now shows another buffer, at the mark's line.
+    fn enter_file_mark_buffer(&mut self, name: char) -> Result<bool, ()> {
+        if !name.is_ascii_uppercase() {
+            return Ok(false);
+        }
+        let index = usize::from(u8::try_from(name).unwrap_or(b'A') - b'A');
+        let Some((buffer, pos)) = self.file_marks.get(index).copied().flatten() else {
+            return Ok(false);
+        };
+        if buffer == self.window.buffer() || !self.buffers.contains_key(buffer) {
+            return Ok(false);
+        }
+        let hidden = self.flag_option(OptionId::Hidden);
+        if !hidden && self.needs_hiding(self.window.buffer()) {
+            self.error("E37: No write since last change (add ! to override)");
+            return Err(());
+        }
+        self.set_pcmark();
+        if let Some(buf) = self.buffers.get_mut(buffer) {
+            buf.set_last_cursor(pos);
+        }
+        let leave = if hidden { Leave::Hide } else { Leave::Unload };
+        self.show_buffer(buffer, leave, ReturnColumn::FirstNonBlank);
+        Ok(true)
     }
 
     /// Moves the cursor to a motion's result, updating `curswant` as the motion says.
@@ -167,6 +228,7 @@ impl Editor {
                 })
             }
             Motion::Mark { name, linewise } => self.mark_motion(name, linewise),
+            _ if motion.is_search() => self.search_motion(motion, count),
             _ => {
                 if let Motion::Find { kind, ch } = motion {
                     self.last_find = Some((kind, ch));
@@ -245,6 +307,10 @@ impl Editor {
     /// Records the cursor as the previous context mark and in the jump list (Vim's
     /// `setpcmark()`).
     pub(super) fn set_pcmark(&mut self) {
+        // `:g` sets the mark once, before it runs its command (Vim's setpcmark()).
+        if self.global.is_some() {
+            return;
+        }
         let pos = self.window.cursor();
         self.pcmark = Some(pos);
         let buffer = self.window.buffer();
@@ -252,21 +318,21 @@ impl Editor {
     }
 
     /// Returns a mark's position in the window's buffer.
-    pub(super) fn mark_position(&mut self, name: char) -> Result<Position, &'static str> {
+    pub(super) fn mark_position(&mut self, name: char) -> Result<Position, MarkError> {
         let buffer = self.window.buffer();
         let marks = self
             .current_buffer()
             .map(Buffer::marks)
-            .ok_or("E20: Mark not set")?;
+            .ok_or(MarkError::NotSet)?;
         let pos = match name {
             'a'..='z' => marks.get(name),
             'A'..='Z' => {
                 let index = usize::from(u8::try_from(name).unwrap_or(b'A') - b'A');
                 match self.file_marks.get(index).copied().flatten() {
                     Some((b, pos)) if b == buffer => Some(pos),
-                    // Marks in other buffers are reached once several buffers can be shown
-                    // (plan M2.9).
-                    Some(_) => return Err("E20: Mark not set"),
+                    // A motion without an operator has gone to the mark's buffer first
+                    // (`enter_file_mark_buffer`); operators and ranges stay in theirs.
+                    Some(_) => return Err(MarkError::NotSet),
                     None => None,
                 }
             }
@@ -285,12 +351,12 @@ impl Editor {
                     .last_exit
                     .unwrap_or(Position::new(LineIdx::ZERO, ByteCol::ZERO)),
             ),
-            _ => return Err("E78: Unknown mark"),
+            _ => return Err(MarkError::Unknown),
         };
-        let pos = pos.ok_or("E20: Mark not set")?;
-        let text = self.text().ok_or("E20: Mark not set")?;
+        let pos = pos.ok_or(MarkError::NotSet)?;
+        let text = self.text().ok_or(MarkError::NotSet)?;
         if pos.line > text.last_line() {
-            return Err("E19: Mark has invalid line number");
+            return Err(MarkError::InvalidLine);
         }
         Ok(pos)
     }
@@ -298,8 +364,8 @@ impl Editor {
     fn mark_motion(&mut self, name: char, linewise: bool) -> Option<MotionOutcome> {
         let pos = match self.mark_position(name) {
             Ok(pos) => pos,
-            Err(message) => {
-                self.error(message);
+            Err(error) => {
+                self.error(error.to_string());
                 return None;
             }
         };
@@ -322,7 +388,7 @@ impl Editor {
         })
     }
 
-    fn set_mark(&mut self, name: char) {
+    pub(super) fn set_mark(&mut self, name: char) {
         let pos = self.window.cursor();
         let buffer = self.window.buffer();
         match name {
@@ -372,13 +438,36 @@ impl Editor {
         }
     }
 
+    /// Goes to a place in the jump list; one in another buffer edits that buffer, as Vim's
+    /// `buflist_getfile()` does, so the buffer left must be hidden or unchanged (E37).
     fn go_to_jump(&mut self, jump: Jump) {
         if jump.buffer != self.window.buffer() {
-            // Jumps into other buffers need several buffers in windows (plan M2.9).
-            self.fail();
-            return;
+            if !self.buffers.contains_key(jump.buffer) {
+                self.fail();
+                return;
+            }
+            let hidden = self.flag_option(OptionId::Hidden);
+            if !hidden && self.needs_hiding(self.window.buffer()) {
+                self.error("E37: No write since last change (add ! to override)");
+                self.fail();
+                return;
+            }
+            if let Some(buf) = self.buffers.get_mut(jump.buffer) {
+                buf.set_last_cursor(jump.pos);
+            }
+            let leave = if hidden { Leave::Hide } else { Leave::Unload };
+            self.show_buffer(jump.buffer, leave, ReturnColumn::LineStart);
+            if self.current_buffer().is_some_and(|b| {
+                matches!(
+                    b.load_state(),
+                    LoadState::NotLoaded | LoadState::Loading { .. }
+                )
+            }) {
+                return;
+            }
+        } else {
+            self.pcmark = Some(self.window.cursor());
         }
-        self.pcmark = Some(self.window.cursor());
         let pos = self.clamped(jump.pos);
         self.set_cursor(pos);
     }
@@ -455,6 +544,17 @@ impl Editor {
                 self.redraw = true;
                 self.clear_message();
             }
+            Action::SubstituteRepeat => self.substitute_repeat(count),
+            Action::SubstituteAll => self.substitute_all(),
+            Action::Alternate => self.edit_alternate(count),
+            Action::JumpToTag => self.jump_to_tag(),
+            Action::PopTag => self.pop_tag(n),
+            Action::Help => self.help_key(),
+            Action::Keyword => self.keyword_lookup(count),
+            Action::Suspend => self.suspend(),
+            Action::TabNext => self.tab_key(true, count),
+            Action::TabPrevious => self.tab_key(false, count),
+            Action::Window(command) => self.window_command(command, count),
         }
     }
 
@@ -1024,7 +1124,8 @@ impl Editor {
 
     /// Shows "N more lines" and similar when more than 'report' lines changed.
     pub(super) fn report_lines(&mut self, n: usize, one: &str, many: &str) {
-        if n > self.number_option(OptionId::Report) {
+        // `:g` reports once, when it ends (Vim's msgmore()).
+        if n > self.number_option(OptionId::Report) && self.global.is_none() {
             let noun = if n == 1 { one } else { many };
             self.info(format!("{n} {noun}"));
         }

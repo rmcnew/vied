@@ -1,0 +1,13 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+x                             
+~                             
+~                             
+~                             
+~                             
+ tabnew                       
+ tabnext              1,1 All 
+:tabnext                      
+cursor: 8,7

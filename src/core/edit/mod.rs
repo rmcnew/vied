@@ -45,7 +45,7 @@ pub enum Mode {
     Replace,
     /// Visual mode.
     Visual(VisualKind),
-    /// Command-line mode (`:`).
+    /// Command-line mode (`:`, `/`, `?`).
     CommandLine,
     /// Insert mode suspended for one Normal-mode command (`<C-o>`).
     InsertNormal,
@@ -233,6 +233,28 @@ pub enum Motion {
         /// `'`: the first non-blank of the mark's line, linewise.
         linewise: bool,
     },
+    /// `/` and `?`: a search typed at the prompt (`:help /`).
+    Search {
+        /// `/`.
+        forward: bool,
+    },
+    /// `n` and `N`: the last search again (`:help n`).
+    SearchNext {
+        /// `N`: in the other direction.
+        reverse: bool,
+    },
+    /// `*`, `#`, `g*`, and `g#`: the word under the cursor (`:help star`).
+    SearchWord {
+        /// `*` and `g*`.
+        forward: bool,
+        /// `*` and `#`: whole words only.
+        whole: bool,
+    },
+    /// `gd` and `gD`: the declaration of the word under the cursor (`:help gd`).
+    Declaration {
+        /// `gD`: in the whole file rather than the current function.
+        global: bool,
+    },
 }
 
 impl Motion {
@@ -258,6 +280,22 @@ impl Motion {
                 | Motion::ScreenMiddle
                 | Motion::ScreenBottom
                 | Motion::Mark { .. }
+                | Motion::Search { .. }
+                | Motion::SearchNext { .. }
+                | Motion::SearchWord { .. }
+                | Motion::Declaration { .. }
+        )
+    }
+
+    /// Returns `true` for the search motions, which the editor carries out itself.
+    #[must_use]
+    pub fn is_search(self) -> bool {
+        matches!(
+            self,
+            Motion::Search { .. }
+                | Motion::SearchNext { .. }
+                | Motion::SearchWord { .. }
+                | Motion::Declaration { .. }
         )
     }
 }
@@ -289,6 +327,8 @@ pub enum Operator {
     Format,
     /// `gw`: format, keeping the cursor.
     FormatKeepCursor,
+    /// `!`: filter lines through a shell command typed on the command line.
+    Filter,
 }
 
 impl Operator {
@@ -308,6 +348,7 @@ impl Operator {
             Operator::Rot13 => "g?",
             Operator::Format => "gq",
             Operator::FormatKeepCursor => "gw",
+            Operator::Filter => "!",
         }
     }
 
@@ -530,6 +571,160 @@ pub enum Action {
     QuitDiscard,
     /// `<C-l>`.
     Redraw,
+    /// `&`: repeat the last `:s` on the cursor line, without its flags (`:help &`).
+    SubstituteRepeat,
+    /// `g&`: repeat the last `:s` with its flags on every line, with the last search
+    /// pattern (`:help g&`).
+    SubstituteAll,
+    /// `CTRL-^`: edit the alternate file, or buffer N with a count (`:help CTRL-^`).
+    Alternate,
+    /// `CTRL-]`: in a help buffer, follow the link or subject under the cursor; elsewhere,
+    /// jump to the tag of the identifier under the cursor (`:help CTRL-]`).
+    JumpToTag,
+    /// `CTRL-T`: go back to where the `[count]`th older tag jump came from
+    /// (`:help CTRL-T`).
+    PopTag,
+    /// `<F1>`: open the help (`:help <F1>`).
+    Help,
+    /// `K`: look up the keyword under the cursor with 'keywordprg' (`:help K`).
+    Keyword,
+    /// `CTRL-Z`: suspend vied (`:help CTRL-Z`).
+    Suspend,
+    /// `gt`: go to the next tab page, or tab page N with a count (`:help gt`).
+    TabNext,
+    /// `gT`: go back a tab page, or N tab pages with a count (`:help gT`).
+    TabPrevious,
+    /// `CTRL-W` and a key (`:help CTRL-W`).
+    Window(WindowCommand),
+}
+
+/// A side of a window or of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// Above.
+    Top,
+    /// Below.
+    Bottom,
+    /// To the left.
+    Left,
+    /// To the right.
+    Right,
+}
+
+/// How a window command changes a window's size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SizeChange {
+    /// Make it bigger by the count (default 1).
+    Increase,
+    /// Make it smaller by the count (default 1).
+    Decrease,
+    /// Make it the count, or as big as it can be without a count.
+    Set,
+}
+
+/// A window command: `CTRL-W` and a key (`:help CTRL-W`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WindowCommand {
+    /// `CTRL-W s`, `CTRL-W S`, `CTRL-W CTRL-S`: split the window; a count is the height.
+    Split,
+    /// `CTRL-W v`, `CTRL-W CTRL-V`: split the window vertically; a count is the width.
+    VerticalSplit,
+    /// `CTRL-W n`, `CTRL-W CTRL-N`: a new window with an empty buffer.
+    New,
+    /// `CTRL-W ^`, `CTRL-W CTRL-^`: split and edit the alternate file, or buffer N.
+    SplitAlternate,
+    /// `CTRL-W q`, `CTRL-W CTRL-Q`: `:quit`.
+    Quit,
+    /// `CTRL-W c`: `:close`.
+    Close,
+    /// `CTRL-W o`, `CTRL-W CTRL-O`: `:only`.
+    Only,
+    /// `CTRL-W k`, `j`, `h`, `l` and the arrow keys: go to the window on that side.
+    Go(Side),
+    /// `CTRL-W w`, `CTRL-W CTRL-W`: the next window, or window N.
+    Next,
+    /// `CTRL-W W`: the previous window, or window N.
+    Previous,
+    /// `CTRL-W t`, `CTRL-W CTRL-T`: the first window.
+    Top,
+    /// `CTRL-W b`, `CTRL-W CTRL-B`: the last window.
+    Bottom,
+    /// `CTRL-W p`, `CTRL-W CTRL-P`: the window that was current before.
+    LastAccessed,
+    /// `CTRL-W r` (downwards) and `CTRL-W R` (upwards): rotate the windows.
+    Rotate {
+        /// `CTRL-W r`.
+        downwards: bool,
+    },
+    /// `CTRL-W x`, `CTRL-W CTRL-X`: exchange with the next window, or window N.
+    Exchange,
+    /// `CTRL-W K`, `J`, `H`, `L`: move the window to that side of the screen.
+    MoveToEdge(Side),
+    /// `CTRL-W T`: move the window to a new tab page.
+    MoveToTab,
+    /// `CTRL-W =`: make the windows the same size.
+    Equalize,
+    /// `CTRL-W +`, `-`, `_`: change the height.
+    Height(SizeChange),
+    /// `CTRL-W >`, `<`, `|`: change the width.
+    Width(SizeChange),
+    /// `CTRL-W z`: close the preview window (vied has none).
+    ClosePreview,
+    /// `CTRL-W :`: as `:`.
+    CommandLine,
+}
+
+impl WindowCommand {
+    /// The window command a key after `CTRL-W` stands for (`:help CTRL-W`), as `:wincmd`
+    /// takes it; `CTRL-W` with a control key is the same command as with the plain key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::core::edit::{Side, WindowCommand};
+    ///
+    /// assert_eq!(WindowCommand::from_key('j'), Some(WindowCommand::Go(Side::Bottom)));
+    /// assert_eq!(WindowCommand::from_key('y'), None);
+    /// ```
+    #[must_use]
+    pub fn from_key(c: char) -> Option<Self> {
+        Some(match c {
+            's' | 'S' => Self::Split,
+            'v' => Self::VerticalSplit,
+            'n' => Self::New,
+            '^' => Self::SplitAlternate,
+            'q' => Self::Quit,
+            'c' => Self::Close,
+            'o' => Self::Only,
+            'k' => Self::Go(Side::Top),
+            'j' => Self::Go(Side::Bottom),
+            'h' => Self::Go(Side::Left),
+            'l' => Self::Go(Side::Right),
+            'w' => Self::Next,
+            'W' => Self::Previous,
+            't' => Self::Top,
+            'b' => Self::Bottom,
+            'p' => Self::LastAccessed,
+            'r' => Self::Rotate { downwards: true },
+            'R' => Self::Rotate { downwards: false },
+            'x' => Self::Exchange,
+            'K' => Self::MoveToEdge(Side::Top),
+            'J' => Self::MoveToEdge(Side::Bottom),
+            'H' => Self::MoveToEdge(Side::Left),
+            'L' => Self::MoveToEdge(Side::Right),
+            'T' => Self::MoveToTab,
+            '=' => Self::Equalize,
+            '+' => Self::Height(SizeChange::Increase),
+            '-' => Self::Height(SizeChange::Decrease),
+            '_' => Self::Height(SizeChange::Set),
+            '>' => Self::Width(SizeChange::Increase),
+            '<' => Self::Width(SizeChange::Decrease),
+            '|' => Self::Width(SizeChange::Set),
+            'z' => Self::ClosePreview,
+            ':' => Self::CommandLine,
+            _ => return None,
+        })
+    }
 }
 
 /// A fully parsed Normal-mode or Visual-mode command (design §6.3).

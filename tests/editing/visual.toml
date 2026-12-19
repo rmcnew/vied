@@ -357,3 +357,62 @@ before = "a|bcd\nefgh"
 keys = "<C-v>jd"
 after = "a|cd\negh"
 registers = { "1" = { text = "b\nf", type = "b1" } }
+
+[[case]]
+name = "v_big_d_deletes_the_selected_lines"
+help = "v_D"
+before = "ab|c\ndef\nghi"
+keys = "vlD"
+after = "|def\nghi"
+registers = { '"' = { text = "abc\n", type = "V" } }
+
+[[case]]
+name = "v_big_x_deletes_the_selected_lines"
+help = "v_X"
+before = "abc\nd|ef\nghi"
+keys = "vjX"
+after = "|abc"
+
+[[case]]
+name = "v_big_y_yanks_the_selected_lines"
+help = "v_Y"
+before = "ab|c\ndef"
+keys = "vY"
+after = "|abc\ndef"
+registers = { '"' = { text = "abc\n", type = "V" } }
+
+[[case]]
+name = "v_big_c_changes_the_selected_lines"
+help = "v_C"
+before = "  ab|c\ndef"
+keys = "vC x<Esc>"
+after = "   |x\ndef"
+
+[[case]]
+name = "v_b_big_d_deletes_to_the_end_of_each_line"
+help = "v_b_D"
+before = "a|bcd\nefgh\nij"
+keys = "<C-v>jjD"
+after = "|a\ne\ni"
+
+[[case]]
+name = "v_b_big_y_and_x_act_on_the_block"
+help = "v_Y"
+before = "a|bcd\nefgh"
+keys = "<C-v>jY<C-v>jX"
+after = "a|cd\negh"
+registers = { '"' = { text = "b\nf", type = "b1" } }
+
+[[case]]
+name = "v_b_big_c_changes_to_the_end_of_each_line"
+help = "v_b_C"
+before = "a|bcd\nefgh"
+keys = "<C-v>jCX<Esc>"
+after = "a|X\neX"
+
+[[case]]
+name = "v_b_big_s_and_r_change_whole_lines"
+help = "v_S"
+before = "a|bc\ndef\nghi"
+keys = "<C-v>jSx<Esc>"
+after = "|x\nghi"

@@ -5,6 +5,6 @@ expression: screen(&editor_empty)
                     
 ~                   
 ~                   
- /empty.t 1,0-1 All 
+<mpty.txt 1,0-1 All 
 "/empty.txt" 0L, 0B 
 cursor: 0,0

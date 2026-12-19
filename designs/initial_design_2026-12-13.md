@@ -908,10 +908,16 @@ flowchart LR
   `<CR>`, can be told apart.
 - **Paste.** Bracketed paste arrives as one event and is inserted as a single undo step without
   triggering mappings or auto-indent.
-- **Mappings.** Each mode has a trie of mappings (built-in defaults plus configuration). An
-  ambiguous prefix waits `timeoutlen` (default 1000 ms). Mappings are non-recursive unless
-  marked recursive; recursion stops at `maxmapdepth` (1000). A mapping's right-hand side is
-  either a key sequence or a named action (for vied features, such as `picker.files`).
+- **Mappings.** Each mode has a trie of mappings (configuration plus `:map` commands), kept
+  as a sorted map from left-hand side to mapping, in which the mappings that start with some
+  keys follow those keys. An ambiguous prefix waits `timeoutlen` (default 1000 ms) when
+  `timeout` is set, and indefinitely otherwise. Configuration mappings are non-recursive
+  unless marked `remap = true`; `:map` and `:noremap` behave as in Vim. Recursion stops at
+  `maxmapdepth` (1000, Vim's E223). A mapping's right-hand side is either a key sequence or a
+  named action from a registry that features fill in (`config.edit` and `config.reload` now;
+  `picker.files` and others later). Keys are compared simplified, as Vim compares them on a
+  terminal without keyboard enhancements (`<C-i>` is `<Tab>`), and keys that complete a
+  command (the character after `f`, a register name, a key after `<C-v>`) are never mapped.
 - **Recording.** Macro recording captures keys as typed (before mappings), as Vim does.
 
 ### 6.3 Command grammar
@@ -1070,7 +1076,8 @@ compatibility (D27):
 | `signcolumn` | `auto` | |
 | `splitbelow`, `splitright` | off, off | |
 | `textwidth` | 0 | |
-| `timeoutlen`, `ttimeoutlen` | 1000, 50 | |
+| `timeout`, `timeoutlen`, `ttimeoutlen` | on, 1000, 50 | `ttimeoutlen` has no effect: crossterm decodes key codes |
+| `maxmapdepth` | 1000 | |
 | `undofile`, `undolevels` | on, 1000 | Except for paths on the persistence skip list ([§18](#18-persistent-state)) |
 | `updatetime`, `updatecount` | 4000, 200 | |
 | `wildmenu` | on | |
@@ -1092,6 +1099,8 @@ compatibility (D27):
 | `K` and `gd` | `keywordprg` and local declaration search | LSP hover and definition when a server is attached; Vim behavior otherwise |
 | `errorformat` | Scanf-like format strings | Regex patterns with named groups ([§15](#15-quickfix-grep-and-make)) |
 | `%` in shell commands | Inserted unquoted | Inserted shell-quoted ([§7.6](#76-shell-commands-and-filters)) |
+| Filters, `:r !`, `:w !` | Temporary files | Pipes, with an output size limit ([§7.6](#76-shell-commands-and-filters)) |
+| History between sessions | viminfo file, `viminfo` option | `state.json`, merged by every instance; lines typed in skip-list buffers are not kept ([§18](#18-persistent-state)) |
 | `:help` | Vim's documentation | vied's own documentation |
 | Matches spanning lines in `:s` | Any length | At most `search.lookahead` bytes (default 64 MiB) past the end of the range ([§7.5](#75-substitute-and-global)) |
 | Folding | Available | Deferred beyond 1.0 |
@@ -1142,7 +1151,9 @@ their abbreviations (for example, Vim's `:files` is a synonym of `:ls`).
 
 - Editing keys: `<C-b>` `<C-e>` `<C-w>` `<C-u>` `<C-h>` `<C-r>{register}` `<C-r><C-w>`
   `<C-r><C-a>` `<C-v>`, cursor keys, `<Up>`/`<Down>` history filtered by the typed prefix.
-- Separate histories for `:`, `/`, and `?`, persisted ([§18](#18-persistent-state)).
+- Two histories, as in Vim: one for `:` and one for search patterns, which `/` and `?` share
+  (an entry remembers its separator, and is converted when recalled into the other prompt).
+  Both are persisted ([§18](#18-persistent-state)).
 - `<Tab>` completion with a wildmenu popup for commands, subcommands, options and their values,
   file paths (through the current environment), buffers, registers, help topics, color schemes,
   agent names, and SSH host aliases.
@@ -1213,15 +1224,24 @@ pattern and position; they never panic.
 
 ### 7.6 Shell commands and filters
 
-- The `shell` option defaults to `$SHELL` in the buffer's environment (falling back to
-  `/bin/sh`).
+- The `shell` option defaults to `$SHELL` (falling back to `/bin/sh`) unless the
+  configuration sets it; remote environments (M7) take it from the environment.
 - `:!{cmd}` and `:sh` hand the terminal to the command ([§8.5](#85-terminal-features)), as
   Vim does. In a
   remote environment, they run through an interactive SSH session (`ssh -t` over the
   multiplexed connection) or the container engine's `exec -it` (`podman exec -it` by
   default).
-- `:{range}!{filter}`, `:r !{cmd}`, and `:w !{cmd}` run without a terminal, with captured
-  input and output, cancellable with `<C-c>`; filter output replaces the range in one undo step.
+- `:{range}!{filter}`, `:r !{cmd}`, and `:w !{cmd}` run without a terminal, as
+  `({cmd}) 2>&1` with captured input and output, cancellable with `<C-c>`; filter output
+  replaces the range in one undo step. Input is written and output read concurrently through
+  pipes, not temporary files, and output beyond `shell.output_limit_mib` (default 64 MiB)
+  fails the command without changing the text. Keys typed meanwhile wait, as they do while a
+  file is read. A command whose buffer changed meanwhile fails rather than replace other text.
+- The `!` operator, `=` with `equalprg`, and `gq` with `formatprg` start the command line
+  with the range, as Vim's `op_colon()` does; `K` runs `keywordprg` (default `man`) with the
+  terminal, or `:help` when it is a `:help` command.
+- Shell commands cannot run inside `:g` or `:normal`, whose commands run in one call of the
+  core and cannot wait for a process.
 - Shell commands are the one place where vied runs text through a shell, because the user wrote
   that text as shell code. Special characters that vied expands into the command (`%`, `#`) are
   inserted shell-quoted, unlike Vim, so file names containing spaces or metacharacters cannot
@@ -1236,20 +1256,25 @@ pattern and position; they never panic.
 ```text
 Editor
 ├── buffers: SlotMap<BufferId, Buffer>
-├── windows: SlotMap<WindowId, Window>
-│     Window { buffer, cursor, curswant, top_line, left_col, options,
-│              jump_list, location_list, diff_group }
-├── tabs: Vec<TabPage>, current tab
-│     TabPage { layout: SplitTree<WindowId>, focus: WindowId,
-│               working_dir: Location }
+├── window: the current Window
+│     Window { buffer, alternate, cwd, cursor, curswant, top_line,
+│              left_col, options, jump_list, tag_stack,
+│              location_list, diff_group }
+├── tab: the current TabPage, other_tabs: Vec<TabPage>
+│     TabPage { layout: Layout (split tree of WindowId),
+│               current, previous, windows: BTreeMap<WindowId, Window>,
+│               cwd }
 ├── panels: file tree (left), agent pane (right); visible in every tab
 ├── overlays: picker, completion menu, hover, signature help,
 │             hunk preview, confirmation prompts
 └── command line and message area
 ```
 
-- The split tree is a binary tree of horizontal and vertical splits with size ratios, as in
-  Vim; `<C-w>=` equalizes.
+- The split tree is made of frames, as in Vim: a frame is a window, or a row or column of
+  frames that never holds a single child or a child split in its own direction, so the tree
+  has the shape Vim's `winlayout()` shows. Frames have sizes in cells; `<C-w>=` equalizes, and
+  a resized screen distributes the change as Vim does. The current window is kept outside its
+  tab page's map, so that editing commands reach it without a lookup.
 - Each tab page has a working directory that is a `Location`, so one tab can work on a local
   project and another on an SSH host (`:tcd`).
 - The quickfix list, help, agent transcript, and agent prompt are ordinary buffers shown in
@@ -1900,7 +1925,7 @@ trust the project.
 | Section | Contents |
 |---------|----------|
 | `[editor]` | Option defaults by Vim name (`tabstop`, `number`, `ignorecase`, ...) |
-| `[keymap.<mode>]` | Mappings per mode (`normal`, `insert`, `visual`, `select`, `operator`, `command`), Vim key notation; values are key sequences or `{ action = "...", remap = false }` |
+| `[keymap.<mode>]` | Mappings per mode (`normal`, `insert`, `visual`, `select`, `operator`, `command`), Vim key notation; values are key sequences (not mapped again), `{ keys = "...", remap = true }`, or `{ action = "..." }` |
 | `leader` | The `<Leader>` key (default `\`, as in Vim) |
 | `[theme]` | Theme name and highlight group overrides |
 | `[languages.<name>]` | File patterns, indentation, comment tokens, servers, formatter |
@@ -1929,7 +1954,9 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
    key-notation parser, so only the faulty entry is skipped.
 
 - Errors include the file, line, column, and key path, and appear as messages after startup.
-- `:Config edit` opens the user configuration; `:Config reload` reloads it.
+- `:Config edit` opens the user configuration; `:Config reload` reads it again and applies
+  `[editor]` (as `:set` does), `leader`, and `[keymap.*]`, whose mappings replace the ones
+  the configuration gave before. The other sections apply when vied starts.
 
 ---
 
@@ -1946,12 +1973,24 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 
 - **Stable names and hashes** (D37): file names and content fingerprints use BLAKE3, never
   Rust's `DefaultHasher`, whose output is not stable across processes or Rust versions.
-- **Concurrency:** several vied instances can run at once. On write, each instance re-reads the
-  state file and merges entries by timestamp (as Vim's viminfo and Neovim's shada do), then
-  writes atomically.
+- **Concurrency:** several vied instances can run at once. On write, each instance takes an
+  advisory lock on `state.lock` (waiting at most two seconds), re-reads the state file, merges
+  entries by timestamp (as Vim's viminfo and Neovim's shada do), and writes atomically: a
+  temporary file of mode 0600 is synced and renamed over the old one. The file is read in the
+  background at startup, so it never delays the first frame, and written at exit; `--clean`
+  does neither.
+- **Versions and damage:** the file is `{"version": 1, ...}`. A file with a later version is
+  left untouched, and the instance keeps its state in memory and says so. A file that cannot
+  be parsed, or is larger than 64 MiB, is moved aside to `state.json.corrupt-<seconds>` (a
+  hard link that fails rather than replace an earlier backup, then removing the old name), and
+  a new file is started, with a message. A file that cannot be read at all (a symbolic link,
+  another user's) is never replaced.
+- **Contents so far:** command-line and search history (M2.11). Recent files, trust records,
+  registers, marks, jump and change lists, and last positions join later (plan A4).
 - **Skip list** (D38): `persist.skip` lists path patterns whose files get no undo file, marks,
   last position, or recent-file entry, and whose recovery data stays in the runtime directory
-  ([§5.7](#57-crash-recovery)). The default list is `/tmp/*`, `/var/tmp/*`, `/private/tmp/*`,
+  ([§5.7](#57-crash-recovery)). Command lines and search patterns typed while such a file is
+  being edited are not saved (G26). The default list is `/tmp/*`, `/var/tmp/*`, `/private/tmp/*`,
   `/private/var/tmp/*`, `$TMPDIR/*`, `/dev/shm/*`, and `/run/user/*`, matched against local and
   remote paths. It covers the temporary files that tools such as `pass`, `sudoedit`,
   `crontab -e`, and `kubectl edit` hand to an editor. `:setlocal noundofile` excludes any
@@ -2161,7 +2200,8 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 | `blake3` | 1.x | CC0-1.0 / Apache-2.0 | Stable content hashes and file names (D37) | Approved (B2) |
 | `tokio-util` | 0.7.x | MIT | Cancellation tokens, codecs | Approved (B1) |
 | `slotmap` | 1.x | Zlib | Generational IDs for buffers and windows | Approved (B1) |
-| `rustix` (features `std`, `fs`, `system`) | 1.x | Apache-2.0 with LLVM exception / Apache-2.0 / MIT | `access(2)`, advisory locks, `O_NOFOLLOW`, the host name; later suspend | Approved (B2, in place of `nix`) |
+| `rustix` (features `std`, `fs`, `process`, `system`) | 1.x | Apache-2.0 with LLVM exception / Apache-2.0 / MIT | `access(2)`, `geteuid(2)`, advisory locks, `O_NOFOLLOW`, the host name, and `kill(2)` to suspend | Approved (B2, in place of `nix`) |
+| `shlex` | 2.x | MIT / Apache-2.0 | Quoting file names inserted into shell commands ([§7.6](#76-shell-commands-and-filters)) | Approved (M2.10) |
 | `tempfile` (dev) | 3.x | MIT / Apache-2.0 | Tests | Approved (B1) |
 | `proptest` (dev) | 1.x | MIT / Apache-2.0 | Property tests | Approved (B1) |
 | `insta` (dev) | 1.x | Apache-2.0 | Snapshot tests | Approved (B1) |

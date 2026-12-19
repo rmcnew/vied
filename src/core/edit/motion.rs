@@ -478,7 +478,11 @@ pub fn apply(
         | Motion::ScreenTop
         | Motion::ScreenMiddle
         | Motion::ScreenBottom
-        | Motion::Mark { .. } => Err(MotionError::NotTextMotion),
+        | Motion::Mark { .. }
+        | Motion::Search { .. }
+        | Motion::SearchNext { .. }
+        | Motion::SearchWord { .. }
+        | Motion::Declaration { .. } => Err(MotionError::NotTextMotion),
     }
 }
 

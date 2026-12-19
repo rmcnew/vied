@@ -1,0 +1,11 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+4                             
+5                             
+6                             
+7                             
+8                             
+Press ENTER or type command to
+cursor: 29,5

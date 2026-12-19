@@ -1,0 +1,243 @@
+# Command-line mode (plan M2.7; :help cmdline-editing, :help cmdline-history,
+# :help cmdline-completion). The command lines are built with the editing keys and then run,
+# so that the result shows in the text.
+
+[[case]]
+name = "cmdline_left_and_del_edit_in_the_middle"
+help = "c_<Del>"
+before = "|abc"
+keys = ":s/a/b/<Left><Left><Del>X<CR>"
+after = "|Xbc"
+
+[[case]]
+name = "cmdline_del_at_the_end_deletes_the_character_before"
+help = "c_<Del>"
+before = "|abc"
+keys = ":s/a/Xy<Del>/<CR>"
+after = "|Xbc"
+
+[[case]]
+name = "cmdline_backspace_deletes_before_the_cursor"
+help = "c_<BS>"
+before = "|abc"
+keys = ":s/a/Xy/<Left><BS><CR>"
+after = "|Xbc"
+
+[[case]]
+name = "cmdline_ctrl_h_is_backspace"
+help = "c_CTRL-H"
+before = "|abc"
+keys = ":s/a/XY<C-h>/<CR>"
+after = "|Xbc"
+
+[[case]]
+name = "cmdline_ctrl_w_deletes_the_word_before_the_cursor"
+help = "c_CTRL-W"
+before = "|foo x"
+keys = ":s/foo/bar baz<C-w>qux/<CR>"
+after = "|bar qux x"
+
+[[case]]
+name = "cmdline_ctrl_w_deletes_punctuation_as_a_word"
+help = "c_CTRL-W"
+before = "|foo x"
+keys = ":s/foo/a.b//<C-w><C-w><CR>"
+after = "|a. x"
+
+[[case]]
+name = "cmdline_ctrl_u_deletes_before_the_cursor"
+help = "c_CTRL-U"
+before = "|aa"
+keys = ":xyz/a/b/<Left><Left><Left><Left><Left><C-u>s<CR>"
+after = "|ba"
+
+[[case]]
+name = "cmdline_ctrl_b_and_ctrl_e_go_to_the_start_and_end"
+help = "c_CTRL-B"
+before = "|aa"
+keys = ":/a/b/<C-b>s<C-e>g<CR>"
+after = "|bb"
+
+[[case]]
+name = "cmdline_home_and_end_go_to_the_start_and_end"
+help = "c_<Home>"
+before = "|aa"
+keys = ":/a/b/<Home>s<End>g<CR>"
+after = "|bb"
+
+[[case]]
+name = "cmdline_shift_left_stops_after_a_space"
+help = "c_<S-Left>"
+before = "|aa"
+keys = ":s/a/b/ g<S-Left><BS><CR>"
+after = "|bb"
+
+[[case]]
+name = "cmdline_shift_right_stops_at_a_space"
+help = "c_<S-Right>"
+before = "|aa"
+keys = ":s/a/b/ g<Home><S-Right><Del><CR>"
+after = "|bb"
+
+[[case]]
+name = "cmdline_shift_right_goes_on_to_the_end"
+help = "c_<S-Right>"
+before = "|aa"
+keys = ":s/a/b/ g<Home><S-Right><S-Right><Del><CR>"
+after = "|ba"
+
+[[case]]
+name = "cmdline_ctrl_left_and_ctrl_right_move_by_words"
+help = "c_<C-Left>"
+before = "|aa"
+keys = ":s/a/b/ g<C-Left><C-Left><C-Right><Del><CR>"
+after = "|bb"
+
+[[case]]
+name = "cmdline_ctrl_r_inserts_a_register"
+help = "c_CTRL-R"
+before = "|foo bar"
+keys = "yiw:s/<C-r>\"/X/<CR>"
+after = "|X bar"
+
+[[case]]
+name = "cmdline_ctrl_r_ctrl_w_inserts_the_word_under_the_cursor"
+help = "c_CTRL-R_CTRL-W"
+before = "a |foo foo"
+keys = ":s/<C-r><C-w>/X/g<CR>"
+after = "|a X X"
+
+[[case]]
+name = "cmdline_ctrl_r_ctrl_a_inserts_the_WORD_under_the_cursor"
+help = "c_CTRL-R_CTRL-A"
+before = "|x.y z"
+keys = ":s/<C-r><C-a>/W/<CR>"
+after = "|W z"
+
+[[case]]
+name = "cmdline_ctrl_r_ctrl_r_inserts_a_register_literally"
+help = "c_CTRL-R_CTRL-R"
+before = "|abc"
+keys = "\"ayl:s/<C-r><C-r>a/Z/<CR>"
+after = "|Zbc"
+
+[[case]]
+name = "cmdline_ctrl_v_inserts_a_character_by_its_code"
+help = "c_CTRL-V"
+before = "|abc"
+keys = ":s/a/<C-v>066<C-v>u00e9<C-v>x43/<CR>"
+after = "|BéCbc"
+
+[[case]]
+name = "cmdline_ctrl_v_code_ends_at_a_key_that_is_not_a_digit"
+help = "c_CTRL-V"
+before = "|abc"
+keys = ":s/a/x<C-v>65<BS>/<CR>"
+after = "|xbc"
+
+[[case]]
+name = "cmdline_up_recalls_the_newest_line_starting_with_the_typed_text"
+help = "c_<Up>"
+before = "|a\nb\nc\nd"
+keys = ":s/^/1/<CR>j:normal x<CR>j:s<Up><CR>"
+after = "1a\n\n|1c\nd"
+
+[[case]]
+name = "cmdline_down_returns_to_the_typed_text"
+help = "c_<Down>"
+before = "|ax"
+keys = ":s/a/b/<CR>:s/x<Up><Down>/y/<CR>"
+after = "|by"
+
+[[case]]
+name = "cmdline_shift_up_recalls_lines_without_filtering"
+help = "c_<S-Up>"
+before = "|aax"
+keys = ":s/a/b/<CR>:normal x<CR>:s<S-Up><S-Up><CR>"
+after = "|bx"
+
+[[case]]
+name = "cmdline_ctrl_p_and_ctrl_n_recall_lines_without_filtering"
+help = "c_CTRL-P"
+before = "|aaax"
+keys = ":s/a/b/<CR>:normal x<CR>:s<C-p><C-p><C-p><C-n><CR>"
+after = "|ax"
+
+[[case]]
+name = "cmdline_ctrl_n_after_ctrl_p_goes_back_to_newer_lines"
+help = "c_CTRL-N"
+before = "|aaax"
+keys = ":s/a/b/<CR>:normal x<CR>:s<C-p><C-p><C-n><C-p><CR>"
+after = "|bax"
+
+# In Ex mode (`vim -es`), <Esc> does not leave the command line; checked by hand against
+# interactive Vim 9.1, where the abandoned line is recalled by <Up>.
+[[case]]
+name = "cmdline_an_abandoned_line_goes_into_the_history"
+help = "cmdline-history"
+vim = false
+before = "|aa"
+keys = ":s/a/b/g<Esc>:<Up><CR>"
+after = "|bb"
+
+[[case]]
+name = "cmdline_search_history_is_shared_by_slash_and_question_mark"
+help = "cmdline-history"
+before = "|x a b a"
+keys = "/b<CR>?<Up><CR>"
+after = "x a |b a"
+
+# In Ex mode (`vim -es`), <Esc> does not leave the command line, so `q` is never reached;
+# checked by hand against interactive Vim 9.1, where `@q` runs the substitution.
+[[case]]
+name = "cmdline_esc_run_from_a_macro_runs_the_line"
+help = "c_<Esc>"
+vim = false
+before = "|a"
+keys = "qq:s/a/b/<Esc>q@q"
+after = "|b"
+registers = { q = ":s/a/b/\u001b" }
+
+[[case]]
+name = "cmdline_an_unfinished_command_line_in_normal_is_abandoned"
+help = ":normal"
+before = "|a"
+keys = ":normal :s/a/b/<CR>"
+after = "|a"
+
+[[case]]
+name = "cmdline_tab_completes_a_command_name"
+help = "c_<Tab>"
+before = "|ab"
+keys = ":norm<Tab> x<CR>"
+after = "|b"
+
+[[case]]
+name = "cmdline_tab_cycles_through_command_names"
+help = "'wildmode'"
+before = "|a\nb"
+keys = ":j<Tab><Tab><S-Tab><CR>"
+after = "|a b"
+
+[[case]]
+name = "cmdline_tab_completes_an_option_name"
+help = "c_<Tab>"
+before = "|a"
+keys = ":set nowrapsc<Tab><CR>"
+after = "|a"
+values = { ws = "0" }
+
+[[case]]
+name = "cmdline_tab_after_equals_inserts_the_current_value"
+help = "c_<Tab>"
+before = "|a"
+keys = ":set sw=<Tab>0<CR>"
+after = "|a"
+values = { sw = "80" }
+
+[[case]]
+name = "cmdline_tab_inserts_a_tab_where_nothing_completes"
+help = "c_<Tab>"
+before = "|abc"
+keys = ":normal i<Tab><CR>"
+after = "|\tabc"

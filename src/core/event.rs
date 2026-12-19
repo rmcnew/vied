@@ -7,8 +7,9 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::core::buffer::{BufferId, FileMetadata, Fingerprint, Revision, SaveFormat};
-use crate::core::keymap::KeyInput;
-use crate::core::location::Location;
+use crate::core::keymap::{KeyInput, MapDefinition};
+use crate::core::location::{EnvPath, Location};
+use crate::core::options::{OptionId, OptionValue};
 use crate::core::text::{Text, Transaction};
 
 /// Input from the terminal, already decoded by the UI layer.
@@ -282,6 +283,119 @@ pub enum ServiceMessage {
         /// Why the edits are not protected.
         problem: Option<String>,
     },
+    /// The answer to [`Effect::CheckDirectory`].
+    DirectoryChecked {
+        /// The directory checked, as the effect named it.
+        location: Location,
+        /// What it is.
+        check: DirectoryCheck,
+    },
+    /// The answer to [`Effect::LoadConfig`].
+    ConfigLoaded(ConfigUpdate),
+    /// The answer to [`Effect::ListDirectory`].
+    DirectoryListed {
+        /// The request's id, as the effect gave it.
+        id: u64,
+        /// The entries, or `None` if the directory could not be read.
+        entries: Option<Vec<ListedEntry>>,
+    },
+    /// The background search worker finished a job.
+    SearchDone {
+        /// The job's id.
+        id: u64,
+        /// What it found.
+        outcome: crate::core::search::SearchOutcome,
+    },
+    /// A shell command started with [`Effect::RunShell`] ended, or could not be started.
+    ShellDone {
+        /// The job's id.
+        id: u64,
+        /// How it ended, or why it could not run.
+        result: Result<ShellOutcome, String>,
+    },
+    /// vied was suspended with `CTRL-Z` and has been resumed (`:help CTRL-Z`).
+    Resumed,
+    /// The state kept between sessions was read (design §18).
+    StateLoaded {
+        /// What was read; empty if there was nothing.
+        state: Box<crate::core::state::SavedState>,
+        /// Something the user should know: the file was damaged and set aside, or was written
+        /// by a newer vied and is left alone.
+        notice: Option<String>,
+    },
+}
+
+/// A shell command for the app to run (plan M2.10, design §7.6): `{shell} -c {command}`, or
+/// the shell alone. It is the one place where vied runs text through a shell, because the
+/// user wrote that text as shell code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellJob {
+    /// The job's id, which the answer repeats.
+    pub id: u64,
+    /// The environment it runs in.
+    pub env: crate::core::location::EnvId,
+    /// The directory it runs in, if not the process's own.
+    pub cwd: Option<EnvPath>,
+    /// The shell ('shell').
+    pub shell: String,
+    /// The command for `-c`; `None` starts the shell itself (`:shell`).
+    pub command: Option<String>,
+    /// How it is connected.
+    pub mode: ShellMode,
+}
+
+/// How a shell command is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellMode {
+    /// With the terminal, which vied hands over while it runs (design §8.5): `:!`, `:shell`,
+    /// and `K`.
+    Terminal {
+        /// Wait for a key once it has ended ("Press ENTER"); the key is returned.
+        prompt: bool,
+    },
+    /// Without the terminal, with standard output and error captured together: filters,
+    /// `:r !`, and `:w !`. `CTRL-C` stops it ([`Effect::CancelShell`]).
+    Captured {
+        /// What its standard input reads; `None` connects it to nothing.
+        input: Option<String>,
+        /// The most bytes of output kept (design G28); more makes the job fail.
+        limit: usize,
+    },
+}
+
+/// How a shell command ended.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShellOutcome {
+    /// The exit code, if it exited normally.
+    pub code: Option<i32>,
+    /// The signal that ended it, if any.
+    pub signal: Option<i32>,
+    /// The output of a captured command, decoded as UTF-8 or else as Latin-1.
+    pub output: String,
+    /// The output went over the limit and was cut there.
+    pub over_limit: bool,
+    /// The key typed at the "Press ENTER" prompt, if one was asked for.
+    pub key: Option<KeyInput>,
+}
+
+/// One entry of a directory listed for completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedEntry {
+    /// The entry's name.
+    pub name: String,
+    /// It is a directory, or a symbolic link to one.
+    pub directory: bool,
+}
+
+/// What a directory named in `:cd` turned out to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectoryCheck {
+    /// A directory, with its canonical path.
+    Directory(EnvPath),
+    /// Nothing is there, or it cannot be reached.
+    Missing,
+    /// Something other than a directory.
+    NotADirectory,
 }
 
 /// One transaction in a buffer's edit journal (design §5.7).
@@ -420,6 +534,20 @@ impl ExitStatus {
     pub const FAILURE: Self = Self(1);
 }
 
+/// The settings of the configuration file that apply while vied runs, read again for
+/// `:Config reload`. The others, such as `[files]`, apply when vied starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigUpdate {
+    /// The options `[editor]` sets, in file order.
+    pub options: Vec<(OptionId, OptionValue)>,
+    /// The key `<Leader>` stands for.
+    pub leader: KeyInput,
+    /// The mappings of `[keymap.<mode>]`, in file order.
+    pub mappings: Vec<MapDefinition>,
+    /// The errors found, as messages.
+    pub errors: Vec<String>,
+}
+
 /// A request from the core for the outside world to act.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -431,6 +559,8 @@ pub enum Effect {
         location: Location,
         /// Read it byte for byte (`binary`, design D33).
         binary: bool,
+        /// Decode it with this encoding instead of detecting one (`:e ++enc`).
+        encoding: Option<crate::core::buffer::Encoding>,
     },
     /// Write a buffer to a file; answered by [`ServiceMessage::FileWritten`].
     WriteFile(Box<WriteRequest>),
@@ -508,6 +638,38 @@ pub enum Effect {
         /// Also remove data left by another session that was found for the buffer and not yet
         /// replaced (the user chose to delete it).
         found: bool,
+    },
+    /// Run a search in the background worker; a newer job replaces it (design §7.4).
+    Search(Box<crate::core::search::SearchJob>),
+    /// Check that a directory exists, after `:cd`; the answer is
+    /// [`ServiceMessage::DirectoryChecked`].
+    CheckDirectory {
+        /// The directory.
+        location: Location,
+    },
+    /// Read the configuration file again (`:Config reload`); the answer is
+    /// [`ServiceMessage::ConfigLoaded`].
+    LoadConfig {
+        /// The configuration file.
+        path: EnvPath,
+    },
+    /// Run a shell command; the answer is [`ServiceMessage::ShellDone`].
+    RunShell(Box<ShellJob>),
+    /// Stop a captured shell command (`CTRL-C`); it still answers, as failed.
+    CancelShell {
+        /// The job's id.
+        id: u64,
+    },
+    /// Suspend vied, giving the terminal back to the shell that started it (`CTRL-Z`); the
+    /// answer, once resumed, is [`ServiceMessage::Resumed`].
+    Suspend,
+    /// List a directory, for completing file names; the answer is
+    /// [`ServiceMessage::DirectoryListed`].
+    ListDirectory {
+        /// The request's id, which the answer repeats.
+        id: u64,
+        /// The directory.
+        location: Location,
     },
     /// Shut down and exit.
     Exit(ExitStatus),

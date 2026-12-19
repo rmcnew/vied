@@ -88,18 +88,26 @@ impl Harness {
                         buffer,
                         location,
                         binary,
+                        encoding,
                     } => {
                         self.requests
                             .send(FileRequest::Load {
                                 buffer,
                                 location,
                                 binary,
+                                encoding,
                             })
                             .await?;
                         waiting += 1;
                     }
                     Effect::WriteFile(request) => {
                         self.requests.send(FileRequest::Write(request)).await?;
+                        waiting += 1;
+                    }
+                    Effect::ListDirectory { id, location } => {
+                        self.requests
+                            .send(FileRequest::ListDirectory { id, location })
+                            .await?;
                         waiting += 1;
                     }
                     Effect::CheckFile {
@@ -122,7 +130,9 @@ impl Harness {
                     .ok_or("the file service stopped")?;
                 if matches!(
                     message,
-                    ServiceMessage::FileLoaded { .. } | ServiceMessage::FileWritten { .. }
+                    ServiceMessage::FileLoaded { .. }
+                        | ServiceMessage::FileWritten { .. }
+                        | ServiceMessage::DirectoryListed { .. }
                 ) {
                     waiting -= 1;
                 }
@@ -140,6 +150,19 @@ impl Harness {
             self.settle(effects).await?;
         }
         Ok(all)
+    }
+
+    /// Presses keys without carrying out their effects.
+    fn press(&mut self, notation: &str) -> TestResult<Vec<Effect>> {
+        let mut all = Vec::new();
+        for key in parse_keys(notation, NotationContext::default())? {
+            all.extend(self.editor.handle(Event::Terminal(TerminalEvent::Key(key))));
+        }
+        Ok(all)
+    }
+
+    fn menu(&self) -> Option<Vec<String>> {
+        self.editor.command_line_menu().map(|m| m.items.to_vec())
     }
 
     async fn focus(&mut self) -> TestResult {
@@ -403,6 +426,7 @@ async fn a_file_in_an_unavailable_environment_is_classified_as_skip_listed() -> 
             buffer,
             location: location.clone(),
             binary: false,
+            encoding: None,
         })
         .await?;
     let first = tokio::time::timeout(ANSWER_TIMEOUT, results.recv()).await?;
@@ -421,5 +445,35 @@ async fn a_file_in_an_unavailable_environment_is_classified_as_skip_listed() -> 
     ));
     cancel.cancel();
     service.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tab_completes_file_names_listed_by_the_file_service() -> TestResult {
+    let mem = with_file("notes\n")?;
+    for name in ["src/main.rs", "src/lib.rs", "src/sub/mod.rs", "src/.hidden"] {
+        mem.add_file(&EnvPath::new(format!("/project/{name}"))?, "");
+    }
+    mem.add_symlink(&EnvPath::new("/project/src/link")?, b"/project/src/sub");
+    let mut h = Harness::open(mem, OptionStore::default()).await?;
+    h.keys(":e src/<Tab>").await?;
+    assert_eq!(h.editor.command_line(), "e src/lib.rs");
+    let names = ["lib.rs", "link/", "main.rs", "sub/"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(h.menu(), Some(names));
+    // `:cd` lists directories only, and a symbolic link to one counts.
+    h.keys("<C-u>cd src/l<Tab>").await?;
+    assert_eq!(h.editor.command_line(), "cd src/link/");
+    // A listing that arrives after the command line changed is dropped.
+    h.keys("<C-u>e src/m").await?;
+    let tab = h.press("<Tab>")?;
+    let typed = h.press("x")?;
+    h.settle(tab).await?;
+    h.settle(typed).await?;
+    assert_eq!((h.editor.command_line(), h.menu()), ("e src/mx", None));
+    // A directory that cannot be read completes nothing.
+    h.keys("<C-u>e nowhere/<Tab>").await?;
+    assert_eq!(h.editor.command_line(), "e nowhere/");
     Ok(())
 }

@@ -1,0 +1,197 @@
+# :g, :g!, and :v (plan M2.5; :help :global).
+
+[[case]]
+name = "g_deletes_the_matching_lines"
+help = ":g"
+before = "|x1\na\nx2\nx3\nb"
+keys = ":g/x/d<CR>"
+after = "a\n|b"
+message = "3 fewer lines"
+
+[[case]]
+name = "g_bang_deletes_the_other_lines"
+help = ":g!"
+before = "|x1\na\nx2\nb"
+keys = ":g!/x/d<CR>"
+after = "x1\n|x2"
+
+[[case]]
+name = "v_deletes_the_other_lines"
+help = ":v"
+before = "|x1\na\nx2\nb"
+keys = ":v/x/d<CR>"
+after = "x1\n|x2"
+
+[[case]]
+name = "g_with_a_range"
+help = ":g"
+before = "|x1\nx2\nx3\nx4"
+keys = ":2,3g/x/d<CR>"
+after = "x1\n|x4"
+
+[[case]]
+name = "g_runs_a_substitution_on_each_line"
+help = ":g"
+before = "|xa\nb\n  xa"
+keys = ":g/x/s/a/b/<CR>"
+after = "xb\nb\n  |xb"
+
+[[case]]
+name = "g_substitution_with_an_empty_pattern_uses_the_g_pattern"
+help = ":g"
+before = "|xa\nb\nxax"
+keys = ":g/x/s//y/g<CR>"
+after = "ya\nb\n|yay"
+message = "3 substitutions on 2 lines"
+
+[[case]]
+name = "g_join_skips_the_lines_it_joined"
+help = ":g"
+before = "|x1\nx2\nx3\nx4"
+keys = ":g/x/j<CR>"
+after = "x1 x2\n|x3 x4"
+
+[[case]]
+name = "g_move_to_the_top_reverses_the_lines"
+help = ":g"
+before = "|1\n2\n3\n4"
+keys = ":g/^/m0<CR>"
+after = "|4\n3\n2\n1"
+
+[[case]]
+name = "g_copy_to_the_end"
+help = ":g"
+before = "|xa\nb\nxc"
+keys = ":g/x/t$<CR>"
+after = "xa\nb\nxc\nxa\n|xc"
+
+[[case]]
+name = "g_deleting_the_next_line_removes_its_mark"
+help = ":g"
+before = "|x1\nx2\nx3\na\nx4"
+keys = ":g/x/.,+1d<CR>"
+after = "|x4"
+message = "E16: Invalid range"
+
+[[case]]
+name = "g_runs_normal_on_each_line"
+help = ":g"
+before = "|x1\na\nx2"
+keys = ":g/x/normal Ay<CR>"
+after = "x1y\na\nx2|y"
+
+[[case]]
+name = "g_is_one_undo_step"
+help = ":g"
+before = "|x1\na\nx2\nx3"
+keys = ":g/x/s/x/y/<CR>:g/a/d<CR>u"
+after = "y1\n|a\ny2\ny3"
+
+[[case]]
+name = "g_whole_is_undone_together"
+help = ":g"
+before = "|x1\na\nx2\nx3"
+keys = ":g/x/normal Ay<CR>u"
+after = "x|1\na\nx2\nx3"
+
+[[case]]
+name = "g_deletes_empty_lines"
+help = ":g"
+before = "|a\n\n\nb\n"
+keys = ":g/^$/d<CR>"
+after = "a\n|b"
+
+[[case]]
+name = "g_without_a_match_says_so"
+help = ":g"
+before = "a|b\nc"
+keys = ":g/x/d<CR>"
+after = "a|b\nc"
+message = "Pattern not found: x"
+
+[[case]]
+name = "v_with_a_match_everywhere_says_so"
+help = ":v"
+before = "a|b\nc"
+keys = ":v/./d<CR>"
+after = "a|b\nc"
+message = "Pattern found in every line: ."
+
+[[case]]
+name = "g_without_a_pattern_fails"
+help = "E148"
+before = "a|b"
+keys = ":g<CR>"
+after = "a|b"
+message = "E148: Regular expression missing from :global"
+
+[[case]]
+name = "g_letter_delimiter_fails"
+help = "E146"
+before = "a|b"
+keys = ":g a b<CR>"
+after = "a|b"
+message = "E146: Regular expressions can't be delimited by letters"
+
+[[case]]
+name = "g_inside_g_with_a_range_fails"
+help = "E147"
+before = "|x1\nx2"
+keys = ":g/x/1g/1/d<CR>"
+after = "|x1\nx2"
+message = "E147: Cannot do :global recursive with a range"
+vim = false
+# Interactive Vim 9.1 leaves the cursor on the line that failed, as here; `vim -es` does not.
+
+[[case]]
+name = "g_inside_g_looks_at_the_current_line"
+help = ":g"
+before = "|x1\nx2\ny3"
+keys = ":g/x/g/2/d<CR>"
+after = "x1\n|y3"
+
+[[case]]
+name = "g_substitution_without_a_match_goes_on"
+help = ":g"
+before = "|x1\nx2\n  x3"
+keys = ":g/x/s/1/y/<CR>"
+after = "xy\nx2\n  |x3"
+
+[[case]]
+name = "g_stops_at_a_failing_command"
+help = ":g"
+before = "|x1\nx2\nx3"
+keys = ":g/x/normal Ay<CR>:g/x/k<CR>"
+after = "|x1y\nx2y\nx3y"
+message = "E471: Argument required"
+vim = false
+# Interactive Vim 9.1 leaves the cursor on the line that failed, as here; `vim -es` does not.
+
+[[case]]
+name = "g_sets_the_last_search_pattern"
+help = ":g"
+before = "|a\nxb\nc\nxd"
+keys = ":g/x/normal 0<CR>ggn"
+after = "a\n|xb\nc\nxd"
+
+[[case]]
+name = "g_backslash_slash_uses_the_last_search"
+help = ":g"
+before = "|a\nxb\nc"
+keys = '/b<CR>:g\/d<CR>'
+after = "a\n|c"
+
+[[case]]
+name = "g_print_is_the_default_command"
+help = ":g"
+before = "|a\nxb\nc"
+keys = ":g/x<CR>"
+after = "a\n|xb\nc"
+message = "xb"
+
+[[case]]
+name = "g_sets_the_previous_context_mark_once"
+help = ":g"
+before = "|x1\na\nx2\nb"
+keys = ":g/x/normal G<CR>``"
+after = "|x1\na\nx2\nb"

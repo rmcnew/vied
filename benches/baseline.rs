@@ -155,6 +155,68 @@ mod render {
     }
 }
 
+/// Ex commands over a whole buffer (plan M2.5, design §7.5, D41): each should take time
+/// linear in the buffer's size, so the 100,000-line case should cost about ten times the
+/// 10,000-line one.
+mod ex {
+    use super::*;
+    use vied::core::event::TerminalEvent;
+    use vied::core::keymap::{NotationContext, parse_keys};
+
+    /// `n` lines as [`lines`] makes them, every tenth one with trailing blanks.
+    fn lines_with_blanks(n: usize) -> String {
+        (0..n)
+            .map(|i| {
+                let blanks = if i % 10 == 0 { " \t " } else { "" };
+                format!("{i:>7}: the quick brown fox jumps over the lazy dog{blanks}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Types `notation` into a fresh editor showing `text`, once per iteration.
+    fn type_keys(bencher: Bencher, text: &str, notation: &str) {
+        let keys = fixture(parse_keys(notation, NotationContext::default()), "keys");
+        bencher
+            .with_inputs(|| editor_with(text, 80, 24))
+            .bench_local_values(|mut editor| {
+                for key in &keys {
+                    let _ = black_box(editor.handle(Event::Terminal(TerminalEvent::Key(*key))));
+                }
+                editor
+            });
+    }
+
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn global_substitute(bencher: Bencher, n: usize) {
+        type_keys(bencher, &lines(n), ":g/fox/s/quick/slow/<CR>");
+    }
+
+    /// A pattern that can match line breaks, so every search may look past its line.
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn trailing_blanks(bencher: Bencher, n: usize) {
+        type_keys(bencher, &lines_with_blanks(n), ":%s/\\s+$//<CR>");
+    }
+
+    /// A negated class matches line breaks too: from every line, a search for `[^#]*#` could
+    /// run to the end of the buffer, which has no `#`.
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn pathological_pattern(bencher: Bencher, n: usize) {
+        type_keys(bencher, &lines(n), ":%s/[^#]*#//<CR>");
+    }
+
+    /// A macro that runs `:s` on one line and moves down, repeated over the buffer.
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn macro_substitute_per_line(bencher: Bencher, n: usize) {
+        let count = n.saturating_sub(2);
+        type_keys(
+            bencher,
+            &lines(n),
+            &format!("qa:s/quick/slow/<CR>jq{count}@a"),
+        );
+    }
+}
+
 /// Reading files (NFR-2, NFR-3).
 mod load {
     use super::*;

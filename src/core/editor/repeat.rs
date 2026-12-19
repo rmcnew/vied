@@ -14,6 +14,7 @@ use crate::core::keymap::{Key, KeyInput, NotationContext, format_keys, parse_key
 use crate::core::registers::{RegisterKind, RegisterName};
 
 use super::insert::RegisterInsert;
+use super::mappings::Input;
 use super::visual::VisualSize;
 use super::{Editor, TYPEAHEAD_SLICE, TYPEAHEAD_TIMER};
 
@@ -31,25 +32,48 @@ const KEY_END: char = '\u{FDD1}';
 
 /// Something typed while queued keys were waiting.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Typed {
+pub(super) enum Typed {
     Key(KeyInput),
     Paste(String),
 }
 
 /// What the typeahead gives next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Next {
+pub(super) enum Next {
     Typed(Typed),
     Stuffed(KeyInput, u8),
 }
 
-/// Queued keys: from macros and repeats (with their nesting depth), then typed ones.
+/// Whether queued keys may be mapped (Vim's `noremap` argument of `ins_typebuf()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Remap {
+    /// Every key may be mapped: macros, `:normal`, and recursive mappings.
+    Yes,
+    /// No key may be mapped: `:normal!` and `:noremap` mappings.
+    No,
+    /// All but the first key: a recursive mapping whose keys start with its own left-hand
+    /// side (`:help recursive_mapping`).
+    SkipFirst,
+}
+
+/// A queued key from a macro, a repeat, `:normal`, or a mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stuffed {
+    key: KeyInput,
+    /// The macro nesting depth.
+    depth: u8,
+    /// Mappings may apply to it.
+    remap: bool,
+}
+
+/// Queued keys: from macros, repeats, and mappings (with their nesting depth), then typed
+/// ones.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Typeahead {
-    stuffed: VecDeque<(KeyInput, u8)>,
+    stuffed: VecDeque<Stuffed>,
     typed: VecDeque<Typed>,
     /// The nesting depth of the key being run.
-    depth: u8,
+    pub(super) depth: u8,
 }
 
 impl Typeahead {
@@ -75,22 +99,66 @@ impl Typeahead {
         self.typed.clear();
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.stuffed.is_empty() && self.typed.is_empty()
     }
 
-    fn next(&mut self) -> Option<Next> {
-        if let Some((key, depth)) = self.stuffed.pop_front() {
+    /// The number of keys queued by macros, repeats, and mappings.
+    pub(super) fn stuffed_len(&self) -> usize {
+        self.stuffed.len()
+    }
+
+    pub(super) fn next(&mut self) -> Option<Next> {
+        if let Some(Stuffed { key, depth, .. }) = self.stuffed.pop_front() {
             return Some(Next::Stuffed(key, depth));
         }
         self.typed.pop_front().map(Next::Typed)
     }
 
     /// Queues `keys` to run before the other queued keys.
-    fn stuff_front(&mut self, keys: &[KeyInput], depth: u8) {
-        for key in keys.iter().rev() {
-            self.stuffed.push_front((*key, depth));
+    pub(super) fn stuff_front(&mut self, keys: &[KeyInput], depth: u8, remap: Remap) {
+        for (i, key) in keys.iter().enumerate().rev() {
+            let remap = match remap {
+                Remap::Yes => true,
+                Remap::No => false,
+                Remap::SkipFirst => i > 0,
+            };
+            self.stuffed.push_front(Stuffed {
+                key: *key,
+                depth,
+                remap,
+            });
         }
+    }
+
+    /// The first queued keys that mappings may apply to, simplified, at most `max` of them;
+    /// and whether something other than the end of the queue stopped them (a key that may
+    /// not be mapped, a paste, or `max`), so that no more keys can follow them.
+    pub(super) fn mappable_keys(&self, max: usize) -> (Vec<KeyInput>, bool) {
+        let mut keys = Vec::new();
+        for stuffed in &self.stuffed {
+            if keys.len() >= max || !stuffed.remap {
+                return (keys, true);
+            }
+            keys.push(stuffed.key.simplified());
+        }
+        for typed in &self.typed {
+            match typed {
+                Typed::Key(key) if keys.len() < max => keys.push(key.simplified()),
+                _ => return (keys, true),
+            }
+        }
+        (keys, false)
+    }
+
+    /// The keys that wait for a mapping to be decided, for `showcmd`.
+    pub(super) fn front_keys(&self, n: usize) -> Vec<KeyInput> {
+        let stuffed = self.stuffed.iter().map(|s| s.key);
+        let typed = self.typed.iter().map_while(|t| match t {
+            Typed::Key(key) => Some(*key),
+            Typed::Paste(_) => None,
+        });
+        stuffed.chain(typed).take(n).collect()
     }
 }
 
@@ -99,6 +167,9 @@ impl Typeahead {
 pub(super) struct Recording {
     register: RegisterName,
     keys: Vec<KeyInput>,
+    /// How many keys the last typed command added: the keys of the `q` that stops the
+    /// recording, which may be a mapping's left-hand side (Vim's `last_recorded_len`).
+    last_len: usize,
     /// A key was typed in a buffer on the persistence skip list (G26).
     sensitive: bool,
 }
@@ -117,6 +188,8 @@ pub(super) struct RedoRecord {
     pub(super) inserted: Vec<KeyInput>,
     /// For a Visual-mode command, the size of the selection.
     pub(super) visual: Option<VisualSize>,
+    /// For a command with a typed search (`d/foo<CR>`), what was typed at the prompt.
+    pub(super) search: Option<String>,
 }
 
 impl RedoRecord {
@@ -125,6 +198,7 @@ impl RedoRecord {
             command,
             inserted: Vec::new(),
             visual: None,
+            search: None,
         }
     }
 }
@@ -136,6 +210,10 @@ pub(super) enum Resume {
     InsertRegister(RegisterName, RegisterInsert),
     /// `.`, with its count, once every clipboard selection it reads has been read.
     Repeat(Option<Count>),
+    /// An ex command line, from the command that waited.
+    Ex(String),
+    /// `<C-r>{register}` on the command line; literally if `true`.
+    CommandLineRegister(RegisterName, bool),
 }
 
 impl Editor {
@@ -153,37 +231,25 @@ impl Editor {
                 self.error("Interrupted");
                 continue;
             }
-            let Some(next) = self.typeahead.next() else {
-                return;
-            };
             self.failed = false;
-            match next {
-                Next::Typed(Typed::Key(key)) => {
-                    if !self.typeahead.has_stuffed() {
-                        // A `<C-c>` typed now set the flag; it interrupts nothing later.
-                        let _ = self.take_interrupt();
-                    }
-                    self.error_unseen = false;
-                    self.typeahead.depth = 0;
-                    // Vim's may_sync_undo(): a typed key outside Insert and Command-line
-                    // mode ends the undo step, so that a macro or a `.` makes one step and an
-                    // Insert session ends at the next typed key.
-                    if !self.mode.is_insert() && self.mode != Mode::CommandLine {
-                        self.commit_undo();
-                    }
-                    self.record_macro_key(key);
+            match self.next_input(false) {
+                Input::None | Input::Wait => return,
+                Input::Typed(key) => {
+                    self.use_typed_keys(&[key]);
                     self.process_key(key);
                 }
-                Next::Typed(Typed::Paste(text)) => self.handle_paste(&text),
-                Next::Stuffed(key, depth) => {
+                Input::Paste(text) => self.handle_paste(&text),
+                Input::Stuffed(key, depth) => {
                     self.typeahead.depth = depth;
+                    self.key_typed = false;
                     self.process_key(key);
-                    if self.failed && self.typeahead.has_stuffed() {
-                        // A failing command ends the macro (`:help @`).
-                        self.typeahead.clear_stuffed();
-                        self.parser.reset();
-                    }
                 }
+                Input::Mapped => {}
+            }
+            if self.failed && self.typeahead.has_stuffed() {
+                // A failing command ends the macro or mapping (`:help @`).
+                self.typeahead.clear_stuffed();
+                self.parser.reset();
             }
             self.after_key();
             if !self.typeahead.is_empty()
@@ -198,9 +264,101 @@ impl Editor {
         }
     }
 
+    /// Does what Vim does when it takes typed keys from the typeahead (`gotchars()`): they
+    /// are recorded into a macro, and outside Insert and Command-line modes they end the
+    /// undo step.
+    pub(super) fn use_typed_keys(&mut self, keys: &[KeyInput]) {
+        if !self.typeahead.has_stuffed() {
+            // A `<C-c>` typed now set the flag; it interrupts nothing later.
+            let _ = self.take_interrupt();
+        }
+        self.error_unseen = false;
+        self.typeahead.depth = 0;
+        self.key_typed = true;
+        // Vim's may_sync_undo(): a typed key outside Insert and Command-line mode ends the
+        // undo step, so that a macro or a `.` makes one step and an Insert session ends at
+        // the next typed key. The answers to `:s///c` leave its substitutions in one step.
+        if !self.mode.is_insert() && self.mode != Mode::CommandLine && self.confirm.is_none() {
+            self.commit_undo();
+        }
+        self.record_macro_keys(keys);
+    }
+
     /// Work done after each key.
     pub(super) fn after_key(&mut self) {
         self.redraw = true;
+        self.trim_search_texts();
+    }
+
+    /// Runs `keys` at once, as `:normal` does (Vim's `exec_normal_cmd()`): the keys queued
+    /// before wait, the keys are not recorded or counted as typed, and a failing command
+    /// drops the rest of `keys` only. Mappings apply to them when `remap` is set, and the
+    /// end of `keys` decides a mapping that waits for more. When they run out, `<Esc>` ends a
+    /// command that waits for more: Insert mode, the command line, a pending operator, or a
+    /// question. A command that waits for the clipboard keeps the rest of `keys` queued until
+    /// the text arrives.
+    pub(super) fn run_keys_now(&mut self, keys: &[KeyInput], remap: bool) {
+        let depth = self.typeahead.depth;
+        let outer = std::mem::take(&mut self.typeahead);
+        let remap = if remap { Remap::Yes } else { Remap::No };
+        self.typeahead.stuff_front(keys, depth, remap);
+        self.normal_depth += 1;
+        let typed = std::mem::replace(&mut self.key_typed, false);
+        let mut escapes = 0;
+        while self.exit.is_none() && self.clipboard_wait.is_none() {
+            self.failed = false;
+            let key = match self.next_input(true) {
+                Input::Stuffed(key, depth) => {
+                    self.typeahead.depth = depth;
+                    key
+                }
+                Input::Mapped => {
+                    self.after_mapping_key();
+                    continue;
+                }
+                Input::Typed(_) | Input::Paste(_) => continue,
+                // The end of the keys decides every mapping, so this does not happen.
+                Input::Wait => break,
+                // The command line is abandoned with `<C-c>`: an `<Esc>` that is not typed
+                // would run it (Vim's vgetorpeek()).
+                Input::None if self.waits_for_keys() && escapes < 3 => {
+                    escapes += 1;
+                    if self.mode == Mode::CommandLine {
+                        KeyInput::ctrl('c')
+                    } else {
+                        KeyInput::key(Key::Esc)
+                    }
+                }
+                Input::None => break,
+            };
+            self.process_key(key);
+            self.after_mapping_key();
+        }
+        let rest = std::mem::replace(&mut self.typeahead, outer);
+        for stuffed in rest.stuffed.into_iter().rev() {
+            self.typeahead.stuffed.push_front(stuffed);
+        }
+        self.typeahead.depth = depth;
+        self.key_typed = typed;
+        self.normal_depth -= 1;
+    }
+
+    /// Ends a key run by [`Editor::run_keys_now`]: a failing command drops the keys left.
+    fn after_mapping_key(&mut self) {
+        if self.failed {
+            self.typeahead.clear_stuffed();
+            self.parser.reset();
+        }
+        self.after_key();
+    }
+
+    /// Returns `true` if a command waits for more keys.
+    fn waits_for_keys(&self) -> bool {
+        self.mode.is_insert()
+            || matches!(self.mode, Mode::CommandLine | Mode::InsertNormal)
+            || self.parser.is_pending()
+            || self.prompt.is_some()
+            || self.confirm.is_some()
     }
 
     pub(super) fn run_resume(&mut self, resume: Resume) {
@@ -208,6 +366,13 @@ impl Editor {
             Resume::Command(command) => self.run_command(command),
             Resume::InsertRegister(name, how) => self.insert_register(name, how),
             Resume::Repeat(count) => self.repeat_last(count),
+            Resume::Ex(line) => {
+                self.run_ex(&line);
+                self.after_command();
+            }
+            Resume::CommandLineRegister(name, literal) => {
+                self.command_line_register(name, literal);
+            }
         }
     }
 
@@ -237,6 +402,7 @@ impl Editor {
             command,
             inserted: Vec::new(),
             visual,
+            search: super::search::typed_search(&command).and_then(|_| self.search.typed.clone()),
         }
     }
 
@@ -308,7 +474,9 @@ impl Editor {
         if let Some(size) = record.visual {
             self.select_size(size);
         }
+        self.search.typed.clone_from(&record.search);
         self.run_command(command);
+        self.search.typed = None;
         if self.mode.is_insert() {
             for key in &record.inserted {
                 self.insert_key(*key);
@@ -333,6 +501,7 @@ impl Editor {
         self.recording = Some(Recording {
             register,
             keys: Vec::new(),
+            last_len: 0,
             sensitive: false,
         });
         self.redraw = true;
@@ -343,17 +512,22 @@ impl Editor {
         let Some(mut recording) = self.recording.take() else {
             return;
         };
-        recording.keys.pop();
+        let kept = recording
+            .keys
+            .len()
+            .saturating_sub(recording.last_len.max(1));
+        recording.keys.truncate(kept);
         let text = encode_keys(&recording.keys);
         self.registers
             .set_recording(recording.register, &text, recording.sensitive);
         self.redraw = true;
     }
 
-    fn record_macro_key(&mut self, key: KeyInput) {
+    fn record_macro_keys(&mut self, keys: &[KeyInput]) {
         let sensitive = self.in_skip_listed_buffer();
         if let Some(recording) = self.recording.as_mut() {
-            recording.keys.push(key);
+            recording.keys.extend_from_slice(keys);
+            recording.last_len = keys.len();
             recording.sensitive |= sensitive;
         }
     }
@@ -400,7 +574,7 @@ impl Editor {
             .typeahead
             .stuffed
             .front()
-            .is_none_or(|&(_, d)| d < depth || depth == 0);
+            .is_none_or(|s| s.depth < depth || depth == 0);
         let depth = if tail && depth > 0 {
             depth
         } else {
@@ -417,8 +591,15 @@ impl Editor {
             self.error("E223: Recursive mapping");
             return;
         }
+        // `@:` runs the command line as it was; a register's keys are mapped (Vim's
+        // do_execreg()).
+        let remap = if name == RegisterName::LastCommand {
+            Remap::No
+        } else {
+            Remap::Yes
+        };
         for _ in 0..count {
-            self.typeahead.stuff_front(&keys, depth);
+            self.typeahead.stuff_front(&keys, depth, remap);
         }
     }
 }

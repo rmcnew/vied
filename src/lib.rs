@@ -23,13 +23,15 @@
 //! | `contracts` | Design by Contract at module boundaries (checked in debug and test builds) |
 //! | `crossterm` | Terminal input as an async stream (same version as ratatui's) |
 //! | `encoding_rs` | UTF-16 and other encodings of files (design §5.6) |
+//! | `fancy-regex` | Perl-compatible patterns for search, `:s`, `:g`, and `:sort` (design §7.4) |
 //! | `futures` | Boxed futures and streams for the `Environment` trait |
 //! | `notify` | Watching open local files for changes made by other programs |
 //! | `ratatui` | Terminal UI |
 //! | `ropey` | The rope that stores buffer text |
-//! | `rustix` | `access(2)`, to tell whether the user may write a file (Vim's `readonly`); `open(2)` without following links, for recovery data and in-place writes; `geteuid(2)` and the host name, for recovery data |
+//! | `rustix` | `access(2)`, to tell whether the user may write a file (Vim's `readonly`); `open(2)` without following links, for recovery data and in-place writes; `geteuid(2)` and the host name, for recovery data; `kill(2)`, to suspend with `CTRL-Z` |
 //! | `serde`, `toml` | Configuration files |
 //! | `serde_json` | Recovery snapshots' headers and journal records (design §5.7) |
+//! | `shlex` | Quoting file names for the shell in `:!` commands (design §7.6) |
 //! | `slotmap` | Generational ids for buffers |
 //! | `thiserror` | Error types |
 //! | `tokio`, `tokio-util` | Async runtime, channels, timers, cancellation |

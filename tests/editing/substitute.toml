@@ -1,0 +1,478 @@
+# :s, :&, :&&, :~, &, and g& (plan M2.5; :help :s, :help :s_flags, :help &, :help g&).
+#
+# Patterns and replacements here mean the same in Perl syntax and in Vim's: literals, `.`,
+# `^`, `$`, `*`, `\n`, character classes, and replacements without special characters.
+
+[[case]]
+name = "s_replaces_the_first_match_on_the_line"
+help = ":s"
+before = "  a|bcb\nb"
+keys = ":s/b/X/<CR>"
+after = "  |aXcb\nb"
+
+[[case]]
+name = "s_with_g_replaces_every_match"
+help = ":s_g"
+before = "|abcbb"
+keys = ":s/b/X/g<CR>"
+after = "|aXcXX"
+message = "3 substitutions on 1 line"
+
+[[case]]
+name = "s_with_g_gives_no_message_for_two_when_not_typed"
+help = ":s_g"
+before = "|abcb"
+keys = ":s/b/X/g<CR>"
+after = "|aXcX"
+
+[[case]]
+name = "percent_s_ends_on_the_last_line_substituted"
+help = ":s"
+before = "|xa\n  xb\nc\nd"
+keys = ":%s/x/-/<CR>"
+after = "-a\n  |-b\nc\nd"
+
+[[case]]
+name = "percent_s_reports_the_lines"
+help = ":s"
+before = "|xa\nxb\nxc\nd"
+keys = ":%s/x/-/<CR>"
+after = "-a\n-b\n|-c\nd"
+message = "3 substitutions on 3 lines"
+
+[[case]]
+name = "s_with_a_range"
+help = ":s"
+before = "|x1\nx2\nx3\nx4"
+keys = ":2,3s/x/y/<CR>"
+after = "x1\ny2\n|y3\nx4"
+
+[[case]]
+name = "s_with_a_count_covers_lines_from_the_last_of_the_range"
+help = ":s"
+before = "x1\n|x2\nx3\nx4\nx5"
+keys = ":s/x/y/ 2<CR>"
+after = "x1\ny2\n|y3\nx4\nx5"
+
+[[case]]
+name = "s_count_stops_at_the_last_line"
+help = ":s"
+before = "x1\nx2\n|x3"
+keys = ":s/x/y/ 9<CR>"
+after = "x1\nx2\n|y3"
+
+[[case]]
+name = "s_without_a_match_fails_with_e486"
+help = "E486"
+before = "ab|c\nd"
+keys = ":s/x/y/<CR>"
+after = "ab|c\nd"
+message = "E486: Pattern not found: x"
+
+[[case]]
+name = "s_with_e_does_not_fail"
+help = ":s_e"
+before = "ab|c\nd"
+keys = ":s/x/y/e<CR>"
+after = "ab|c\nd"
+
+[[case]]
+name = "s_failure_stops_a_macro"
+help = ":s"
+before = "|xa\nb\nxc"
+keys = "qq:s/x/y/<CR>jq2@q"
+after = "ya\n|b\nxc"
+vim = false
+# Interactive Vim 9.1 stops the macro at E486, as here; in Ex mode (`vim -es`) it goes on.
+
+[[case]]
+name = "s_e_keeps_a_macro_going"
+help = ":s_e"
+before = "|xa\nb\nxc"
+keys = "qq:s/x/y/e<CR>jq2@q"
+after = "ya\nb\n|yc"
+
+[[case]]
+name = "s_newline_with_nothing_joins_like_j_bang"
+help = "/\\n"
+before = "|a\nb\nc\nd\ne"
+keys = ':1,2s/\n//<CR>'
+after = "ab|c\nd\ne"
+
+[[case]]
+name = "percent_s_newline_joins_every_line"
+help = "/\\n"
+before = "|a\nb\nc\nd"
+keys = ':%s/\n//<CR>'
+after = "abc|d"
+message = "3 substitutions on 1 line"
+
+[[case]]
+name = "s_newline_with_a_replacement_joins_line_by_line"
+help = "/\\n"
+before = "|  a\nb\nc\nd"
+keys = ':1,2s/\n/-/<CR>'
+after = "  |a-b-c\nd"
+
+[[case]]
+name = "s_newline_with_g_joins_one_line_in_a_one_line_range"
+help = "/\\n"
+before = "|a\nb\nc"
+keys = ':s/\n/-/g<CR>'
+after = "|a-b\nc"
+
+[[case]]
+name = "s_match_spanning_lines"
+help = "/\\n"
+before = "|ab\ncd"
+keys = ':%s/b\nc/X/<CR>'
+after = "|aXd"
+
+[[case]]
+name = "s_empty_matches_with_g"
+help = ":s_g"
+before = "|abxc\nzz"
+keys = ":%s/x*/-/g<CR>"
+after = "-a-b-c\n|-z-z"
+
+[[case]]
+name = "s_dollar_appends"
+help = "/$"
+before = "|a\nb"
+keys = ":%s/$/!/<CR>"
+after = "a!\n|b!"
+
+[[case]]
+name = "s_caret_prefixes"
+help = "/^"
+before = "|a\n\nb"
+keys = ":%s/^/> /<CR>"
+after = "> a\n> \n|> b"
+
+[[case]]
+name = "s_empty_lines"
+help = "/^"
+before = "|a\n\nc"
+keys = ":%s/^$/E/<CR>"
+after = "a\n|E\nc"
+
+[[case]]
+name = "s_changes_are_one_undo_step"
+help = "undo"
+before = "|xa\nxb\nxc"
+keys = ":%s/x/y/<CR>u"
+after = "|xa\nxb\nxc"
+
+[[case]]
+name = "s_sets_the_change_marks"
+help = ":s"
+before = "|x1\nx2\nx3\nx4"
+keys = ":2,3s/x/y/<CR>gg']"
+after = "x1\ny2\n|y3\nx4"
+
+[[case]]
+name = "s_is_a_jump"
+help = ":s"
+before = "|x1\nx2\nx3"
+keys = ":3s/x/y/<CR>``"
+after = "|x1\nx2\ny3"
+
+[[case]]
+name = "s_n_counts_without_changing"
+help = ":s_n"
+before = "a\n  |xbx\nx"
+keys = ":%s/x//gn<CR>"
+after = "a\n  |xbx\nx"
+message = "3 matches on 2 lines"
+
+[[case]]
+name = "s_i_ignores_case"
+help = ":s_i"
+before = "|abA"
+keys = ":s/A/x/i<CR>"
+after = "|xbA"
+
+[[case]]
+name = "s_capital_i_matches_case"
+help = ":s_I"
+before = "|abA"
+keys = ":s/a/x/I<CR>"
+options = "ignorecase"
+after = "|xbA"
+
+[[case]]
+name = "s_follows_ignorecase_and_smartcase"
+help = "'smartcase'"
+options = "ignorecase smartcase"
+before = "|aA\nAa"
+keys = ":%s/a/x/g<CR>:%s/A/y/g<CR>"
+after = "xx\n|xx"
+message = "E486: Pattern not found: A"
+
+[[case]]
+name = "gdefault_makes_g_the_default"
+help = "'gdefault'"
+options = "gdefault"
+before = "|aaa\naaa"
+keys = ":s/a/b/<CR>j:s/a/b/g<CR>"
+after = "bbb\n|baa"
+
+[[case]]
+name = "s_empty_pattern_uses_the_last_search"
+help = ":s"
+before = "|abcb"
+keys = "/b<CR>:s//X/g<CR>"
+after = "|aXcX"
+
+[[case]]
+name = "n_searches_for_the_substitute_pattern"
+help = "last-pattern"
+before = "|a\nxb\ncx"
+keys = "/b<CR>gg:s/a/A/<CR>:s/x/X/e<CR>n"
+after = "A\n|xb\ncx"
+
+[[case]]
+name = "s_without_a_pattern_repeats_the_last"
+help = ":s"
+before = "|xax\nxbx"
+keys = ":s/x/-/<CR>j:s<CR>"
+after = "-ax\n|-bx"
+
+[[case]]
+name = "s_repeat_takes_new_flags"
+help = ":&"
+before = "|xax\nxbx"
+keys = ":s/x/-/<CR>j:s g<CR>"
+after = "-ax\n|-b-"
+
+[[case]]
+name = "ampersand_command_repeats_without_flags"
+help = ":&"
+before = "|xax\nxbx"
+keys = ":s/x/-/g<CR>j:&<CR>"
+after = "-a-\n|-bx"
+
+[[case]]
+name = "ampersand_ampersand_keeps_the_flags"
+help = ":&&"
+before = "|xax\nxbx"
+keys = ":s/x/-/g<CR>j:&&<CR>"
+after = "-a-\n|-b-"
+
+[[case]]
+name = "ampersand_repeats_on_the_cursor_line"
+help = "&"
+before = "|xax\nxbx\nxcx"
+keys = ":s/x/-/g<CR>j&"
+after = "-a-\n|-bx\nxcx"
+
+[[case]]
+name = "ampersand_with_a_count"
+help = "&"
+before = "|xax\nxbx\nxcx"
+keys = ":s/x/-/<CR>j2&"
+after = "-ax\n-bx\n|-cx"
+
+[[case]]
+name = "g_ampersand_repeats_on_every_line_with_the_flags"
+help = "g&"
+before = "|xax\nxbx\nxcx"
+keys = ":s/x/-/g<CR>g&"
+after = "-a-\n-b-\n|-c-"
+
+[[case]]
+name = "g_ampersand_uses_the_last_search_pattern"
+help = "g&"
+before = "|xax\nxbx\nyay"
+keys = ":s/x/-/<CR>/y<CR>g&"
+after = "-ax\nxbx\n|-ay"
+
+[[case]]
+name = "tilde_uses_the_last_search_pattern"
+help = ":~"
+before = "|xax\nxbx"
+keys = ":s/x/-/<CR>/b<CR>:~<CR>"
+after = "-ax\n|x-x"
+
+[[case]]
+name = "ampersand_command_uses_the_substitute_pattern"
+help = ":&"
+before = "|xax\nxbx"
+keys = ":s/x/-/<CR>/b<CR>:&<CR>"
+after = "-ax\n|-bx"
+
+[[case]]
+name = "s_r_flag_uses_the_last_search_pattern"
+help = ":s_r"
+before = "|xax\nxbx"
+keys = ":s/x/-/<CR>/b<CR>:&r<CR>"
+after = "-ax\n|x-x"
+
+[[case]]
+name = "s_backslash_slash_uses_the_last_search_pattern"
+help = ":s"
+before = "|xax\nxbx"
+keys = '/a<CR>:s/x/-/<CR>j:s\/+/<CR>'
+after = "-ax\n|xbx"
+message = "E486: Pattern not found: a"
+
+[[case]]
+name = "s_backslash_ampersand_uses_the_substitute_pattern"
+help = ":s"
+before = "|xax\nxbx"
+keys = '/b<CR>:1s/x/-/<CR>j:s\&+&<CR>'
+after = "-ax\n|+bx"
+
+[[case]]
+name = "s_without_a_previous_substitution_fails"
+help = "E35"
+before = "|abc"
+keys = ":&<CR>"
+after = "|abc"
+message = "E35: No previous regular expression"
+
+[[case]]
+name = "s_other_delimiters"
+help = "pattern-delimiter"
+before = "|a/b#c"
+keys = ":s#/#-#<CR>:s,#,+,<CR>"
+after = "|a-b+c"
+
+[[case]]
+name = "s_escaped_delimiter_in_the_replacement"
+help = "pattern-delimiter"
+before = "|a-b"
+keys = ':s/-/\//<CR>'
+after = "|a/b"
+
+[[case]]
+name = "s_letter_delimiter_fails"
+help = "E146"
+before = "|abc"
+keys = ":s a b <CR>"
+after = "|abc"
+message = "E146: Regular expressions can't be delimited by letters"
+
+[[case]]
+name = "s_bar_runs_the_next_command"
+help = ":bar"
+before = "|abc"
+keys = ":s/a/b/|s/b/c/<CR>"
+after = "|cbc"
+
+[[case]]
+name = "s_print_flag_shows_the_line"
+help = ":s_p"
+before = "|xa\nxb"
+keys = ":%s/x/y/p<CR>"
+after = "ya\n|yb"
+message = "yb"
+
+[[case]]
+name = "s_number_flag_shows_the_line_number"
+help = ":s_#"
+before = "|xa\nxb"
+keys = ":%s/x/y/#<CR>"
+after = "ya\n|yb"
+message = "  2 yb"
+
+[[case]]
+name = "s_list_flag_shows_the_line_as_list_does"
+help = ":s_l"
+before = "|x\ta"
+keys = ":s/x/y/l<CR>"
+after = "|y\ta"
+message = "y^Ia$"
+
+[[case]]
+name = "s_count_zero_fails"
+help = "E939"
+before = "|abc"
+keys = ":s/a/b/ 0<CR>"
+after = "|abc"
+message = "E939: Positive count required"
+
+[[case]]
+name = "s_trailing_characters_fail"
+help = "E488"
+before = "|abc"
+keys = ":s/a/b/ 2x<CR>"
+after = "|abc"
+message = "E488: Trailing characters: x"
+
+[[case]]
+name = "s_sg_is_s_with_the_g_flag"
+help = ":s_flags"
+before = "|xax\nxbx"
+keys = ":s/x/-/<CR>j:sg<CR>"
+after = "-ax\n|-b-"
+
+[[case]]
+name = "s_repeat_at_line_end_keeps_the_end_column"
+help = ":s"
+before = "|  xax\n  xbx"
+keys = ":s/x/-/<CR>j$:s<CR>"
+after = "  -ax\n  -b|x"
+
+[[case]]
+name = "s_replacement_with_a_group_reference"
+help = "sub-replace-special"
+before = "|key=value"
+keys = ":s/(\\w+)=(\\w+)/$2=$1/<CR>"
+after = "|value=key"
+vim = false
+# Perl groups and `$n` references; Vim's dialect would be `\(\w\+\)` and `\2`.
+
+[[case]]
+name = "s_replacement_with_a_named_group"
+help = "sub-replace-special"
+before = "|key=value"
+keys = ":s/(?<k>\\w+)=(?<v>\\w+)/${v}:$k/<CR>"
+after = "|value:key"
+vim = false
+# Perl named groups; Vim has none.
+
+[[case]]
+name = "s_replacement_whole_match_and_literal_dollar"
+help = "sub-replace-special"
+before = "|price 5"
+keys = ":s/\\d/$$$0.00/<CR>"
+after = "|price $5.00"
+vim = false
+# `$0` and `$$` are fancy-regex's expander syntax (AGENTS.md §10.1).
+
+[[case]]
+name = "s_replacement_ampersand_and_tilde_are_literal"
+help = "sub-replace-special"
+before = "|ab"
+keys = ":s/a/&~/<CR>"
+after = "|&~b"
+vim = false
+# In Vim `&` is the whole match and `~` the previous replacement; vied passes them on.
+
+[[case]]
+name = "s_perl_style_replacement_is_refused"
+help = "sub-replace-special"
+before = "|ab"
+keys = ":s/a/$&/<CR>"
+after = "|ab"
+message = "vied: $& in the replacement $& is Perl syntax; write $0 for the whole match"
+vim = false
+# fancy-regex expander syntax: Perl's forms are refused before anything changes.
+
+[[case]]
+name = "s_unknown_group_is_refused"
+help = "sub-replace-special"
+before = "|ab"
+keys = ":s/(a)/$2/<CR>"
+after = "|ab"
+message = "vied: the replacement $2 refers to group 2, which the pattern does not have"
+vim = false
+# fancy-regex expander syntax: a reference to a nonexistent group would delete text.
+
+[[case]]
+name = "s_newline_does_not_match_after_the_last_line"
+help = "/\\n"
+before = "|a\nb\nc"
+keys = ':%s/\n/-/<CR>'
+after = "|a-b-c"

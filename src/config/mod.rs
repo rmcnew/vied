@@ -9,7 +9,8 @@
 //!
 //! Errors carry the file, line, column, and key path, and are shown after startup; they never
 //! stop vied from starting. Each subsystem adds its own section in the phase that introduces
-//! it; this module covers `[editor]`, `leader`, `[files]`, `[persist]`, and `[log]`.
+//! it; this module covers `[editor]`, `leader`, `[keymap.<mode>]`, `[files]`, `[persist]`,
+//! `[search]`, `[shell]`, and `[log]`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -18,8 +19,13 @@ use std::str::FromStr;
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::core::keymap::{KeyInput, NotationContext, parse_keys};
-use crate::core::options::{OptionId, OptionStore, RawOptionValue};
+use crate::core::editor::DEFAULT_OUTPUT_LIMIT;
+use crate::core::keymap::{
+    KeyInput, MAX_LHS, MapDefinition, MapOrigin, MapRhs, ModeSet, NamedAction, NotationContext,
+    parse_keys,
+};
+use crate::core::options::{OptionId, OptionStore, OptionValue, RawOptionValue};
+use crate::core::search::{DEFAULT_CACHE_LIMIT, DEFAULT_LOOKAHEAD};
 use crate::env::{EnvErrorKind, EnvHandle, EnvPath};
 use crate::files::{DEFAULT_HASH_LIMIT, DEFAULT_MAX_FILE_SIZE, MIB};
 use crate::persist::DEFAULT_SYNC_MS;
@@ -32,6 +38,12 @@ const MAX_FILE_SIZE_MIB: u64 = 1024 * 1024;
 
 /// The largest value of `[files] journal_sync_ms`: one minute.
 const MAX_JOURNAL_SYNC_MS: u64 = 60_000;
+
+/// The largest value of `[search] cache_limit_mib` and `lookahead_mib`: 64 GiB.
+const MAX_SEARCH_MIB: u64 = 64 * 1024;
+
+/// The largest value of `[shell] output_limit_mib`: 64 GiB.
+const MAX_SHELL_MIB: u64 = 64 * 1024;
 
 /// How much vied logs (`[log] level`, `--log-level`, `VIED_LOG`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -83,6 +95,10 @@ impl fmt::Display for LogLevel {
 pub struct Config {
     /// Global option values: defaults, then `[editor]`.
     pub options: OptionStore,
+    /// The options `[editor]` sets, in file order, for `:Config reload`.
+    pub editor_options: Vec<(OptionId, OptionValue)>,
+    /// The mappings of `[keymap.<mode>]`, in file order.
+    pub mappings: Vec<MapDefinition>,
     /// The key `<Leader>` stands for.
     pub leader: KeyInput,
     /// `[log] level`, if set.
@@ -97,18 +113,32 @@ pub struct Config {
     pub journal_sync_ms: u64,
     /// The persistence skip list (`[persist] skip`); `None` for the default list.
     pub skip: Option<Vec<String>>,
+    /// The most memory the search text caches use together, in bytes (`[search]
+    /// cache_limit_mib`, design D41).
+    pub search_cache_limit: u64,
+    /// How far past a substitution's range a match may extend, in bytes (`[search]
+    /// lookahead_mib`, design D41).
+    pub search_lookahead: u64,
+    /// The most output a filter, `:r !`, or `:w !` command may give, in bytes (`[shell]
+    /// output_limit_mib`, design G28).
+    pub shell_output_limit: u64,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             options: OptionStore::default(),
+            editor_options: Vec::new(),
+            mappings: Vec::new(),
             leader: NotationContext::default().leader,
             log_level: None,
             max_file_size: DEFAULT_MAX_FILE_SIZE,
             hash_limit: DEFAULT_HASH_LIMIT,
             journal_sync_ms: DEFAULT_SYNC_MS,
             skip: None,
+            search_cache_limit: DEFAULT_CACHE_LIMIT as u64,
+            search_lookahead: DEFAULT_LOOKAHEAD as u64,
+            shell_output_limit: DEFAULT_OUTPUT_LIMIT as u64,
         }
     }
 }
@@ -231,8 +261,38 @@ struct PersistOnly {
     persist: Option<PersistSection>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchSection {
+    cache_limit_mib: Option<Spanned<i64>>,
+    lookahead_mib: Option<Spanned<i64>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchOnly {
+    #[serde(default)]
+    search: Option<SearchSection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShellSection {
+    output_limit_mib: Option<Spanned<i64>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShellOnly {
+    #[serde(default)]
+    shell: Option<ShellSection>,
+}
+
 /// The sections and keys this version understands.
-const KNOWN_KEYS: &[&str] = &["editor", "files", "leader", "log", "persist"];
+const KNOWN_KEYS: &[&str] = &[
+    "editor", "files", "keymap", "leader", "log", "persist", "search", "shell",
+];
+
+/// The modes of `[keymap.<mode>]`, for error messages.
+const KEYMAP_MODES: &str = "normal, visual, select, operator, insert, or command";
 
 /// Parses and checks configuration text; `file` names the file in error messages.
 ///
@@ -365,6 +425,7 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
                     };
                     match id.def().validate(raw) {
                         Ok(value) => {
+                            config.editor_options.push((id, value.clone()));
                             let _ = config.options.set_global(id, value);
                         }
                         Err(e) => errors.push(invalid(span, key, e.to_string())),
@@ -376,6 +437,16 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
                 errors.push(invalid(span, "editor".into(), e.message().to_string()));
             }
         }
+    }
+
+    if top.contains_key("keymap") {
+        parse_keymaps(
+            text,
+            config.leader,
+            &invalid,
+            &mut config.mappings,
+            &mut errors,
+        );
     }
 
     if top.contains_key("files") {
@@ -424,6 +495,68 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
             Err(e) => {
                 let span = e.span().unwrap_or(0..0);
                 errors.push(invalid(span, "files".into(), e.message().to_string()));
+            }
+        }
+    }
+
+    if top.contains_key("search") {
+        match toml::from_str::<SearchOnly>(text) {
+            Ok(SearchOnly {
+                search: Some(section),
+            }) => {
+                let entries = [
+                    (section.cache_limit_mib, "search.cache_limit_mib"),
+                    (section.lookahead_mib, "search.lookahead_mib"),
+                ];
+                for (value, key) in entries {
+                    let Some(mib) = value else { continue };
+                    match u64::try_from(*mib.get_ref()) {
+                        Ok(value @ 1..=MAX_SEARCH_MIB) => {
+                            let bytes = value.saturating_mul(MIB);
+                            if key == "search.cache_limit_mib" {
+                                config.search_cache_limit = bytes;
+                            } else {
+                                config.search_lookahead = bytes;
+                            }
+                        }
+                        _ => errors.push(invalid(
+                            mib.span(),
+                            key.into(),
+                            format!("must be between 1 and {MAX_SEARCH_MIB}"),
+                        )),
+                    }
+                }
+            }
+            Ok(SearchOnly { search: None }) => {}
+            Err(e) => {
+                let span = e.span().unwrap_or(0..0);
+                errors.push(invalid(span, "search".into(), e.message().to_string()));
+            }
+        }
+    }
+
+    if top.contains_key("shell") {
+        match toml::from_str::<ShellOnly>(text) {
+            Ok(ShellOnly {
+                shell: Some(section),
+            }) => {
+                if let Some(mib) = section.output_limit_mib {
+                    match u64::try_from(*mib.get_ref()) {
+                        Ok(value @ 1..=MAX_SHELL_MIB) => {
+                            config.shell_output_limit = value.saturating_mul(MIB);
+                        }
+                        _ => errors.push(invalid(
+                            mib.span(),
+                            "shell.output_limit_mib".into(),
+                            format!("must be between 1 and {MAX_SHELL_MIB}"),
+                        )),
+                    }
+                }
+            }
+            Ok(ShellOnly { shell: None }) => {}
+            Err(e) => {
+                let span = e.span().unwrap_or(0..0);
+                errors.push(invalid(span, "shell".into(), e.message().to_string()));
             }
         }
     }
@@ -487,6 +620,134 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
     }
 
     (config, errors)
+}
+
+/// Reads `[keymap.<mode>]` (design §17.2) entry by entry, in file order: a faulty entry is
+/// reported and skipped. Keys use Vim notation with `leader` for `<Leader>`; a value is the
+/// keys to type (not mapped again) or a table with `keys` or `action`, and `remap`.
+fn parse_keymaps(
+    text: &str,
+    leader: KeyInput,
+    invalid: &impl Fn(std::ops::Range<usize>, String, String) -> ConfigError,
+    mappings: &mut Vec<MapDefinition>,
+    errors: &mut Vec<ConfigError>,
+) {
+    use toml::de::{DeTable, DeValue};
+
+    // Stage 1 found the file valid; this parse keeps the position of every value.
+    let Ok(document) = DeTable::parse(text) else {
+        return;
+    };
+    let Some((_, section)) = document
+        .get_ref()
+        .iter()
+        .find(|(key, _)| key.get_ref().as_ref() == "keymap")
+    else {
+        return;
+    };
+    let Some(modes) = section.get_ref().as_table() else {
+        errors.push(invalid(
+            section.span(),
+            "keymap".into(),
+            "must be a table of modes".into(),
+        ));
+        return;
+    };
+    let context = NotationContext { leader };
+    let mut entries = Vec::new();
+    // Errors with their position, reported in file order.
+    let mut found = Vec::new();
+    for (mode, table) in modes {
+        let path = format!("keymap.{}", mode.get_ref());
+        let Some(set) = ModeSet::from_config_name(mode.get_ref()) else {
+            let message = format!("unknown mode (expected {KEYMAP_MODES})");
+            found.push((mode.span().start, invalid(mode.span(), path, message)));
+            continue;
+        };
+        let Some(table) = table.get_ref().as_table() else {
+            let message = "must be a table of mappings".to_string();
+            found.push((table.span().start, invalid(table.span(), path, message)));
+            continue;
+        };
+        for (lhs, value) in table {
+            entries.push((set, format!("{path}.{}", lhs.get_ref()), lhs, value));
+        }
+    }
+    entries.sort_by_key(|(_, _, lhs, _)| lhs.span().start);
+    for (modes, path, lhs, value) in entries {
+        let rhs = match value.get_ref() {
+            DeValue::String(keys) => {
+                map_keys(keys, context).map(|keys| (MapRhs::Keys(keys), false))
+            }
+            DeValue::Table(table) => map_table(table, context),
+            _ => Err("must be keys or a table with `keys` or `action`".to_string()),
+        };
+        let lhs_keys = parse_keys(lhs.get_ref(), context).map_err(|e| e.to_string());
+        let result = lhs_keys.and_then(|keys| match keys.len() {
+            0 => Err("the keys to map are empty".to_string()),
+            n if n > MAX_LHS => Err(format!("more than {MAX_LHS} keys to map")),
+            _ => Ok(keys),
+        });
+        match (result, rhs) {
+            (Ok(lhs), Ok((rhs, remap))) => mappings.push(MapDefinition {
+                modes,
+                lhs,
+                rhs,
+                remap,
+                nowait: false,
+                unique: false,
+                origin: MapOrigin::Config,
+            }),
+            (Err(message), _) => {
+                found.push((lhs.span().start, invalid(lhs.span(), path, message)));
+            }
+            (_, Err(message)) => {
+                found.push((value.span().start, invalid(value.span(), path, message)));
+            }
+        }
+    }
+    found.sort_by_key(|(start, _)| *start);
+    errors.extend(found.into_iter().map(|(_, error)| error));
+}
+
+/// The keys of a mapping's right-hand side; `<Nop>` alone stands for none.
+fn map_keys(notation: &str, context: NotationContext) -> Result<Vec<KeyInput>, String> {
+    if notation.eq_ignore_ascii_case("<Nop>") {
+        return Ok(Vec::new());
+    }
+    parse_keys(notation, context).map_err(|e| e.to_string())
+}
+
+/// A mapping written as a table: `{ keys = "...", remap = true }` or `{ action = "..." }`.
+fn map_table(
+    table: &toml::de::DeTable<'_>,
+    context: NotationContext,
+) -> Result<(MapRhs, bool), String> {
+    let mut keys = None;
+    let mut action = None;
+    let mut remap = false;
+    for (key, value) in table {
+        let value = value.get_ref();
+        match key.get_ref().as_ref() {
+            "keys" => keys = Some(value.as_str().ok_or("`keys` must be a string")?),
+            "action" => action = Some(value.as_str().ok_or("`action` must be a string")?),
+            "remap" => remap = value.as_bool().ok_or("`remap` must be true or false")?,
+            other => {
+                return Err(format!(
+                    "unknown key `{other}` (expected keys, action, or remap)"
+                ));
+            }
+        }
+    }
+    let rhs = match (keys, action) {
+        (Some(keys), None) => MapRhs::Keys(map_keys(keys, context)?),
+        (None, Some(name)) => MapRhs::Action(NamedAction::from_name(name).ok_or_else(|| {
+            let known: Vec<&str> = NamedAction::ALL.iter().map(|a| a.name()).collect();
+            format!("unknown action `{name}` (known: {})", known.join(", "))
+        })?),
+        _ => return Err("give either `keys` or `action`".to_string()),
+    };
+    Ok((rhs, remap))
 }
 
 #[cfg(test)]
@@ -575,6 +836,42 @@ mod tests {
     }
 
     #[test]
+    fn search_limits_are_read_and_checked() {
+        let defaults = Config::default();
+        assert_eq!(defaults.search_cache_limit, 256 * MIB);
+        assert_eq!(defaults.search_lookahead, 64 * MIB);
+        let (config, errors) = parse("[search]\ncache_limit_mib = 8\nlookahead_mib = 2\n", "c");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(config.search_cache_limit, 8 * MIB);
+        assert_eq!(config.search_lookahead, 2 * MIB);
+        let (config, errors) = parse("[search]\ncache_limit_mib = 0\nlookahead_mib = -1\n", "c");
+        assert_eq!(config.search_cache_limit, 256 * MIB);
+        assert_eq!(
+            messages(&errors),
+            [
+                "c:2:19: search.cache_limit_mib: must be between 1 and 65536",
+                "c:3:17: search.lookahead_mib: must be between 1 and 65536",
+            ]
+        );
+        let (_, errors) = parse("[search]\nlimit = 1\n", "c");
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn the_shell_output_limit_is_read_and_checked() {
+        assert_eq!(Config::default().shell_output_limit, 64 * MIB);
+        let (config, errors) = parse("[shell]\noutput_limit_mib = 3\n", "c");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(config.shell_output_limit, 3 * MIB);
+        let (config, errors) = parse("[shell]\noutput_limit_mib = 0\n", "c");
+        assert_eq!(config.shell_output_limit, 64 * MIB);
+        assert_eq!(
+            messages(&errors),
+            ["c:2:20: shell.output_limit_mib: must be between 1 and 65536"]
+        );
+    }
+
+    #[test]
     fn the_journal_sync_interval_is_read_and_checked() {
         assert_eq!(Config::default().journal_sync_ms, 1000);
         let (config, errors) = parse("[files]\njournal_sync_ms = 0\n", "c");
@@ -650,18 +947,86 @@ mod tests {
 
     #[test]
     fn unknown_sections_and_keys_are_reported() {
-        let text = "[keymap.normal]\nY = \"y$\"\n\n[log]\nlevel = \"debug\"\nformat = \"json\"\n";
+        let text = "[keymaps.normal]\nY = \"y$\"\n\n[log]\nlevel = \"debug\"\nformat = \"json\"\n";
         let (config, errors) = parse(text, "c.toml");
         let messages = messages(&errors);
         assert_eq!(messages.len(), 2, "{messages:?}");
         assert!(messages[0].starts_with("c.toml:1:"), "{messages:?}");
-        assert!(messages[0].contains("keymap: unknown section"));
+        assert!(messages[0].contains("keymaps: unknown section"));
         assert!(
             messages[1].contains("log: unknown field `format`"),
             "{messages:?}"
         );
         // The [log] section had an error, so none of it applies.
         assert_eq!(config.log_level, None);
+    }
+
+    #[test]
+    fn keymaps_are_read_entry_by_entry() {
+        let text = concat!(
+            "leader = \"<Space>\"\n",
+            "[keymap.normal]\n",
+            "\"<C-p>\" = { action = \"config.reload\" }\n",
+            "\"<Leader>w\" = \":w<CR>\"\n",
+            "\"Y\" = \"y$\"\n",
+            "\"Q\" = { keys = \"@q\", remap = true }\n",
+            "\"<Bad>\" = \"x\"\n",
+            "\"Z\" = { action = \"picker.files\" }\n",
+            "\"K\" = 3\n",
+            "\"\" = \"x\"\n",
+            "[keymap.insert]\n",
+            "jk = \"<Esc>\"\n",
+            "x = \"<Nop>\"\n",
+            "[keymap.terminal]\n",
+            "a = \"b\"\n",
+        );
+        let (config, errors) = parse(text, "c");
+        assert_eq!(
+            messages(&errors),
+            [
+                "c:7:1: keymap.normal.<Bad>: unknown key name `<Bad>`",
+                "c:8:7: keymap.normal.Z: unknown action `picker.files` (known: config.edit, config.reload)",
+                "c:9:7: keymap.normal.K: must be keys or a table with `keys` or `action`",
+                "c:10:1: keymap.normal.: the keys to map are empty",
+                "c:14:9: keymap.terminal: unknown mode (expected normal, visual, select, operator, insert, or command)",
+            ]
+        );
+        let ctx = NotationContext {
+            leader: KeyInput::char(' '),
+        };
+        let shown: Vec<(ModeSet, String, String, bool)> = config
+            .mappings
+            .iter()
+            .map(|m| {
+                let rhs = match &m.rhs {
+                    MapRhs::Keys(keys) => crate::core::keymap::format_keys(keys),
+                    MapRhs::Action(action) => action.to_string(),
+                };
+                (
+                    m.modes,
+                    crate::core::keymap::format_keys(&m.lhs),
+                    rhs,
+                    m.remap,
+                )
+            })
+            .collect();
+        let normal = ModeSet::from_config_name("normal").expect("a mode");
+        let insert = ModeSet::from_config_name("insert").expect("a mode");
+        assert_eq!(
+            shown,
+            [
+                (normal, "<C-p>".into(), "config.reload".into(), false),
+                (normal, "<Space>w".into(), ":w<CR>".into(), false),
+                (normal, "Y".into(), "y$".into(), false),
+                (normal, "Q".into(), "@q".into(), true),
+                (insert, "jk".into(), "<Esc>".into(), false),
+                (insert, "x".into(), String::new(), false),
+            ]
+        );
+        assert_eq!(
+            parse_keys("<Leader>", ctx).expect("valid"),
+            [KeyInput::char(' ')]
+        );
     }
 
     #[test]

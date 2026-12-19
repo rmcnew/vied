@@ -6,8 +6,6 @@
 
 use std::process::ExitCode;
 
-use clap::Parser;
-
 /// Reports an argument error, or prints the help or version text that clap returns as one.
 fn argument_error(error: &clap::Error) -> ExitCode {
     let code = ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
@@ -22,7 +20,7 @@ fn argument_error(error: &clap::Error) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args = match vied::app::Args::try_parse() {
+    let args = match vied::app::Args::try_parse_vim(std::env::args_os()) {
         Ok(args) => args,
         Err(error) => return argument_error(&error),
     };

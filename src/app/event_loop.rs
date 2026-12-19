@@ -5,18 +5,25 @@
 //! of keys is handled as one batch without starving input; feeds them to the core; dispatches
 //! the effects without waiting on any service; and draws at most once per batch and frame
 //! interval. Time comes from `tokio::time`, so tests can pause it.
+//!
+//! A shell command that needs the terminal (`:!`, `:shell`, `K`) and `CTRL-Z` are the
+//! exceptions: the loop hands the terminal over and waits until it has it back (design §8.5),
+//! as Vim does. Meanwhile the editor is not on the screen, and services wait in their bounded
+//! channels.
 
 use std::collections::VecDeque;
 use std::io;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use super::dispatch::Dispatcher;
 use crate::core::editor::Editor;
 use crate::core::event::{
-    Effect, Event, ExitStatus, ServiceMessage, ShutdownReason, TerminalEvent,
+    Effect, Event, ExitStatus, ServiceMessage, ShellJob, ShellMode, ShellOutcome, ShutdownReason,
+    TerminalEvent,
 };
 
 /// How long one batch of events may take before the loop draws and looks for input again.
@@ -47,6 +54,27 @@ pub trait Screen {
     fn write_sequence(&mut self, sequence: &str) -> io::Result<()> {
         let _ = sequence;
         Ok(())
+    }
+
+    /// Hands the terminal to a shell command whose mode is [`ShellMode::Terminal`], waits for
+    /// it, and takes the terminal back (design §8.5). A screen that is not a terminal refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the user if the command could not be run.
+    fn run_in_terminal<'a>(
+        &'a mut self,
+        job: &'a ShellJob,
+    ) -> BoxFuture<'a, Result<ShellOutcome, String>> {
+        let _ = job;
+        Box::pin(async { Err("vied: there is no terminal to hand to a command".to_string()) })
+    }
+
+    /// Hands the terminal back to the shell that started vied and stops the process until it
+    /// is continued (`CTRL-Z`); then takes the terminal back. A screen that is not a terminal
+    /// does nothing.
+    fn suspend(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 }
 
@@ -112,7 +140,7 @@ pub async fn run(
         }
         if let Some(effects) = startup.take() {
             for effect in effects {
-                if let Some(status) = dispatcher.dispatch(effect, &mut feedback) {
+                if let Some(status) = carry_out(effect, screen, dispatcher, &mut feedback).await {
                     return status;
                 }
             }
@@ -149,7 +177,7 @@ pub async fn run(
 
         while let Some(event) = pending.pop_front() {
             for effect in editor.handle(event) {
-                if let Some(status) = dispatcher.dispatch(effect, &mut feedback) {
+                if let Some(status) = carry_out(effect, screen, dispatcher, &mut feedback).await {
                     return status;
                 }
             }
@@ -161,6 +189,32 @@ pub async fn run(
         if let Some(status) = editor.exit_status() {
             return status;
         }
+    }
+}
+
+/// Carries out one effect: the dispatcher's, except for handing the terminal over, which the
+/// loop waits for. Returns the exit status for [`Effect::Exit`].
+async fn carry_out(
+    effect: Effect,
+    screen: &mut impl Screen,
+    dispatcher: &mut Dispatcher,
+    feedback: &mut Vec<Event>,
+) -> Option<ExitStatus> {
+    match effect {
+        Effect::RunShell(job) if matches!(job.mode, ShellMode::Terminal { .. }) => {
+            let result = screen.run_in_terminal(&job).await;
+            feedback.push(Event::Service(ServiceMessage::ShellDone {
+                id: job.id,
+                result,
+            }));
+            None
+        }
+        Effect::Suspend => {
+            screen.suspend().await;
+            feedback.push(Event::Service(ServiceMessage::Resumed));
+            None
+        }
+        effect => dispatcher.dispatch(effect, feedback),
     }
 }
 
@@ -323,6 +377,7 @@ mod tests {
                 buffer: crate::core::buffer::BufferId::default(),
                 location: location("/other"),
                 binary: false,
+                encoding: None,
             },
             &mut feedback,
         );

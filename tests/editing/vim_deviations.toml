@@ -8,3 +8,8 @@
 # case = "name_of_the_case"
 # reason = "why vied differs"
 # reference = "design §N or :help tag"
+
+[[deviation]]
+case = "s_newline_does_not_match_after_the_last_line"
+reason = "patterns search the buffer text, which has no line break after its last line, so \\n does not match at the end of the buffer; Vim matches it there"
+reference = "AGENTS.md §10.1, design §6.8"

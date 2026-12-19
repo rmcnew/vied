@@ -2,9 +2,16 @@
 //!
 //! Terminal input arrives as [`KeyInput`] values. Tests, configuration, and mappings write keys
 //! in Vim's notation (`<C-w>`, `<S-Tab>`, `<M-x>`, `<F5>`, `<lt>`), which [`parse_keys`] and
-//! [`format_keys`] convert in both directions.
+//! [`format_keys`] convert in both directions. Mappings live in [`mapping`].
 
 use std::fmt;
+
+pub mod mapping;
+
+pub use mapping::{
+    Keymaps, MAX_LHS, MapDefinition, MapError, MapLookup, MapMode, MapOrigin, MapRhs, Mapping,
+    ModeSet, NamedAction,
+};
 
 /// A key, without modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -155,6 +162,57 @@ impl KeyInput {
             _ => None,
         }
     }
+
+    /// Returns the key as a terminal without keyboard enhancements sends it, which is how
+    /// mappings compare keys (Vim's simplified keys, `:help map-keys-fails`): `<C-i>` is
+    /// `<Tab>`, `<C-m>` is `<CR>`, `<C-[>` is `<Esc>`, `<C-4>` to `<C-7>` are `<C-\>`,
+    /// `<C-]>`, `<C-^>`, and `<C-_>`, and a control character typed literally is its Control
+    /// key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::core::keymap::{Key, KeyInput};
+    ///
+    /// assert_eq!(KeyInput::ctrl('i').simplified(), KeyInput::key(Key::Tab));
+    /// assert_eq!(KeyInput::char('\u{1}').simplified(), KeyInput::ctrl('a'));
+    /// assert_eq!(KeyInput::char('x').simplified(), KeyInput::char('x'));
+    /// assert_eq!(KeyInput::ctrl('5').simplified(), KeyInput::ctrl(']'));
+    /// ```
+    #[must_use]
+    pub fn simplified(self) -> Self {
+        let Key::Char(c) = self.key else {
+            return self;
+        };
+        if self.modifiers.is_empty() {
+            return match c {
+                '\r' => Self::key(Key::Enter),
+                '\t' => Self::key(Key::Tab),
+                '\x1b' => Self::key(Key::Esc),
+                '\x7f' => Self::ctrl('?'),
+                '\0'..='\x1f' => {
+                    let letter = char::from_u32(u32::from(c) + u32::from(b'@')).unwrap_or('@');
+                    Self::ctrl(letter.to_ascii_lowercase())
+                }
+                _ => self,
+            };
+        }
+        if self.modifiers == Modifiers::CTRL {
+            return match c {
+                'i' => Self::key(Key::Tab),
+                'm' => Self::key(Key::Enter),
+                '[' => Self::key(Key::Esc),
+                // Terminals send CTRL-\, CTRL-], CTRL-^, and CTRL-_ as the bytes 0x1C to 0x1F,
+                // which crossterm reports as CTRL-4 to CTRL-7.
+                '4' => Self::ctrl('\\'),
+                '5' => Self::ctrl(']'),
+                '6' => Self::ctrl('^'),
+                '7' => Self::ctrl('_'),
+                _ => self,
+            };
+        }
+        self
+    }
 }
 
 fn upper(c: char) -> char {
@@ -295,6 +353,54 @@ pub fn parse_keys(
         rest = rest.get(c.len_utf8()..).unwrap_or("");
     }
     Ok(keys)
+}
+
+/// Parses the left-hand or right-hand side of a `:map` command as Vim does
+/// (`:help map-special-chars`): key notation, except that a `<...>` sequence that names no
+/// key is typed as it is written, and `CTRL-V` makes the next character literal. A `CTRL-V`
+/// at the end is kept in a left-hand side (`lhs`) and dropped from a right-hand side. The keys
+/// are [simplified](KeyInput::simplified).
+///
+/// # Examples
+///
+/// ```
+/// use vied::core::keymap::{KeyInput, NotationContext, format_keys, parse_map_keys};
+///
+/// let keys = parse_map_keys("<C-w>\u{16}<Esc><Foo>", NotationContext::default(), false);
+/// assert_eq!(format_keys(&keys), "<C-w><lt>Esc><lt>Foo>");
+/// ```
+#[must_use]
+pub fn parse_map_keys(text: &str, context: NotationContext, lhs: bool) -> Vec<KeyInput> {
+    let mut keys = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '\u{16}' {
+            let after = rest.get(c.len_utf8()..).unwrap_or("");
+            match after.chars().next() {
+                Some(next) => {
+                    keys.push(KeyInput::char(next).simplified());
+                    rest = after.get(next.len_utf8()..).unwrap_or("");
+                }
+                None => {
+                    if lhs {
+                        keys.push(KeyInput::ctrl('v'));
+                    }
+                    rest = after;
+                }
+            }
+            continue;
+        }
+        if c == '<'
+            && let Ok(Some((key, consumed))) = parse_bracketed(rest, context)
+        {
+            keys.push(key.simplified());
+            rest = rest.get(consumed..).unwrap_or("");
+            continue;
+        }
+        keys.push(KeyInput::char(c).simplified());
+        rest = rest.get(c.len_utf8()..).unwrap_or("");
+    }
+    keys
 }
 
 /// Formats keys in Vim notation.

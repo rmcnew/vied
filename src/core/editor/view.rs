@@ -11,14 +11,6 @@ use crate::core::text::{
 use super::Editor;
 
 impl Editor {
-    pub(super) fn layout(&mut self) {
-        let status_rows = usize::from(self.has_status_line());
-        let height = usize::from(self.screen_height).saturating_sub(1 + status_rows);
-        self.window.resize(usize::from(self.screen_width), height);
-        self.scroll_to_cursor();
-        self.redraw = true;
-    }
-
     pub(super) fn geometry(&self) -> Option<Geometry<'_>> {
         let buffer = self.current_buffer()?;
         let context = self.option_context();
@@ -283,7 +275,10 @@ impl Editor {
         top = top.max((line + 1).saturating_sub(geometry.height));
         // The cursor line and `scrolloff` lines below it must fit, counting wrapped rows.
         let need = (line + so).min(last);
-        let mut rows: usize = (top..=need).map(|l| geometry.line_rows(l)).sum();
+        let mut rows: usize = geometry
+            .rows_from(top)
+            .take(need + 1 - top.min(need + 1))
+            .sum();
         while top < line && rows > geometry.height {
             rows -= geometry.line_rows(top);
             top += 1;
@@ -453,12 +448,24 @@ impl Geometry<'_> {
         })
     }
 
+    /// The screen rows of the lines from `top` on, as [`Geometry::line_rows`] counts them.
+    pub(super) fn rows_from(&self, top: usize) -> impl Iterator<Item = usize> + '_ {
+        let max_rows = self.height.saturating_add(1);
+        self.text.lines_from(LineIdx::new(top)).map(move |slice| {
+            if self.wrap {
+                wrapped_rows(slice, self.tabstop, self.width, max_rows)
+            } else {
+                1
+            }
+        })
+    }
+
     /// The last line that fits entirely when `top` is the first line shown (at least `top`).
     pub(super) fn bottom_line(&self, top: usize) -> usize {
         let mut rows = 0;
         let mut line = top;
-        loop {
-            rows += self.line_rows(line);
+        for line_rows in self.rows_from(top) {
+            rows += line_rows;
             if rows > self.height && line > top {
                 return line - 1;
             }
@@ -467,6 +474,7 @@ impl Geometry<'_> {
             }
             line += 1;
         }
+        line.min(self.last())
     }
 
     /// The top line that puts `line` in the middle of the window (Vim's

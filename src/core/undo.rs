@@ -106,6 +106,19 @@ impl UndoPlan {
     }
 }
 
+/// A state with no later changes, as `:undolist` shows it (`:help :undolist`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndoLeaf {
+    /// The state's sequence number.
+    pub seq: UndoSeq,
+    /// The number of changes from the origin to the state.
+    pub changes: usize,
+    /// When its change was made, by the editor's clock.
+    pub time: Duration,
+    /// The number of the write that saved it, or 0.
+    pub save_nr: u64,
+}
+
 /// A unit of time travel for `:earlier` and `:later` (`:help :earlier`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimeStep {
@@ -407,6 +420,21 @@ impl UndoTree {
             plan.steps.push(step);
         }
         Some(plan)
+    }
+
+    /// Returns the states without later changes, oldest first (`:undolist`).
+    #[must_use]
+    pub fn leaves(&self) -> Vec<UndoLeaf> {
+        self.nodes
+            .iter()
+            .filter(|(seq, node)| node.children.is_empty() && **seq != self.root)
+            .map(|(seq, node)| UndoLeaf {
+                seq: *seq,
+                changes: self.ancestors(*seq).len().saturating_sub(1),
+                time: node.time,
+                save_nr: node.save_nr,
+            })
+            .collect()
     }
 
     /// Plans moving back in time (`g-`, `:earlier`).

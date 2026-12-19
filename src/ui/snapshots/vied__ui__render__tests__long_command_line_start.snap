@@ -1,0 +1,8 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+x                   
+ /c.txt     1,1 All 
+:s/abcdefghij/klmnop
+cursor: 3,2

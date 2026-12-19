@@ -5,6 +5,6 @@ expression: screen(&editor)
 xxxxxxxxx>
 short     
 ~         
-  1,1 All 
+< 1,1 All 
 "/n.txt" 2
 cursor: 0,0

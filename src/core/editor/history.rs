@@ -26,7 +26,7 @@ struct Moved {
 
 impl Editor {
     pub(super) fn undo(&mut self, count: usize) {
-        self.commit_undo();
+        self.end_undo_step();
         let Some(plan) = self.undo_plan(|tree| tree.undo(count)) else {
             return;
         };
@@ -39,7 +39,7 @@ impl Editor {
     }
 
     pub(super) fn redo(&mut self, count: usize) {
-        self.commit_undo();
+        self.end_undo_step();
         let Some(plan) = self.undo_plan(|tree| tree.redo(count)) else {
             return;
         };
@@ -53,7 +53,7 @@ impl Editor {
 
     /// `g-` and `g+`: moves through the states in the order they were made.
     pub(super) fn undo_chronological(&mut self, count: usize, older: bool) {
-        self.commit_undo();
+        self.end_undo_step();
         let n = u64::try_from(count).unwrap_or(u64::MAX);
         let Some(plan) = self.undo_plan(|tree| {
             if older {
@@ -76,11 +76,53 @@ impl Editor {
         self.apply_plan(&plan, true);
     }
 
+    /// `:undo {N}`: goes to the state after change N, across branches (E830 if there is no
+    /// such state).
+    pub(super) fn undo_to(&mut self, seq: crate::core::undo::UndoSeq) {
+        self.end_undo_step();
+        let Some(plan) = self.undo_plan(|tree| tree.goto(seq).unwrap_or_default()) else {
+            return;
+        };
+        let exists = self
+            .current_buffer()
+            .is_some_and(|b| b.undo_tree().current() == seq);
+        if plan.is_empty() {
+            if !exists {
+                self.error(format!("E830: Undo number {} not found", seq.get()));
+            }
+            return;
+        }
+        self.apply_plan(&plan, true);
+    }
+
+    /// `:earlier` and `:later`.
+    pub(super) fn undo_time(&mut self, step: TimeStep, back: bool) {
+        self.end_undo_step();
+        let Some(plan) = self.undo_plan(|tree| {
+            if back {
+                tree.earlier(step)
+            } else {
+                tree.later(step)
+            }
+        }) else {
+            return;
+        };
+        if plan.is_empty() {
+            self.info(if back {
+                "Already at oldest change"
+            } else {
+                "Already at newest change"
+            });
+            return;
+        }
+        self.apply_plan(&plan, true);
+    }
+
     fn undo_plan(
         &mut self,
         plan: impl FnOnce(&mut crate::core::undo::UndoTree) -> UndoPlan,
     ) -> Option<UndoPlan> {
-        if !self.check_read() {
+        if !self.check_modifiable() {
             return None;
         }
         let buf = self.buffers.get_mut(self.window.buffer())?;
@@ -249,7 +291,7 @@ impl Editor {
 
     /// `U`: restores the line of the latest changes; `U` again restores them.
     pub(super) fn undo_line(&mut self) {
-        self.commit_undo();
+        self.end_undo_step();
         let id = self.window.buffer();
         let Some(undo) = self.line_undo.clone().filter(|u| u.buffer == id) else {
             self.fail();

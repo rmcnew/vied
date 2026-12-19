@@ -1,16 +1,24 @@
-//! Windows: views onto buffers (design §8.1).
-//!
-//! M0 has one window; the split tree and tab pages arrive in M2.9.
+//! Windows: views onto buffers (design §8.1, `:help windows`).
 
 use crate::core::buffer::BufferId;
-use crate::core::marks::JumpList;
+use crate::core::location::EnvPath;
+use crate::core::marks::{JumpList, TagStack};
 use crate::core::options::LocalOptions;
 use crate::core::text::{DisplayCol, LineIdx, Position};
 
 /// A view onto a buffer, with its own cursor and scroll position.
+///
+/// Splitting a window copies it (`:help :split`): the new window shows the same buffer at the
+/// same place, with the same local options, jump list, tag stack, and alternate file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     buffer: BufferId,
+    /// The alternate file (`:help alternate-file`), which `<C-^>` edits.
+    alternate: Option<BufferId>,
+    /// The window's own working directory (`:help :lcd`).
+    cwd: Option<EnvPath>,
+    /// The previous context mark (`:help ''`), kept here while another window is current.
+    pcmark: Option<Position>,
     cursor: Position,
     curswant: DisplayCol,
     top_line: LineIdx,
@@ -19,6 +27,7 @@ pub struct Window {
     height: usize,
     options: LocalOptions,
     jumps: JumpList,
+    tags: TagStack,
 }
 
 impl Window {
@@ -27,6 +36,9 @@ impl Window {
     pub fn new(buffer: BufferId, width: usize, height: usize) -> Self {
         Self {
             buffer,
+            alternate: None,
+            cwd: None,
+            pcmark: None,
             cursor: Position::default(),
             curswant: DisplayCol::ZERO,
             top_line: LineIdx::ZERO,
@@ -35,6 +47,7 @@ impl Window {
             height: height.max(1),
             options: LocalOptions::default(),
             jumps: JumpList::default(),
+            tags: TagStack::default(),
         }
     }
 
@@ -42,6 +55,18 @@ impl Window {
     #[must_use]
     pub fn buffer(&self) -> BufferId {
         self.buffer
+    }
+
+    /// Returns the alternate file (`:help alternate-file`), if there is one.
+    #[must_use]
+    pub fn alternate(&self) -> Option<BufferId> {
+        self.alternate
+    }
+
+    /// Returns the window's own working directory, set with `:lcd`.
+    #[must_use]
+    pub fn cwd(&self) -> Option<&EnvPath> {
+        self.cwd.as_ref()
     }
 
     /// Returns the cursor position.
@@ -91,7 +116,6 @@ impl Window {
         &mut self.options
     }
 
-    /// Shows another buffer, resetting the cursor and scroll position.
     /// Returns the jump list.
     #[must_use]
     pub fn jumps(&self) -> &JumpList {
@@ -103,7 +127,43 @@ impl Window {
         &mut self.jumps
     }
 
+    /// Returns the tag stack (`:help tagstack`).
+    #[must_use]
+    pub fn tags(&self) -> &TagStack {
+        &self.tags
+    }
+
+    /// Returns the tag stack for changing.
+    pub(crate) fn tags_mut(&mut self) -> &mut TagStack {
+        &mut self.tags
+    }
+
+    /// Sets the alternate file.
+    pub(crate) fn set_alternate(&mut self, alternate: Option<BufferId>) {
+        self.alternate = alternate;
+    }
+
+    /// Takes the stored previous context mark.
+    pub(crate) fn take_pcmark(&mut self) -> Option<Position> {
+        self.pcmark.take()
+    }
+
+    /// Stores the previous context mark while another window is current.
+    pub(crate) fn store_pcmark(&mut self, pcmark: Option<Position>) {
+        self.pcmark = pcmark;
+    }
+
+    /// Sets the window's own working directory.
+    pub(crate) fn set_cwd(&mut self, cwd: Option<EnvPath>) {
+        self.cwd = cwd;
+    }
+
+    /// Shows another buffer, resetting the cursor and scroll position. The buffer shown
+    /// before becomes the alternate file.
     pub(crate) fn set_buffer(&mut self, buffer: BufferId) {
+        if buffer != self.buffer {
+            self.alternate = Some(self.buffer);
+        }
         self.buffer = buffer;
         self.cursor = Position::default();
         self.curswant = DisplayCol::ZERO;

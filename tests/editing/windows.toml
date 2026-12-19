@@ -1,0 +1,607 @@
+# Windows and tab pages (plan M2.9; :help windows, :help tab-page). The screen is 80 by 24
+# with 'laststatus' 2, so 23 rows are shared by the windows and their status lines.
+
+[[case]]
+name = "ctrl_w_s_splits_the_window_in_two"
+help = "CTRL-W_s"
+before = "a\n|b\nc"
+keys = "<C-w>s"
+after = "a\n|b\nc"
+layout = "col(1, 2)"
+window = 1
+sizes = ["80x11", "80x10"]
+
+[[case]]
+name = "ctrl_w_v_splits_the_window_side_by_side"
+help = "CTRL-W_v"
+before = "a\n|b\nc"
+keys = "<C-w>v"
+after = "a\n|b\nc"
+layout = "row(1, 2)"
+window = 1
+sizes = ["40x22", "39x22"]
+
+[[case]]
+name = "split_count_sets_the_height"
+help = ":split"
+before = "|a"
+keys = ":5split<CR>"
+after = "|a"
+layout = "col(1, 2)"
+sizes = ["80x5", "80x16"]
+
+[[case]]
+name = "ctrl_w_count_s_sets_the_height"
+help = "CTRL-W_s"
+before = "|a"
+keys = "4<C-w>s"
+after = "|a"
+sizes = ["80x4", "80x17"]
+
+[[case]]
+name = "vertical_split_with_a_count_sets_the_width"
+help = ":vertical"
+before = "|a"
+keys = ":vert 20split<CR>"
+after = "|a"
+layout = "row(1, 2)"
+sizes = ["20x22", "59x22"]
+
+[[case]]
+name = "splitbelow_puts_the_new_window_below"
+help = "'splitbelow'"
+options = "splitbelow"
+before = "|a"
+keys = "<C-w>s"
+after = "|a"
+layout = "col(1, 2)"
+window = 2
+sizes = ["80x10", "80x11"]
+
+[[case]]
+name = "splitright_puts_the_new_window_to_the_right"
+help = "'splitright'"
+options = "splitright"
+before = "|a"
+keys = "<C-w>v"
+after = "|a"
+window = 2
+sizes = ["39x22", "40x22"]
+
+[[case]]
+name = "three_splits_are_made_the_same_size"
+help = "'equalalways'"
+before = "|a"
+keys = ":sp<CR>:sp<CR>"
+after = "|a"
+layout = "col(1, 2, 3)"
+sizes = ["80x7", "80x7", "80x6"]
+
+[[case]]
+name = "noequalalways_keeps_the_sizes_after_splitting"
+help = "'equalalways'"
+options = "noequalalways"
+before = "|a"
+keys = ":sp<CR>:sp<CR>"
+after = "|a"
+sizes = ["80x5", "80x5", "80x10"]
+
+[[case]]
+name = "a_split_beside_a_bigger_window_equalizes"
+help = "'equalalways'"
+before = "|a"
+keys = ":split<CR>:3split<CR><C-w>j:split<CR>"
+after = "|a"
+sizes = ["80x5", "80x5", "80x5", "80x4"]
+
+[[case]]
+name = "nested_splits_make_a_tree"
+help = "winlayout()"
+before = "|a"
+keys = "<C-w>s<C-w>v"
+after = "|a"
+layout = "col(row(1, 2), 3)"
+window = 1
+
+[[case]]
+name = "ctrl_w_equal_makes_every_window_the_same_size"
+help = "CTRL-W_="
+options = "noequalalways"
+before = "|a"
+keys = "<C-w>s<C-w>v<C-w>j<C-w>s<C-w>s<C-w>="
+after = "|a"
+sizes = ["40x5", "39x5", "80x5", "80x5", "80x4"]
+
+[[case]]
+name = "ctrl_w_j_and_k_move_between_stacked_windows"
+help = "CTRL-W_j"
+before = "|a"
+keys = ":sp<CR>:sp<CR><C-w>j<C-w>j<C-w>k"
+after = "|a"
+window = 2
+
+[[case]]
+name = "ctrl_w_j_with_a_count_stops_at_the_last_window"
+help = "CTRL-W_j"
+before = "|a"
+keys = ":sp<CR>:sp<CR>5<C-w>j"
+after = "|a"
+window = 3
+
+[[case]]
+name = "ctrl_w_l_and_h_move_between_windows_side_by_side"
+help = "CTRL-W_l"
+before = "|a"
+keys = "<C-w>v<C-w>v<C-w>l<C-w>l<C-w>h"
+after = "|a"
+window = 2
+
+[[case]]
+name = "ctrl_w_j_goes_to_the_window_below_at_the_cursor_column"
+help = "CTRL-W_j"
+before = "|a"
+keys = "<C-w>s<C-w>v<C-w>l<C-w>j<C-w>k"
+after = "|a"
+window = 1
+
+[[case]]
+name = "ctrl_w_w_cycles_and_wraps"
+help = "CTRL-W_w"
+before = "|a"
+keys = ":sp<CR>:sp<CR><C-w>w<C-w>w<C-w>w"
+after = "|a"
+window = 1
+
+[[case]]
+name = "ctrl_w_upper_w_goes_back_and_wraps"
+help = "CTRL-W_W"
+before = "|a"
+keys = ":sp<CR>:sp<CR><C-w>W"
+after = "|a"
+window = 3
+
+[[case]]
+name = "ctrl_w_w_with_a_count_goes_to_that_window"
+help = "CTRL-W_w"
+before = "|a"
+keys = ":sp<CR>:sp<CR>2<C-w>w"
+after = "|a"
+window = 2
+
+[[case]]
+name = "ctrl_w_count_after_ctrl_w_counts_too"
+help = "CTRL-W_w"
+before = "|a"
+keys = ":sp<CR>:sp<CR><C-w>3w"
+after = "|a"
+window = 3
+
+[[case]]
+name = "ctrl_w_b_and_t_go_to_the_last_and_first_windows"
+help = "CTRL-W_b"
+before = "|a"
+keys = ":sp<CR>:sp<CR><C-w>b"
+after = "|a"
+window = 3
+
+[[case]]
+name = "ctrl_w_p_goes_to_the_previous_window"
+help = "CTRL-W_p"
+before = "|a"
+keys = ":sp<CR>:sp<CR><C-w>b<C-w>t<C-w>p"
+after = "|a"
+window = 3
+
+[[case]]
+name = "ctrl_w_c_closes_the_window_and_the_next_one_gets_the_room"
+help = "CTRL-W_c"
+before = "|a"
+keys = ":sp<CR>:sp<CR><C-w>j<C-w>c"
+after = "|a"
+layout = "col(1, 2)"
+window = 2
+sizes = ["80x10", "80x11"]
+
+[[case]]
+name = "close_with_a_count_closes_that_window"
+help = ":close"
+before = "|a"
+keys = ":sp<CR>:sp<CR>:3close<CR>"
+after = "|a"
+layout = "col(1, 2)"
+window = 1
+
+[[case]]
+name = "closing_the_bottom_window_of_a_tree_goes_to_the_nearest_window"
+help = "CTRL-W_c"
+before = "|a"
+keys = "<C-w>s<C-w>v<C-w>b<C-w>c"
+after = "|a"
+layout = "row(1, 2)"
+window = 1
+
+[[case]]
+name = "close_on_the_last_window_fails"
+help = "E444"
+before = "|a"
+keys = ":close<CR>"
+after = "|a"
+layout = "1"
+message = "E444: Cannot close last window"
+
+[[case]]
+name = "only_closes_the_other_windows"
+help = ":only"
+before = "|a"
+keys = ":sp<CR>:vs<CR><C-w>j<C-w>o"
+after = "|a"
+layout = "1"
+sizes = ["80x22"]
+
+[[case]]
+name = "quit_closes_the_window_when_there_are_several"
+help = ":quit"
+before = "|a"
+keys = ":sp<CR>:q<CR>"
+after = "|a"
+layout = "1"
+
+[[case]]
+name = "ctrl_w_x_exchanges_with_the_next_window"
+help = "CTRL-W_x"
+before = "|a"
+keys = ":sp<CR>:new<CR><C-w>x"
+after = "|a"
+layout = "col(1, 2, 3)"
+window = 1
+
+[[case]]
+name = "ctrl_w_r_rotates_the_windows_downwards"
+help = "CTRL-W_r"
+before = "|a"
+keys = ":new<CR>:sp<CR><C-w>r"
+after = "|"
+layout = "col(1, 2, 3)"
+window = 2
+
+[[case]]
+name = "ctrl_w_upper_r_rotates_the_windows_upwards"
+help = "CTRL-W_R"
+before = "|a"
+keys = ":new<CR><C-w>R"
+after = "|"
+window = 2
+
+[[case]]
+name = "ctrl_w_upper_k_moves_the_window_to_the_top"
+help = "CTRL-W_K"
+before = "|a"
+keys = "<C-w>v<C-w>K"
+after = "|a"
+layout = "col(1, 2)"
+window = 1
+
+[[case]]
+name = "ctrl_w_upper_l_moves_the_window_to_the_far_right"
+help = "CTRL-W_L"
+before = "|a"
+keys = "<C-w>s<C-w>s<C-w>L"
+after = "|a"
+layout = "row(col(1, 2), 3)"
+window = 3
+
+[[case]]
+name = "ctrl_w_upper_j_moves_the_window_to_the_bottom"
+help = "CTRL-W_J"
+before = "|a"
+keys = "<C-w>v<C-w>v<C-w>J"
+after = "|a"
+layout = "col(row(1, 2), 3)"
+window = 3
+
+[[case]]
+name = "ctrl_w_upper_h_moves_the_window_to_the_far_left"
+help = "CTRL-W_H"
+before = "|a"
+keys = "<C-w>s<C-w>j<C-w>H"
+after = "|a"
+layout = "row(1, 2)"
+window = 1
+
+[[case]]
+name = "ctrl_w_plus_and_minus_change_the_height"
+help = "CTRL-W_+"
+before = "|a"
+keys = "<C-w>s3<C-w>+<C-w>-"
+after = "|a"
+sizes = ["80x13", "80x8"]
+
+[[case]]
+name = "ctrl_w_underscore_makes_the_window_as_high_as_it_can_be"
+help = "CTRL-W__"
+before = "|a"
+keys = "<C-w>s<C-w>s<C-w>_"
+after = "|a"
+sizes = ["80x18", "80x1", "80x1"]
+
+[[case]]
+name = "ctrl_w_underscore_with_a_count_sets_the_height"
+help = "CTRL-W__"
+before = "|a"
+keys = "<C-w>s5<C-w>_"
+after = "|a"
+sizes = ["80x5", "80x16"]
+
+[[case]]
+name = "ctrl_w_bar_and_angle_brackets_change_the_width"
+help = "CTRL-W_bar"
+before = "|a"
+keys = "<C-w>v30<C-w>|2<C-w>>5<C-w><"
+after = "|a"
+sizes = ["27x22", "52x22"]
+
+[[case]]
+name = "resize_sets_and_changes_the_height"
+help = ":resize"
+before = "|a"
+keys = ":sp<CR>:resize 6<CR>:res +2<CR>:res -1<CR>"
+after = "|a"
+sizes = ["80x7", "80x14"]
+
+[[case]]
+name = "vertical_resize_sets_the_width"
+help = ":vertical-resize"
+before = "|a"
+keys = ":vs<CR>:vert resize 30<CR>"
+after = "|a"
+sizes = ["30x22", "49x22"]
+
+[[case]]
+name = "resize_with_a_count_resizes_that_window"
+help = ":resize"
+before = "|a"
+keys = ":sp<CR>:sp<CR>:3resize 3<CR>"
+after = "|a"
+window = 1
+sizes = ["80x7", "80x10", "80x3"]
+
+[[case]]
+name = "wincmd_runs_a_window_command"
+help = ":wincmd"
+before = "|a"
+keys = ":sp<CR>:wincmd j<CR>"
+after = "|a"
+window = 2
+
+[[case]]
+name = "new_edits_an_empty_buffer_in_a_new_window"
+help = ":new"
+before = "|a"
+keys = ":new<CR>"
+after = "|"
+layout = "col(1, 2)"
+window = 1
+
+[[case]]
+name = "vnew_edits_an_empty_buffer_beside"
+help = ":vnew"
+before = "|a"
+keys = ":vnew<CR>"
+after = "|"
+layout = "row(1, 2)"
+
+[[case]]
+name = "an_edit_in_one_window_moves_the_cursor_of_another"
+help = "windows"
+before = "a\nb\n|c"
+keys = "<C-w>sggdd<C-w>j"
+after = "b\n|c"
+window = 2
+
+[[case]]
+name = "both_windows_show_the_same_buffer"
+help = "windows"
+before = "|a\nb"
+keys = "<C-w>vx<C-w>lu"
+after = "|a\nb"
+
+[[case]]
+name = "each_window_keeps_its_own_cursor"
+help = "windows"
+before = "|a\nb\nc"
+keys = "<C-w>sG<C-w>j"
+after = "|a\nb\nc"
+window = 2
+
+[[case]]
+name = "tabnew_opens_a_tab_page_after_the_current_one"
+help = ":tabnew"
+before = "|a"
+keys = ":tabnew<CR>"
+after = "|"
+tab = "2/2"
+
+[[case]]
+name = "gt_and_gupper_t_go_to_the_next_and_previous_tab_pages"
+help = "gt"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>gtgtgT"
+after = "|a"
+tab = "1/3"
+
+[[case]]
+name = "count_gt_goes_to_that_tab_page"
+help = "gt"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>1gt"
+after = "|a"
+tab = "1/3"
+
+[[case]]
+name = "count_gupper_t_goes_back_that_many_tab_pages"
+help = "gT"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>2gT"
+after = "|a"
+tab = "1/3"
+
+[[case]]
+name = "tabclose_goes_to_the_next_tab_page"
+help = ":tabclose"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>:tabprev<CR>:tabclose<CR>"
+after = "|"
+tab = "2/2"
+
+[[case]]
+name = "tabclose_of_the_last_tab_page_goes_to_the_previous_one"
+help = ":tabclose"
+before = "|a"
+keys = ":tabnew<CR>:tabclose<CR>"
+after = "|a"
+tab = "1/1"
+
+[[case]]
+name = "tabclose_with_a_number_closes_that_tab_page"
+help = ":tabclose"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>:tabclose 1<CR>"
+after = "|"
+tab = "2/2"
+
+[[case]]
+name = "tabclose_on_the_last_tab_page_fails"
+help = "E784"
+before = "|a"
+keys = ":tabclose<CR>"
+after = "|a"
+tab = "1/1"
+message = "E784: Cannot close last tab page"
+
+[[case]]
+name = "tabonly_closes_the_other_tab_pages"
+help = ":tabonly"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>:tabprev<CR>:tabonly<CR>"
+after = "|"
+tab = "1/1"
+
+[[case]]
+name = "tabnext_with_a_number_goes_to_that_tab_page"
+help = ":tabnext"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>:tabnext 1<CR>"
+after = "|a"
+tab = "1/3"
+
+[[case]]
+name = "zero_tabnew_opens_the_first_tab_page"
+help = ":tabnew"
+before = "|a"
+keys = ":0tabnew<CR>gt"
+after = "|a"
+tab = "2/2"
+
+[[case]]
+name = "dollar_tabnew_opens_the_last_tab_page"
+help = ":tabnew"
+before = "|a"
+keys = ":tabnew<CR>:tabfirst<CR>:$tabnew<CR>"
+after = "|"
+tab = "3/3"
+
+[[case]]
+name = "tabmove_zero_moves_the_tab_page_first"
+help = ":tabmove"
+before = "|a"
+keys = ":tabnew<CR>:tabmove 0<CR>"
+after = "|"
+tab = "1/2"
+
+[[case]]
+name = "tabmove_without_a_number_moves_the_tab_page_last"
+help = ":tabmove"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>:tabfirst<CR>:tabmove<CR>"
+after = "|a"
+tab = "3/3"
+
+[[case]]
+name = "minus_tabmove_moves_the_tab_page_left"
+help = ":tabmove"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>:-tabmove<CR>"
+after = "|"
+tab = "2/3"
+
+[[case]]
+name = "tabmove_plus_moves_the_tab_page_right"
+help = ":tabmove"
+before = "|a"
+keys = ":tabnew<CR>:tabnew<CR>:tabfirst<CR>:tabmove +1<CR>"
+after = "|a"
+tab = "2/3"
+
+[[case]]
+name = "ctrl_w_upper_t_moves_the_window_to_a_new_tab_page"
+help = "CTRL-W_T"
+before = "a\n|b"
+keys = "<C-w>s<C-w>T"
+after = "a\n|b"
+layout = "1"
+tab = "2/2"
+
+[[case]]
+name = "quitting_the_last_window_of_a_tab_page_closes_it"
+help = ":quit"
+before = "|a"
+keys = ":tabnew<CR>:q<CR>"
+after = "|a"
+tab = "1/1"
+
+[[case]]
+name = "ctrl_w_equal_gives_the_current_window_the_extra_column"
+help = "CTRL-W_="
+before = "|a"
+keys = "<C-w>v<C-w>l<C-w>="
+after = "|a"
+window = 2
+sizes = ["39x22", "40x22"]
+
+[[case]]
+name = "ctrl_w_equal_gives_the_current_window_the_extra_line"
+help = "CTRL-W_="
+before = "|a"
+keys = ":sp<CR><C-w>j<C-w>="
+after = "|a"
+window = 2
+sizes = ["80x10", "80x11"]
+
+[[case]]
+name = "closing_a_window_equalizes_only_its_own_column"
+help = "'equalalways'"
+before = "|a"
+keys = "<C-w>v<C-w>s<C-w>s<C-w>l<C-w>s<C-w>s:resize 2<CR><C-w>h<C-w>j<C-w>c"
+after = "|a"
+layout = "row(col(1, 2), col(3, 4, 5))"
+window = 2
+sizes = ["40x10", "40x11", "39x2", "39x12", "39x6"]
+
+[[case]]
+name = "splitting_a_window_equalizes_only_its_own_column"
+help = "'equalalways'"
+before = "|a"
+keys = "<C-w>v<C-w>s<C-w>l<C-w>s<C-w>s:resize 2<CR><C-w>h<C-w>s"
+after = "|a"
+layout = "row(col(1, 2, 3), col(4, 5, 6))"
+window = 1
+sizes = ["40x7", "40x7", "40x6", "39x2", "39x12", "39x6"]
+
+[[case]]
+name = "ctrl_w_equal_equalizes_every_column"
+help = "CTRL-W_="
+before = "|a"
+keys = "<C-w>v<C-w>s<C-w>l<C-w>s<C-w>s:resize 2<CR><C-w>h<C-w>="
+after = "|a"
+window = 1
+sizes = ["40x11", "40x10", "39x7", "39x7", "39x6"]

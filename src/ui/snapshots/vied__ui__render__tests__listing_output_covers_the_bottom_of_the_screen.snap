@@ -1,0 +1,11 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+1                             
+2                             
+3                             
+4                             
+5                             
+-- More -- (j/k scroll, q quit
+cursor: 29,5
