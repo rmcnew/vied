@@ -131,6 +131,14 @@ pub enum Construct {
     NestedQuantifier,
     /// Blanks inside the braces of a quantifier, such as `a{ 1 }`.
     QuantifierBlanks,
+    /// A comment inside braces, such as `a{(?#c)3}`, which fancy-regex skips, reading a
+    /// quantifier, and Perl reads as literal text.
+    QuantifierComment,
+    /// `{,}`: any number of times in fancy-regex, literal text in Perl.
+    EmptyQuantifier,
+    /// `\)` in a `(?#...)` comment: fancy-regex goes on to the next `)`, and Perl ends the
+    /// comment there.
+    CommentEscape,
 }
 
 impl Construct {
@@ -178,6 +186,9 @@ impl Construct {
             Construct::PosixCollation => ("[= =] or [. .]", "list the characters instead"),
             Construct::NestedQuantifier => ("a quantifier after a quantifier", "use a group"),
             Construct::QuantifierBlanks => ("blanks in a quantifier", "remove the blanks"),
+            Construct::QuantifierComment => ("a comment in braces", "move the comment out"),
+            Construct::EmptyQuantifier => ("{,}", r"use * for any number, or \{,} for the text"),
+            Construct::CommentEscape => (r"\) in a comment", "a comment ends at the first )"),
         }
     }
 }
@@ -323,8 +334,13 @@ impl<'a> Scanner<'a> {
                 '{' => {
                     self.bump();
                     if let Some(form) = self.quantifier_braces() {
-                        if form == Braces::Blanks {
-                            return Err((start, Construct::QuantifierBlanks));
+                        match form {
+                            Braces::Blanks => return Err((start, Construct::QuantifierBlanks)),
+                            Braces::Comment => {
+                                return Err((start, Construct::QuantifierComment));
+                            }
+                            Braces::Empty => return Err((start, Construct::EmptyQuantifier)),
+                            Braces::Quantifier => {}
                         }
                         if quantifier {
                             return Err((start, Construct::NestedQuantifier));
@@ -376,14 +392,21 @@ impl<'a> Scanner<'a> {
         let rest = self.rest();
         let end = rest.find('}')?;
         let body = rest.get(..end)?;
-        let compact: String = body.chars().filter(|c| *c != ' ' && *c != '\t').collect();
+        // fancy-regex skips comments inside the braces (and blanks with `(?x)`), Perl does
+        // not: which one reads a quantifier is not worth working out.
+        if body.contains("(?#") || (self.flags().extended && body.contains('#')) {
+            return Some(Braces::Comment);
+        }
+        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact == "," {
+            return Some(Braces::Empty);
+        }
         let (low, high) = match compact.split_once(',') {
             Some((low, high)) => (low, Some(high)),
             None => (compact.as_str(), None),
         };
         let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
         let valid = digits(low) && high.is_none_or(digits) && !(low.is_empty() && high.is_none());
-        let valid = valid && !(low.is_empty() && high.is_some_and(str::is_empty));
         if !valid {
             return None;
         }
@@ -432,6 +455,8 @@ impl<'a> Scanner<'a> {
                 _ => Ok(None),
             },
             'b' | 'B' if !in_class && self.peek() == Some('{') => reject(Construct::BoundaryType),
+            // A backspace in a class, in Perl and fancy-regex alike: `[\b-\r]` holds `\n`.
+            'b' if in_class => Ok(Some('\x08')),
             'A' | 'z' | 'G' if !in_class => {
                 self.info.anchors_text = true;
                 Ok(None)
@@ -556,10 +581,18 @@ impl<'a> Scanner<'a> {
         let reject = |construct| Err((start, construct));
         match c {
             '#' => {
-                // A comment, to the next `)`.
+                // A comment, to the next `)`. fancy-regex skips the character after a `\`,
+                // so `\)` would not end it there as in Perl.
                 while let Some(c) = self.bump() {
-                    if c == ')' {
-                        break;
+                    match c {
+                        ')' => break,
+                        '\\' if self.peek() == Some(')') => {
+                            return reject(Construct::CommentEscape);
+                        }
+                        '\\' => {
+                            self.bump();
+                        }
+                        _ => {}
                     }
                 }
                 Ok(())
@@ -756,6 +789,10 @@ enum Braces {
     /// A quantifier with blanks inside, which Perl reads as a quantifier and fancy-regex as
     /// literal text.
     Blanks,
+    /// A comment inside the braces.
+    Comment,
+    /// `{,}`.
+    Empty,
 }
 
 #[cfg(test)]
@@ -944,6 +981,18 @@ mod tests {
         assert_eq!(rejected("a{2}{3}"), Construct::NestedQuantifier);
         assert_eq!(rejected("a*{3}"), Construct::NestedQuantifier);
         assert_eq!(rejected("a{ 1 }"), Construct::QuantifierBlanks);
+        assert_eq!(rejected("(?x)a{\n3}"), Construct::QuantifierBlanks);
+        // Finding H-7: fancy-regex reads `a{,}` as `a*`; Perl reads it as text.
+        assert_eq!(rejected("a{,}"), Construct::EmptyQuantifier);
+        assert_eq!(rejected("a{ , }"), Construct::EmptyQuantifier);
+        // fancy-regex skips a comment inside braces and reads a quantifier.
+        assert_eq!(rejected("a{(?#c)3}"), Construct::QuantifierComment);
+        assert_eq!(rejected("a{3,(?#c)}"), Construct::QuantifierComment);
+        assert_eq!(rejected("(?x)a{#c\n3}"), Construct::QuantifierComment);
+        // fancy-regex goes past `\)` in a comment: what follows was not checked.
+        assert_eq!(rejected(r"(?#\)[)(?U)a*]"), Construct::CommentEscape);
+        assert_eq!(rejected(r"(?#\)[)(?s).]"), Construct::CommentEscape);
+        assert_eq!(rejected(r"(?#a\\\)b)"), Construct::CommentEscape);
         assert_eq!(rejected("(?<a-b>x)"), Construct::GroupName);
         assert_eq!(rejected("(?<1a>x)"), Construct::GroupName);
         assert_eq!(rejected(r"(?<n>x)\k<n-1>"), Construct::GroupName);
@@ -965,6 +1014,10 @@ mod tests {
             r"(*FAIL)|(*F)|\R|\N",
             r"(?i)a(?m)b(?s)c(?x) d (?-i)e(?i:f)",
             r"(?#a comment)x",
+            r"(?#a \b \\)x",
+            r"a(?#c){3}",
+            r"a{,5}",
+            "(?x)a{3} # comment",
             r"\/\-\@\%\ \.",
             "a{foo}",
             "{",
@@ -991,6 +1044,9 @@ mod tests {
             r"[[:^alpha:]]",
             r"(?s).",
             "a\nb",
+            // Finding H-7: `\b` in a class is a backspace, and the range holds `\n`.
+            r"[\b-\r]",
+            r"[\x08-\r]",
         ] {
             assert!(accepted(pattern).may_match_line_break, "{pattern:?}");
         }
@@ -1002,6 +1058,8 @@ mod tests {
             r"(?s:x).",
             r"[[:alpha:]]",
             r"\N",
+            r"[\b]",
+            r"[\b-\t]",
         ] {
             assert!(!accepted(pattern).may_match_line_break, "{pattern:?}");
         }

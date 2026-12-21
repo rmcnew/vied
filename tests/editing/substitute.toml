@@ -19,6 +19,21 @@ after = "|aXcXX"
 message = "3 substitutions on 1 line"
 
 [[case]]
+name = "s_two_backslashes_are_one_and_the_delimiter_still_ends_the_replacement"
+help = "sub-replace-special"
+before = "|a/b/c"
+keys = ':s#/#\\#g<CR>'
+after = '|a\b\c'
+# Review finding M-3: Perl and Vim both read `\\` as one backslash.
+
+[[case]]
+name = "s_backslash_before_the_delimiter_escapes_it"
+help = "sub-replace-special"
+before = "|x/y"
+keys = ':s#/#\##<CR>'
+after = "|x#y"
+
+[[case]]
 name = "s_with_g_gives_no_message_for_two_when_not_typed"
 help = ":s_g"
 before = "|abcb"

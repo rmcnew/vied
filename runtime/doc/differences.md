@@ -51,7 +51,8 @@ on purpose, and the Vim features it does not have.
   not stop the reading, and the buffer cannot be changed until its file has been read.
 - `:wq` does not quit if the text was changed while the file was being written; the change is
   kept and an error says why.
-- `:edit` does not take a `+{command}` argument.
+- `:edit` and the other commands that take a file name do not take a `+{command}` argument:
+  one is an error. A file name that starts with `+` is written `./+name`, as in Vim.
 
 ## Editing {#diff-editing}
 
@@ -72,6 +73,15 @@ on purpose, and the Vim features it does not have.
 - Keys from terminals with the kitty keyboard protocol are matched in their simplified form.
 - ['maxmapdepth'](#) may be 0, which stops every mapping that would be expanded.
 
+## Windows {#diff-windows}
+
+- When ['laststatus'](#) gives status lines back and a row of windows along the bottom is one
+  line high, the row takes one line for all its windows from a window above. Vim takes a line
+  for each window of the row and leaves the extra lines unused.
+- When there is no line to spare for such a status line, both give [E36](#). Vim then leaves
+  the window at the bottom without a status line; vied shows the status line, and the window
+  has no line of text until there is room.
+
 ## Command line and messages {#diff-cmdline}
 
 - The command line is one screen line; a longer command scrolls sideways.
@@ -82,7 +92,11 @@ on purpose, and the Vim features it does not have.
 - `:append` is recognized but not supported ([:append](#)).
 - The histories are kept between sessions in a JSON file, not a viminfo file, and there is no
   'viminfo' option and no `:wviminfo` or `:rviminfo` ([state-file](#)). Lines typed while a
-  file on the persistence skip list is edited are not kept.
+  file on the persistence skip list is edited are not kept, even when they are used again
+  in another buffer.
+- A search pattern recalled into the other prompt (`/` into `?`) gets its separator escaped
+  after an escaped backslash too: `/a\\?b` becomes `?a\\\?b`. Vim leaves that `?` as it is,
+  which ends the pattern.
 
 ## Shell commands {#diff-shell}
 
@@ -93,7 +107,8 @@ on purpose, and the Vim features it does not have.
   it is `/bin/sh`; in Vim it is `sh`.
 - A command whose output vied reads (a [filter](#), [`:r !`](#:r!), [`:w !`](#:w_c)) runs
   with its input and output connected to vied, not to temporary files, and its output has a
-  size limit.
+  size limit. It runs in a process group of its own: `CTRL-C`, or output past the limit,
+  kills it and every process it started at once.
 - Shell commands cannot run inside [`:global`](#) or [`:normal`](#).
 - `.` after [`!`](#) starts the same command line again, without the filter typed after it.
 - A count before [`K`](#) is used only as the manual section of `man`; Vim filters lines with
@@ -101,6 +116,8 @@ on purpose, and the Vim features it does not have.
 - `{Visual}K` is not supported.
 - SIGQUIT is ignored while a shell command has the terminal; otherwise it ends vied as SIGTERM
   does, keeping recovery data.
+- SIGTERM or SIGHUP while a shell command has the terminal, or while vied waits for the key
+  after it, ends vied at once and kills the command.
 
 ## Help {#diff-help}
 

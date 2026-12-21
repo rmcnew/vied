@@ -10,9 +10,13 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tracing::subscriber::DefaultGuard;
-use vied::core::buffer::{Buffer, BufferId};
+use vied::core::buffer::{Buffer, BufferId, Revision};
 use vied::core::event::JournalRecord;
+use vied::core::keymap::{
+    Key, KeyInput, Keymaps, MapDefinition, MapLookup, MapMode, MapOrigin, MapRhs, ModeSet,
+};
 use vied::core::options::{OptionContext, OptionId, OptionStore};
+use vied::core::search::SearchTexts;
 use vied::core::text::{ByteIdx, CharIdx, Edit, LineIdx, Text, TextError, Transaction};
 use vied::env::{CommandSpec, EnvErrorKind, EnvHandle, EnvPath, LocalEnv};
 use vied::persist::format::{FormatError, encode_record};
@@ -117,6 +121,41 @@ fn malformed_transactions_change_nothing_and_log_violations() {
     ));
     assert_eq!(buffer.revision(), revision);
     log.take_violation("Buffer::apply");
+}
+
+#[test]
+fn a_search_text_inside_a_character_is_the_whole_text_and_logged() {
+    let log = Captured::default();
+    let _guard = log.install();
+    let mut texts = SearchTexts::default();
+    let text = Text::from("é\nx");
+    // The haystack says where it starts, so no match found in it is shifted.
+    let haystack = texts.get_from(BufferId::default(), Revision::default(), &text, 1);
+    assert_eq!((haystack.text(), haystack.base()), ("é\nx", 0));
+    log.take_violation("SearchTexts::get_from");
+}
+
+#[test]
+fn keys_looked_up_unsimplified_are_simplified_and_logged() -> Result<(), Box<dyn std::error::Error>>
+{
+    let log = Captured::default();
+    let _guard = log.install();
+    let mut keymaps = Keymaps::default();
+    keymaps.define(MapDefinition {
+        modes: ModeSet::of(MapMode::Insert),
+        lhs: vec![KeyInput::key(Key::Tab)],
+        rhs: MapRhs::Keys(vec![KeyInput::char('x')]),
+        remap: true,
+        nowait: false,
+        unique: false,
+        origin: MapOrigin::Command,
+    })?;
+    assert!(matches!(
+        keymaps.lookup(MapMode::Insert, &[KeyInput::ctrl('i')], false),
+        MapLookup::Match { len: 1, .. }
+    ));
+    log.take_violation("Keymaps::lookup");
+    Ok(())
 }
 
 #[test]

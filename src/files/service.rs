@@ -66,6 +66,13 @@ pub enum FileRequest {
         /// The buffer.
         buffer: BufferId,
     },
+    /// Check a buffer's file against the skip list, after the buffer was renamed.
+    Classify {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its file.
+        location: Location,
+    },
     /// Check that a directory exists (`:cd`).
     CheckDirectory {
         /// The directory.
@@ -268,6 +275,15 @@ async fn serve(
             let change =
                 check_file(&env, &location.path, &expected, config.write.hash_limit).await?;
             Some(ServiceMessage::FileChanged { buffer, change })
+        }
+        FileRequest::Classify { buffer, location } => {
+            match envs.resolve(location.env) {
+                Some(env) => {
+                    let _ = classify(&env, &location, buffer, results, config).await;
+                }
+                None => unclassifiable(&location, buffer, results).await,
+            }
+            None
         }
         FileRequest::CheckDirectory { location } => {
             let check = match envs.resolve(location.env) {

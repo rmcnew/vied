@@ -145,8 +145,102 @@ pub enum LayoutError {
     CannotRotate,
 }
 
+impl StatusLines {
+    /// Whether the windows at the bottom of a layout of `windows` windows have a status line.
+    fn at_bottom(self, windows: usize) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Multiple => windows > 1,
+            Self::Always => true,
+        }
+    }
+}
+
+/// The options that decide the sizes of windows: which windows have a status line
+/// ('laststatus'), and the least height and width the current window gets where there is
+/// room ('winheight' and 'winwidth').
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeOptions {
+    /// When the windows at the bottom have a status line.
+    pub status: StatusLines,
+    /// The least height of the current window's text ('winheight').
+    pub height: usize,
+    /// The least width of the current window's text ('winwidth').
+    pub width: usize,
+}
+
+impl Default for SizeOptions {
+    /// Vim's defaults: 'laststatus' 1, 'winheight' 1, and 'winwidth' 20.
+    fn default() -> Self {
+        Self {
+            status: StatusLines::default(),
+            height: 1,
+            width: 20,
+        }
+    }
+}
+
 /// The smallest frame: one line of text and a status line, or one column and a separator.
+/// A window at the right edge of the area has no separator, and one at the bottom has no
+/// status line with 'laststatus' 0, so its frame can be one cell wide or high ([`Ends`]).
 const MIN_EXTENT: usize = 2;
+
+/// The edges of the area that a frame reaches where its windows have no border: the right
+/// edge, where they have no separator, and the bottom when the windows there have no status
+/// line. There a window's frame can be one cell wide or high, as in Vim, whose
+/// `frame_minwidth()` and `frame_minheight()` count only the borders a window has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ends {
+    /// The frame reaches the right edge.
+    right: bool,
+    /// The frame reaches the bottom, and the windows there have no status line.
+    bottom: bool,
+}
+
+impl Ends {
+    /// The edges the area itself reaches: the right edge, and the bottom if the windows
+    /// there have no status line.
+    fn area(bottom_status: bool) -> Self {
+        Self {
+            right: true,
+            bottom: !bottom_status,
+        }
+    }
+
+    /// The edges that child `index` of a frame split along `split` reaches: in a column
+    /// every child reaches the column's right edge and only the last its bottom, and the
+    /// other way round in a row.
+    fn child(self, split: Direction, index: usize, last: usize) -> Self {
+        let is_last = index == last;
+        match split {
+            Direction::Column => Self {
+                right: self.right,
+                bottom: self.bottom && is_last,
+            },
+            Direction::Row => Self {
+                right: self.right && is_last,
+                bottom: self.bottom,
+            },
+        }
+    }
+
+    /// The edges the frame still reaches once a new frame goes after it along `direction`.
+    fn before_new(self, direction: Direction, after: bool) -> Self {
+        Self {
+            right: self.right && !(after && direction == Direction::Row),
+            bottom: self.bottom && !(after && direction == Direction::Column),
+        }
+    }
+
+    /// Whether the frame's windows have no border along `direction`: no separator at their
+    /// right ([`Direction::Row`]) or no status line below them ([`Direction::Column`]).
+    fn open(self, direction: Direction) -> bool {
+        match direction {
+            Direction::Column => self.bottom,
+            Direction::Row => self.right,
+        }
+    }
+}
 
 /// What [`Frame::equalize`] makes the same size, and around which window (the arguments of
 /// Vim's `win_equal()`).
@@ -158,15 +252,38 @@ struct Equalizing {
     only_current: bool,
     heights: bool,
     widths: bool,
+    /// The text height and width `current` gets where there is room ('winheight' and
+    /// 'winwidth').
+    wanted_height: isize,
+    wanted_width: isize,
+    /// Which windows have a status line.
+    status: StatusLines,
 }
 
 impl Equalizing {
-    fn new(direction: Option<Direction>, current: WindowId, only_current: bool) -> Self {
+    fn new(
+        direction: Option<Direction>,
+        current: WindowId,
+        only_current: bool,
+        sizes: SizeOptions,
+    ) -> Self {
         Self {
             current,
             only_current,
             heights: direction != Some(Direction::Row),
             widths: direction != Some(Direction::Column),
+            wanted_height: signed(sizes.height.clamp(1, MAX_EXTENT)),
+            wanted_width: signed(sizes.width.clamp(1, MAX_EXTENT)),
+            status: sizes.status,
+        }
+    }
+
+    /// The text size the current window wants along `direction` and the least any window
+    /// has: 'winheight' and Vim's default 'winminheight', or 'winwidth' and 'winminwidth'.
+    fn minimums(&self, direction: Direction) -> (isize, isize) {
+        match direction {
+            Direction::Column => (self.wanted_height, 1),
+            Direction::Row => (self.wanted_width, 1),
         }
     }
 }
@@ -221,18 +338,24 @@ impl Frame {
         }
     }
 
-    /// The smallest this frame can be along `direction`.
-    fn min_extent(&self, direction: Direction) -> usize {
+    /// The smallest this frame can be along `direction`: one cell of text for each window,
+    /// and its border where it has one; `ends` says where it has none.
+    fn min_extent(&self, direction: Direction, ends: Ends) -> usize {
         match &self.node {
+            Node::Leaf(_) if ends.open(direction) => 1,
             Node::Leaf(_) => MIN_EXTENT,
-            Node::Split(d, children) if *d == direction => {
-                children.iter().map(|c| c.min_extent(direction)).sum()
+            Node::Split(d, children) => {
+                let last = children.len().saturating_sub(1);
+                let mins = children
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| c.min_extent(direction, ends.child(*d, i, last)));
+                if *d == direction {
+                    mins.sum()
+                } else {
+                    mins.max().unwrap_or(MIN_EXTENT)
+                }
             }
-            Node::Split(_, children) => children
-                .iter()
-                .map(|c| c.min_extent(direction))
-                .max()
-                .unwrap_or(MIN_EXTENT),
         }
     }
 
@@ -245,28 +368,31 @@ impl Frame {
 
     /// The smallest this frame can be along `direction` while `current` gets 'winheight' or
     /// 'winwidth' and every other window 'winminheight' or 'winminwidth' (Vim's
-    /// `frame_minheight()` and `frame_minwidth()`). `at_end` says the frame reaches the right
-    /// edge of the area, where a window has no separator.
-    fn min_size(&self, direction: Direction, current: Option<WindowId>, at_end: bool) -> isize {
+    /// `frame_minheight()` and `frame_minwidth()`). `ends` says where its windows have no
+    /// border.
+    fn min_size(
+        &self,
+        direction: Direction,
+        current: Option<WindowId>,
+        how: &Equalizing,
+        ends: Ends,
+    ) -> isize {
         match &self.node {
             Node::Leaf(window) => {
-                let (wanted, least) = window_minimums(direction);
+                let (wanted, least) = how.minimums(direction);
                 let text = if Some(*window) == current {
                     wanted
                 } else {
                     least
                 };
-                let border = match direction {
-                    Direction::Column => 1,
-                    Direction::Row => isize::from(!at_end),
-                };
-                text + border
+                text + isize::from(!ends.open(direction))
             }
             Node::Split(split, children) => {
                 let last = children.len().saturating_sub(1);
-                let sizes = children.iter().enumerate().map(|(i, c)| {
-                    c.min_size(direction, current, child_at_end(*split, i, last, at_end))
-                });
+                let sizes = children
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| c.min_size(direction, current, how, ends.child(*split, i, last)));
                 if *split == direction {
                     sizes.sum()
                 } else {
@@ -277,22 +403,77 @@ impl Frame {
     }
 
     /// Changes the size of the frame, sharing the change among its children in proportion to
-    /// their sizes, as far as their minimum sizes allow.
-    fn resize(&mut self, width: usize, height: usize) {
+    /// their sizes, as far as their minimum sizes allow. `ends` says where its windows have
+    /// no border.
+    fn resize(&mut self, width: usize, height: usize, ends: Ends) {
         self.width = width;
         self.height = height;
         if let Node::Split(direction, children) = &mut self.node {
             let direction = *direction;
+            let last = children.len().saturating_sub(1);
+            let child_ends = |i| ends.child(direction, i, last);
             let sizes: Vec<usize> = children.iter().map(|c| c.extent(direction)).collect();
-            let mins: Vec<usize> = children.iter().map(|c| c.min_extent(direction)).collect();
+            let mins: Vec<usize> = children
+                .iter()
+                .enumerate()
+                .map(|(i, c)| c.min_extent(direction, child_ends(i)))
+                .collect();
             let shares = distribute(&sizes, &mins, along(direction, width, height));
-            for (child, share) in children.iter_mut().zip(shares) {
+            for (i, (child, share)) in children.iter_mut().zip(shares).enumerate() {
                 match direction {
-                    Direction::Column => child.resize(width, share),
-                    Direction::Row => child.resize(share, height),
+                    Direction::Column => child.resize(width, share, child_ends(i)),
+                    Direction::Row => child.resize(share, height, child_ends(i)),
                 }
             }
         }
+    }
+
+    /// Takes one line from the frame, from its last windows first, as Vim's
+    /// `frame_new_height()` takes lines from the bottom of a column. The frame is not at the
+    /// bottom of the area, so its windows have status lines. Returns `false`, changing
+    /// nothing, if every window is as small as it can be.
+    fn take_line(&mut self) -> bool {
+        let closed = Ends {
+            right: false,
+            bottom: false,
+        };
+        if self.height <= self.min_extent(Direction::Column, closed) {
+            return false;
+        }
+        let taken = match &mut self.node {
+            Node::Leaf(_) => true,
+            Node::Split(Direction::Column, children) => {
+                children.iter_mut().rev().any(Frame::take_line)
+            }
+            // Each frame of the row is as high as the row, so each has a line to spare; every
+            // one gives it.
+            Node::Split(Direction::Row, children) => {
+                let mut taken = true;
+                for child in children.iter_mut() {
+                    taken &= child.take_line();
+                }
+                taken
+            }
+        };
+        if taken {
+            self.height -= 1;
+        }
+        taken
+    }
+
+    /// Gives the frame one more line at its bottom: to its last window, or to each window
+    /// along the bottom of a row.
+    fn give_line(&mut self) {
+        match &mut self.node {
+            Node::Leaf(_) => {}
+            Node::Split(Direction::Column, children) => {
+                if let Some(last) = children.last_mut() {
+                    last.give_line();
+                }
+            }
+            Node::Split(Direction::Row, children) => children.iter_mut().for_each(Frame::give_line),
+        }
+        self.height += 1;
     }
 
     /// Gives the frame `width` by `height` cells and makes its windows the same size (Vim's
@@ -304,14 +485,14 @@ impl Frame {
     /// Along a split that is not, the frames keep their sizes but the last. With
     /// `only_current`, a frame across the whole area that keeps its size and does not hold the
     /// current window is left as it is.
-    fn equalize(&mut self, how: Equalizing, top: bool, at_end: bool, width: usize, height: usize) {
+    fn equalize(&mut self, how: Equalizing, top: bool, ends: Ends, width: usize, height: usize) {
         self.width = width;
         self.height = height;
         let Node::Split(direction, children) = &mut self.node else {
             return;
         };
         let direction = *direction;
-        let (wanted, least) = window_minimums(direction);
+        let (wanted, least) = how.minimums(direction);
         let equalizing = match direction {
             Direction::Column => how.heights,
             Direction::Row => how.widths,
@@ -322,13 +503,15 @@ impl Frame {
         let mut current_size = 0;
         let mut has_current = false;
         if equalizing {
-            // The right-most window has no separator, so it counts one more cell.
-            let extra = isize::from(at_end && direction == Direction::Row);
+            // The last window has no border where the frame reaches an open edge (no
+            // separator at the right, no status line at the bottom with 'laststatus' 0), so
+            // it counts one more cell.
+            let extra = isize::from(ends.open(direction));
             let mins = children.iter().enumerate().map(|(i, c)| {
-                let end = child_at_end(direction, i, last, at_end);
+                let end = ends.child(direction, i, last);
                 (
-                    c.min_size(direction, None, end),
-                    c.min_size(direction, Some(how.current), end),
+                    c.min_size(direction, None, &how, end),
+                    c.min_size(direction, Some(how.current), &how, end),
                 )
             });
             let (least_total, wanted_total) =
@@ -354,15 +537,15 @@ impl Frame {
         }
         let mut remaining = signed(along(direction, width, height));
         for (i, child) in children.iter_mut().enumerate() {
-            let end = child_at_end(direction, i, last, at_end);
+            let end = ends.child(direction, i, last);
             let mut windows = 1;
             let size = if i == last {
                 remaining
             } else if !equalizing {
                 signed(child.extent(direction))
             } else {
-                let n = child.min_size(direction, None, end);
-                let m = child.min_size(direction, Some(how.current), end);
+                let n = child.min_size(direction, None, &how, end);
+                let m = child.min_size(direction, Some(how.current), &how, end);
                 windows = n / (least + 1);
                 let holds_current = has_current && child.contains(how.current);
                 if holds_current {
@@ -480,20 +663,10 @@ fn along(direction: Direction, width: usize, height: usize) -> usize {
     }
 }
 
-/// Whether child `index` of a frame split along `split` reaches the right edge of the area,
-/// given whether the frame does: every child of a column does, only the last of a row.
-fn child_at_end(split: Direction, index: usize, last: usize, at_end: bool) -> bool {
-    at_end && (split == Direction::Column || index == last)
-}
-
-/// The text size the current window wants along `direction` and the least any window has:
-/// Vim's defaults for 'winheight' and 'winminheight', or 'winwidth' and 'winminwidth'.
-fn window_minimums(direction: Direction) -> (isize, isize) {
-    match direction {
-        Direction::Column => (1, 1),
-        Direction::Row => (20, 1),
-    }
-}
+/// The largest width or height of a layout: a terminal's size is a `u16`. Keeping sizes this
+/// small keeps every sum of them far from overflowing, also as `isize` when windows are made
+/// the same size.
+pub const MAX_EXTENT: usize = u16::MAX as usize;
 
 fn signed(size: usize) -> isize {
     isize::try_from(size).unwrap_or(isize::MAX)
@@ -568,6 +741,9 @@ pub struct SplitRequest {
     /// Make the windows the same size when the new ones are smaller than others
     /// ('equalalways').
     pub equalize: bool,
+    /// Which windows have a status line, and the size the new window, which becomes
+    /// current, gets when the windows are made the same size.
+    pub sizes: SizeOptions,
 }
 
 /// Which frame takes the room of a closed window, when it has neighbors on both sides: the
@@ -599,11 +775,15 @@ pub struct Removed {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::layout::{Direction, Layout, SplitRequest, StatusLines, WindowId};
+/// use vied::core::layout::{
+///     Direction, Layout, SizeOptions, SplitRequest, StatusLines, WindowId,
+/// };
 ///
 /// let (one, two) = (WindowId::new(1000), WindowId::new(1001));
 /// let mut layout = Layout::new(one, 80, 23);
-/// let request = SplitRequest { direction: Direction::Column, after: false, size: None, equalize: true };
+/// let sizes = SizeOptions { status: StatusLines::Always, ..SizeOptions::default() };
+/// let request =
+///     SplitRequest { direction: Direction::Column, after: false, size: None, equalize: true, sizes };
 /// layout.split(one, two, request)?;
 /// assert_eq!(layout.describe(), "col(1, 2)");
 /// let areas = layout.areas(StatusLines::Always);
@@ -619,11 +799,12 @@ pub struct Layout {
 
 #[invariant(self.is_valid(), "the frames of a layout fit together")]
 impl Layout {
-    /// Creates a layout holding one window in an area of `width` by `height` cells.
+    /// Creates a layout holding one window in an area of `width` by `height` cells, each at
+    /// most [`MAX_EXTENT`].
     #[must_use]
     pub fn new(window: WindowId, width: usize, height: usize) -> Self {
         Self {
-            root: Frame::leaf(window, width, height),
+            root: Frame::leaf(window, width.min(MAX_EXTENT), height.min(MAX_EXTENT)),
         }
     }
 
@@ -681,7 +862,7 @@ impl Layout {
     pub fn areas(&self, status: StatusLines) -> Vec<WindowArea> {
         let mut raw = Vec::new();
         self.root.areas(0, 0, false, &mut raw);
-        let many = raw.len() > 1;
+        let bottom_status = status.at_bottom(raw.len());
         raw.into_iter()
             .map(|area| {
                 let RawArea {
@@ -693,12 +874,7 @@ impl Layout {
                     connected,
                 } = area;
                 let bottom = y + height >= self.root.height;
-                let status_line = !bottom
-                    || match status {
-                        StatusLines::Never => false,
-                        StatusLines::Multiple => many,
-                        StatusLines::Always => true,
-                    };
+                let status_line = !bottom || bottom_status;
                 let separator = x + width < self.root.width;
                 WindowArea {
                     window,
@@ -721,39 +897,120 @@ impl Layout {
     }
 
     /// Changes the size of the area, sharing the change among the windows in proportion to
-    /// their sizes.
-    pub fn resize(&mut self, width: usize, height: usize) {
-        self.root.resize(width, height);
+    /// their sizes. Each size is at most [`MAX_EXTENT`]. `status` says which windows have a
+    /// status line.
+    pub fn resize(&mut self, width: usize, height: usize, status: StatusLines) {
+        let ends = self.area_ends(status);
+        self.root
+            .resize(width.min(MAX_EXTENT), height.min(MAX_EXTENT), ends);
     }
 
-    /// Makes all windows the same size along `direction`, or both ways (`:help CTRL-W_=`).
-    /// Where the cells do not share out evenly, `current` gets one more.
-    pub fn equalize(&mut self, direction: Option<Direction>, current: WindowId) {
-        self.equalize_with(Equalizing::new(direction, current, false));
+    /// Makes all windows the same size along `direction`, or both ways (`:help CTRL-W_=`),
+    /// except that `current` gets at least the height and width `sizes` gives it, where there
+    /// is room. Where the cells do not share out evenly, `current` gets one more.
+    pub fn equalize(
+        &mut self,
+        direction: Option<Direction>,
+        current: WindowId,
+        sizes: SizeOptions,
+    ) {
+        self.equalize_with(Equalizing::new(direction, current, false, sizes));
     }
 
     /// Makes the windows the same size along `direction`, or both ways, after `current` was
     /// split off or took the room of a closed window: as [`Layout::equalize`], but a column or
     /// row across the whole area that does not hold `current` keeps its windows' sizes.
-    pub fn equalize_around(&mut self, direction: Option<Direction>, current: WindowId) {
-        self.equalize_with(Equalizing::new(direction, current, true));
+    pub fn equalize_around(
+        &mut self,
+        direction: Option<Direction>,
+        current: WindowId,
+        sizes: SizeOptions,
+    ) {
+        self.equalize_with(Equalizing::new(direction, current, true, sizes));
     }
 
     /// Makes the windows the same size along the direction in which a closed window's room
     /// was given, as Vim does with 'equalalways'; `current` is the window that is current
     /// now. Only around it ([`Layout::equalize_around`]) if it was beside the closed window.
-    pub fn equalize_after_close(&mut self, removed: &Removed, current: WindowId) {
+    pub fn equalize_after_close(
+        &mut self,
+        removed: &Removed,
+        current: WindowId,
+        sizes: SizeOptions,
+    ) {
         let only_current = removed.siblings.contains(&current);
         self.equalize_with(Equalizing::new(
             Some(removed.direction),
             current,
             only_current,
+            sizes,
         ));
     }
 
     fn equalize_with(&mut self, how: Equalizing) {
         let (width, height) = (self.root.width, self.root.height);
-        self.root.equalize(how, true, true, width, height);
+        let ends = self.area_ends(how.status);
+        self.root.equalize(how, true, ends, width, height);
+    }
+
+    /// Makes room for the status lines that `status` gives the windows at the bottom, which
+    /// had none with 'laststatus' 0: a window there that would be left without a line of text
+    /// takes one from the nearest frame above it that can spare one, as Vim's
+    /// `last_status_rec()` does. Vim takes a line for each window of a row along the bottom,
+    /// leaving lines unused; here the row takes one line for all of them.
+    ///
+    /// # Errors
+    ///
+    /// [`LayoutError::NoRoom`] if no frame above can spare a line (Vim's E36). The windows
+    /// with room are fitted all the same.
+    pub fn fit_status_lines(&mut self, status: StatusLines) -> Result<(), LayoutError> {
+        let mut result = Ok(());
+        let mut skipped = Vec::new();
+        loop {
+            let bare = self
+                .areas(status)
+                .into_iter()
+                .find(|a| a.status_line && a.height == 0 && !skipped.contains(&a.window));
+            let Some(area) = bare else {
+                return result;
+            };
+            let fitted = self
+                .path(area.window)
+                .is_some_and(|path| self.take_line_above(path));
+            if !fitted {
+                skipped.push(area.window);
+                result = Err(LayoutError::NoRoom);
+            }
+        }
+    }
+
+    /// Takes a line for the frame at `path` from the nearest frame above it that can spare one:
+    /// up through the frames before it in a column, and on to the column's parent, as in Vim's
+    /// `last_status_rec()`. The line goes to the bottom of the last frame of the column that
+    /// gave it, which holds the frame at `path`. Returns `false` if no frame can spare one.
+    fn take_line_above(&mut self, mut path: Vec<usize>) -> bool {
+        loop {
+            let Some((&index, parent_path)) = path.split_last() else {
+                return false;
+            };
+            let parent_path = parent_path.to_vec();
+            let Some(parent) = self.frame_mut(&parent_path) else {
+                return false;
+            };
+            match &mut parent.node {
+                Node::Split(Direction::Column, children) if index > 0 => {
+                    if children.get_mut(index - 1).is_some_and(Frame::take_line) {
+                        if let Some(last) = children.last_mut() {
+                            last.give_line();
+                        }
+                        return true;
+                    }
+                    path = parent_path;
+                    path.push(index - 1);
+                }
+                _ => path = parent_path,
+            }
+        }
     }
 
     /// Splits `window`, putting `new` above, below, or beside it (Vim's `win_split()`). The
@@ -779,20 +1036,21 @@ impl Layout {
             .path(window)
             .ok_or(LayoutError::UnknownWindow(window))?;
         let direction = request.direction;
-        let area = self
-            .area(window, StatusLines::Always)
-            .ok_or(LayoutError::UnknownWindow(window))?;
         let frame = self
             .frame(&path)
             .ok_or(LayoutError::UnknownWindow(window))?;
         let extent = frame.extent(direction);
         let (cross_w, cross_h) = (frame.width, frame.height);
-        // The text the window has along the split, and the border cells around it: the
-        // status line or the separator column.
-        let (text, border) = match direction {
-            Direction::Column => (extent.saturating_sub(1), 1),
-            Direction::Row => (area.width, usize::from(area.separator)),
-        };
+        // Where the window has no border once there are two windows: a window at the bottom
+        // gets a status line then unless 'laststatus' is 0, as Vim's `win_split_ins()` gives
+        // it one ("need_status").
+        let ends = self.ends_at(&path, Ends::area(request.sizes.status.at_bottom(2)));
+        // The window leaves the right edge or the bottom when the new one goes after it.
+        let old_ends = ends.before_new(direction, request.after);
+        // The text the window has along the split, and the border cell after it: the status
+        // line or the separator column.
+        let border = usize::from(!ends.open(direction));
+        let text = extent.saturating_sub(border);
         if text < 3 {
             return Err(LayoutError::NoRoom);
         }
@@ -824,7 +1082,7 @@ impl Layout {
                 .ok_or(LayoutError::UnknownWindow(window))?;
             if let Node::Split(_, children) = &mut parent.node {
                 if let Some(old) = children.get_mut(index) {
-                    set_extent(old, direction, old_extent);
+                    set_extent(old, direction, old_extent, old_ends);
                 }
                 let at = if request.after { index + 1 } else { index };
                 children.insert(at.min(children.len()), new_frame);
@@ -834,7 +1092,7 @@ impl Layout {
                 .frame_mut(&path)
                 .ok_or(LayoutError::UnknownWindow(window))?;
             let mut old = frame.clone();
-            set_extent(&mut old, direction, old_extent);
+            set_extent(&mut old, direction, old_extent, old_ends);
             let children = if request.after {
                 vec![old, new_frame]
             } else {
@@ -844,16 +1102,23 @@ impl Layout {
         }
         if request.equalize
             && request.size.is_none()
-            && self.needs_equalizing(window, new, direction, new_text.min(old_text))
+            && self.needs_equalizing(
+                window,
+                new,
+                direction,
+                new_text.min(old_text),
+                request.sizes.status,
+            )
         {
-            self.equalize_around(Some(direction), new);
+            self.equalize_around(Some(direction), new, request.sizes);
         }
         Ok(())
     }
 
     /// Puts `new` along a whole edge of the area: at the top or bottom ([`Direction::Column`])
     /// or the left or right ([`Direction::Row`]), as `:topleft` and `:botright` do. It gets
-    /// half of the area's text that way, or `size`.
+    /// half of the area's text that way, or `size`. `status` says which windows have a
+    /// status line.
     ///
     /// # Errors
     ///
@@ -865,6 +1130,7 @@ impl Layout {
         direction: Direction,
         at_end: bool,
         size: Option<usize>,
+        status: StatusLines,
     ) -> Result<(), LayoutError> {
         if self.contains(new) {
             return Err(LayoutError::DuplicateWindow(new));
@@ -872,7 +1138,10 @@ impl Layout {
         let (width, height) = (self.root.width, self.root.height);
         let extent = self.root.extent(direction);
         let text = extent.saturating_sub(1);
-        let min = self.root.min_extent(direction);
+        // The windows there now leave the right edge or the bottom when the new one goes
+        // there.
+        let old_ends = Ends::area(status.at_bottom(2)).before_new(direction, at_end);
+        let min = self.root.min_extent(direction, old_ends);
         if extent < min + MIN_EXTENT {
             return Err(LayoutError::NoRoom);
         }
@@ -884,8 +1153,8 @@ impl Layout {
         let rest = extent - new_extent;
         let mut old = self.root.clone();
         match direction {
-            Direction::Column => old.resize(width, rest),
-            Direction::Row => old.resize(rest, height),
+            Direction::Column => old.resize(width, rest, old_ends),
+            Direction::Row => old.resize(rest, height, old_ends),
         }
         let new_frame = match direction {
             Direction::Column => Frame::leaf(new, width, new_extent),
@@ -908,7 +1177,8 @@ impl Layout {
         Ok(())
     }
 
-    /// Removes `window`; a neighbor takes its room (Vim's `winframe_remove()`).
+    /// Removes `window`; a neighbor takes its room (Vim's `winframe_remove()`). `status` says
+    /// which windows have a status line.
     ///
     /// # Errors
     ///
@@ -918,6 +1188,7 @@ impl Layout {
         &mut self,
         window: WindowId,
         prefer: ClosePreference,
+        status: StatusLines,
     ) -> Result<Removed, LayoutError> {
         let path = self
             .path(window)
@@ -925,6 +1196,7 @@ impl Layout {
         let Some((&index, parent_path)) = path.split_last() else {
             return Err(LayoutError::LastWindow);
         };
+        let parent_ends = self.ends_at(parent_path, self.area_ends(status));
         let parent = self
             .frame_mut(parent_path)
             .ok_or(LayoutError::UnknownWindow(window))?;
@@ -951,11 +1223,13 @@ impl Layout {
             index
         };
         let mut next = None;
+        let last = children.len().saturating_sub(1);
+        let ends = parent_ends.child(direction, receiver, last);
         if let Some(frame) = children.get_mut(receiver) {
             let grown = frame.extent(direction) + closed.extent(direction);
             match direction {
-                Direction::Column => frame.resize(pw, grown),
-                Direction::Row => frame.resize(grown, ph),
+                Direction::Column => frame.resize(pw, grown, ends),
+                Direction::Row => frame.resize(grown, ph, ends),
             }
             // The window that becomes current: the one in the receiving frame nearest to
             // the closed window, as Vim's frame2win() of the frame that got the room.
@@ -985,7 +1259,8 @@ impl Layout {
     /// Sets the height ([`Direction::Column`]) or width ([`Direction::Row`]) of `window`'s
     /// text, taking room from the windows after it and then before it, or giving room to the
     /// window after it (Vim's `frame_setheight()` and `frame_setwidth()`). The size is
-    /// limited by the room there is.
+    /// limited by the room there is; `status` says which windows have a status line, which
+    /// is not part of the text.
     ///
     /// # Errors
     ///
@@ -995,18 +1270,21 @@ impl Layout {
         window: WindowId,
         direction: Direction,
         text: usize,
+        status: StatusLines,
     ) -> Result<(), LayoutError> {
         let mut path = self
             .path(window)
             .ok_or(LayoutError::UnknownWindow(window))?;
-        let border = match self.area(window, StatusLines::Always) {
-            Some(area) => match direction {
-                Direction::Column => 1,
-                Direction::Row => usize::from(area.separator),
-            },
-            None => 1,
+        let area = self
+            .area(window, status)
+            .ok_or(LayoutError::UnknownWindow(window))?;
+        let border = match direction {
+            Direction::Column => usize::from(area.status_line),
+            Direction::Row => usize::from(area.separator),
         };
-        let wanted = text.max(1) + border;
+        // Any number can be asked for (`:resize 99999999999`); there is never more room than
+        // the area has.
+        let wanted = text.clamp(1, MAX_EXTENT) + border;
         // The nearest frame, from the window up, whose parent splits this way.
         loop {
             let Some((&index, parent_path)) = path.split_last() else {
@@ -1014,13 +1292,14 @@ impl Layout {
                 return Ok(());
             };
             let parent_path = parent_path.to_vec();
+            let ends = self.ends_at(&parent_path, self.area_ends(status));
             let Some(parent) = self.frame_mut(&parent_path) else {
                 return Ok(());
             };
             let (pw, ph) = (parent.width, parent.height);
             match &mut parent.node {
                 Node::Split(d, children) if *d == direction => {
-                    resize_child(children, index, direction, wanted, (pw, ph));
+                    resize_child(children, index, direction, wanted, (pw, ph), ends);
                     return Ok(());
                 }
                 _ => path = parent_path,
@@ -1038,27 +1317,33 @@ impl Layout {
         window: WindowId,
         direction: Direction,
         delta: isize,
+        status: StatusLines,
     ) -> Result<(), LayoutError> {
         let area = self
-            .area(window, StatusLines::Always)
+            .area(window, status)
             .ok_or(LayoutError::UnknownWindow(window))?;
         let now = match direction {
             Direction::Column => area.height,
             Direction::Row => area.width,
         };
         let size = now.saturating_add_signed(delta).max(1);
-        self.set_size(window, direction, size)
+        self.set_size(window, direction, size, status)
     }
 
     /// Exchanges `window` with the next window in its column or row, or the previous one if it
     /// is last, or with the `count`th window there (`:help CTRL-W_x`). Returns the window now
     /// where `window` was, which becomes current, or `None` if the other is not a window but
-    /// a frame that splits further, or there is none (nothing happens then).
-    pub fn exchange(&mut self, window: WindowId, count: Option<usize>) -> Option<WindowId> {
+    /// a frame that splits further, or there is none (nothing happens then). Each window keeps
+    /// its size, as in Vim; `status` says which status lines there are.
+    pub fn exchange(
+        &mut self,
+        window: WindowId,
+        count: Option<usize>,
+        status: StatusLines,
+    ) -> Option<WindowId> {
         let path = self.path(window)?;
         let (&index, parent_path) = path.split_last()?;
-        let parent = self.frame_mut(parent_path)?;
-        let Node::Split(_, children) = &mut parent.node else {
+        let Node::Split(_, children) = &self.frame(parent_path)?.node else {
             return None;
         };
         let other = match count {
@@ -1070,26 +1355,13 @@ impl Layout {
         if other == index {
             return None;
         }
-        if let Some(Frame {
-            node: Node::Leaf(w),
-            ..
-        }) = children.get_mut(index)
-        {
-            *w = other_window;
-        }
-        if let Some(Frame {
-            node: Node::Leaf(w),
-            ..
-        }) = children.get_mut(other)
-        {
-            *w = window;
-        }
+        self.move_windows(parent_path, status, |children| children.swap(index, other));
         Some(other_window)
     }
 
     /// Rotates the windows of `window`'s column or row `count` times, downwards or to the
     /// right, or the other way (`:help CTRL-W_r`, `:help CTRL-W_R`). Each window keeps its
-    /// size.
+    /// size, as in Vim; `status` says which status lines there are.
     ///
     /// # Errors
     ///
@@ -1100,6 +1372,7 @@ impl Layout {
         window: WindowId,
         downwards: bool,
         count: usize,
+        status: StatusLines,
     ) -> Result<(), LayoutError> {
         let path = self
             .path(window)
@@ -1107,23 +1380,82 @@ impl Layout {
         let Some((_, parent_path)) = path.split_last() else {
             return Ok(());
         };
-        let parent = self
-            .frame_mut(parent_path)
-            .ok_or(LayoutError::UnknownWindow(window))?;
-        let Node::Split(_, children) = &mut parent.node else {
+        let Some(Frame {
+            node: Node::Split(_, children),
+            ..
+        }) = self.frame(parent_path)
+        else {
             return Ok(());
         };
         if children.iter().any(|c| c.window().is_none()) {
             return Err(LayoutError::CannotRotate);
         }
-        let len = children.len();
-        let steps = count % len.max(1);
-        if downwards {
-            children.rotate_right(steps);
-        } else {
-            children.rotate_left(steps);
-        }
+        let steps = count % children.len().max(1);
+        self.move_windows(parent_path, status, |children| {
+            if downwards {
+                children.rotate_right(steps);
+            } else {
+                children.rotate_left(steps);
+            }
+        });
         Ok(())
+    }
+
+    /// Reorders the frames of the split at `parent_path` with `reorder`, keeping the size of
+    /// the text of each window among them. The border a frame has along the split, a status
+    /// line or a separator, belongs to its place: the last frame of a column at the bottom
+    /// has no status line with 'laststatus' 0, and the last of a row at the right edge has no
+    /// separator. So, as Vim's `win_exchange()` and `win_rotate()` exchange `w_status_height`
+    /// and `w_vsep_width`, a window that moves takes its text and the border of its new
+    /// place (finding M-10). Frames that split further keep their sizes, as do all frames if a
+    /// window has no text at all, which a frame without a border could not hold.
+    fn move_windows(
+        &mut self,
+        parent_path: &[usize],
+        status: StatusLines,
+        reorder: impl FnOnce(&mut [Frame]),
+    ) {
+        let areas = self.areas(status);
+        let Some(Frame {
+            node: Node::Split(direction, children),
+            ..
+        }) = self.frame_mut(parent_path)
+        else {
+            return;
+        };
+        let direction = *direction;
+        let text = |window: WindowId| {
+            let area = areas.iter().find(|a| a.window == window)?;
+            Some(match direction {
+                Direction::Column => area.height,
+                Direction::Row => area.width,
+            })
+        };
+        // The border of each place before the move, and the text of each window.
+        let borders: Vec<Option<usize>> = children
+            .iter()
+            .map(|c| {
+                let text = text(c.window()?)?;
+                Some(c.extent(direction).saturating_sub(text))
+            })
+            .collect();
+        reorder(children);
+        let sizes: Vec<Option<usize>> = children
+            .iter()
+            .zip(borders)
+            .map(|(c, border)| Some(text(c.window()?)? + border?))
+            .collect();
+        if sizes.contains(&Some(0)) {
+            return;
+        }
+        for (child, size) in children.iter_mut().zip(sizes) {
+            if let Some(size) = size {
+                match direction {
+                    Direction::Column => child.height = size,
+                    Direction::Row => child.width = size,
+                }
+            }
+        }
     }
 
     /// The window `count` steps from `window` in a direction (`:help CTRL-W_j` and the
@@ -1216,6 +1548,7 @@ impl Layout {
         new: WindowId,
         direction: Direction,
         smaller: usize,
+        status: StatusLines,
     ) -> bool {
         let Some(path) = self.path(new) else {
             return false;
@@ -1230,7 +1563,7 @@ impl Layout {
         else {
             return false;
         };
-        let areas = self.areas(StatusLines::Always);
+        let areas = self.areas(status);
         children
             .iter()
             .filter_map(Frame::window)
@@ -1359,6 +1692,26 @@ impl Layout {
         }
     }
 
+    /// The edges of the area where its windows have no border, with `status`.
+    fn area_ends(&self, status: StatusLines) -> Ends {
+        Ends::area(status.at_bottom(self.len()))
+    }
+
+    /// The edges of `area`, the area's own edges, that the frame at `path` reaches.
+    fn ends_at(&self, path: &[usize], area: Ends) -> Ends {
+        let Some(frame) = self.frame(path) else {
+            return Ends {
+                right: false,
+                bottom: false,
+            };
+        };
+        let (x, y) = self.offset(path);
+        Ends {
+            right: area.right && x + frame.width >= self.root.width,
+            bottom: area.bottom && y + frame.height >= self.root.height,
+        }
+    }
+
     /// The top left corner of the frame at `path`.
     fn offset(&self, path: &[usize]) -> (usize, usize) {
         let (mut x, mut y) = (0, 0);
@@ -1385,13 +1738,14 @@ fn request_size(size: Option<usize>, default: usize) -> usize {
     size.unwrap_or(default).max(1)
 }
 
-/// Sets a frame's extent along `direction`, resizing its children to fit.
-fn set_extent(frame: &mut Frame, direction: Direction, extent: usize) {
+/// Sets a frame's extent along `direction`, resizing its children to fit; `ends` says where
+/// its windows have no border.
+fn set_extent(frame: &mut Frame, direction: Direction, extent: usize, ends: Ends) {
     let (w, h) = match direction {
         Direction::Column => (frame.width, extent),
         Direction::Row => (extent, frame.height),
     };
-    frame.resize(w, h);
+    frame.resize(w, h, ends);
 }
 
 /// The window in `frame` nearest to a closed neighbor along `direction`: its first window if
@@ -1412,30 +1766,36 @@ fn nearest_window(frame: &Frame, direction: Direction, neighbor_before: bool) ->
 
 /// Gives the child at `index` the extent `wanted`, as far as the others' minimums allow:
 /// growing takes room from the children after it, then before it; shrinking gives the room to
-/// the child after it, or before it if it is last.
+/// the child after it, or before it if it is last. `ends` says where the windows of the
+/// frame split along `direction` have no border.
 fn resize_child(
     children: &mut [Frame],
     index: usize,
     direction: Direction,
     wanted: usize,
     (pw, ph): (usize, usize),
+    ends: Ends,
 ) {
     let total = along(direction, pw, ph);
-    let others_min: usize = children
+    let last = children.len().saturating_sub(1);
+    let child_ends = |i| ends.child(direction, i, last);
+    let mins: Vec<usize> = children
+        .iter()
+        .enumerate()
+        .map(|(i, c)| c.min_extent(direction, child_ends(i)))
+        .collect();
+    let others_min: usize = mins
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != index)
-        .map(|(_, c)| c.min_extent(direction))
+        .map(|(_, m)| m)
         .sum();
     let Some(current) = children.get(index).map(|c| c.extent(direction)) else {
         return;
     };
-    let own_min = children
-        .get(index)
-        .map_or(MIN_EXTENT, |c| c.min_extent(direction));
+    let own_min = mins.get(index).copied().unwrap_or(MIN_EXTENT);
     let wanted = wanted.clamp(own_min, total.saturating_sub(others_min).max(own_min));
     let mut sizes: Vec<usize> = children.iter().map(|c| c.extent(direction)).collect();
-    let mins: Vec<usize> = children.iter().map(|c| c.min_extent(direction)).collect();
     if wanted > current {
         let mut need = wanted - current;
         let order: Vec<usize> = (index + 1..children.len())
@@ -1475,8 +1835,8 @@ fn resize_child(
             }
         }
     }
-    for (child, size) in children.iter_mut().zip(sizes) {
-        set_extent(child, direction, size);
+    for (i, (child, size)) in children.iter_mut().zip(sizes).enumerate() {
+        set_extent(child, direction, size, child_ends(i));
     }
 }
 
@@ -1489,12 +1849,20 @@ mod tests {
         WindowId::new(n)
     }
 
+    /// 'laststatus' 2 and Vim's default 'winheight' and 'winwidth'.
+    const ALWAYS: SizeOptions = SizeOptions {
+        status: StatusLines::Always,
+        height: 1,
+        width: 20,
+    };
+
     fn split(direction: Direction) -> SplitRequest {
         SplitRequest {
             direction,
             after: false,
             size: None,
             equalize: true,
+            sizes: ALWAYS,
         }
     }
 
@@ -1588,16 +1956,20 @@ mod tests {
         layout.split(w(2), w(3), split(Direction::Row)).unwrap();
         // col(row(3, 2), 1): closing 3 leaves 2 alone in the row, which becomes a window of
         // the column again.
-        let removed = layout.remove(w(3), ClosePreference::default()).unwrap();
+        let removed = layout
+            .remove(w(3), ClosePreference::default(), StatusLines::Always)
+            .unwrap();
         assert_eq!(removed.next, w(2));
         assert_eq!(removed.direction, Direction::Row);
         assert_eq!(layout.describe(), "col(1, 2)");
-        let removed = layout.remove(w(2), ClosePreference::default()).unwrap();
+        let removed = layout
+            .remove(w(2), ClosePreference::default(), StatusLines::Always)
+            .unwrap();
         assert_eq!(removed.next, w(1));
         assert_eq!(layout.describe(), "1");
         assert_eq!(heights(&layout), vec![22]);
         assert_eq!(
-            layout.remove(w(1), ClosePreference::default()),
+            layout.remove(w(1), ClosePreference::default(), StatusLines::Always),
             Err(LayoutError::LastWindow)
         );
     }
@@ -1616,7 +1988,7 @@ mod tests {
             below: true,
             right: false,
         };
-        let removed = layout.remove(w(3), prefer).unwrap();
+        let removed = layout.remove(w(3), prefer, StatusLines::Always).unwrap();
         assert_eq!(removed.next, w(2));
         assert_eq!(heights(&layout), vec![17, 4]);
     }
@@ -1638,7 +2010,9 @@ mod tests {
         layout.split(w(2), w(3), right).unwrap();
         layout.split(w(3), w(4), below).unwrap();
         assert_eq!(layout.describe(), "col(1, row(2, col(3, 4)))");
-        layout.remove(w(2), ClosePreference::default()).unwrap();
+        layout
+            .remove(w(2), ClosePreference::default(), StatusLines::Always)
+            .unwrap();
         assert_eq!(layout.describe(), "col(1, 2, 3)");
         assert!(layout.is_valid());
     }
@@ -1653,11 +2027,11 @@ mod tests {
         layout.split(w(1), w(2), no_equalize).unwrap();
         layout.split(w(1), w(3), no_equalize).unwrap();
         layout.split(w(2), w(4), split(Direction::Row)).unwrap();
-        layout.equalize(None, w(1));
+        layout.equalize(None, w(1), ALWAYS);
         assert_eq!(layout.windows(), vec![w(4), w(2), w(3), w(1)]);
         assert_eq!(heights(&layout), vec![7, 7, 6, 7]);
         assert_eq!(widths(&layout), vec![40, 39, 80, 80]);
-        layout.equalize(None, w(2));
+        layout.equalize(None, w(2), ALWAYS);
         assert_eq!(heights(&layout), vec![7, 7, 7, 6]);
         assert_eq!(widths(&layout), vec![39, 40, 80, 80]);
     }
@@ -1669,10 +2043,14 @@ mod tests {
         layout.split(w(1), w(3), split(Direction::Column)).unwrap();
         layout.split(w(2), w(4), split(Direction::Row)).unwrap();
         assert_eq!(layout.describe(), "col(row(1, 2), 3, 4)");
-        let removed = layout.remove(w(3), ClosePreference::default()).unwrap();
+        let removed = layout
+            .remove(w(3), ClosePreference::default(), StatusLines::Always)
+            .unwrap();
         assert_eq!(removed.siblings, vec![w(1)]);
         // A row of two that loses one becomes a window: it has no siblings left.
-        let removed = layout.remove(w(4), ClosePreference::default()).unwrap();
+        let removed = layout
+            .remove(w(4), ClosePreference::default(), StatusLines::Always)
+            .unwrap();
         assert_eq!(removed.siblings, Vec::new());
         assert_eq!(layout.describe(), "col(1, 2)");
         // A frame left with one split takes over its windows.
@@ -1681,7 +2059,9 @@ mod tests {
         layout.split(w(1), w(3), split(Direction::Column)).unwrap();
         assert_eq!(layout.describe(), "row(1, col(2, 3))");
         assert_eq!(layout.windows(), vec![w(2), w(3), w(1)]);
-        let removed = layout.remove(w(2), ClosePreference::default()).unwrap();
+        let removed = layout
+            .remove(w(2), ClosePreference::default(), StatusLines::Always)
+            .unwrap();
         assert_eq!(removed.siblings, vec![w(3), w(1)]);
         assert_eq!(layout.describe(), "col(1, 2)");
     }
@@ -1692,14 +2072,55 @@ mod tests {
         layout.split(w(1), w(2), split(Direction::Column)).unwrap();
         layout.split(w(1), w(3), split(Direction::Column)).unwrap();
         assert_eq!(layout.windows(), vec![w(2), w(3), w(1)]);
-        layout.set_size(w(3), Direction::Column, 10).unwrap();
+        layout
+            .set_size(w(3), Direction::Column, 10, StatusLines::Always)
+            .unwrap();
         assert_eq!(heights(&layout), vec![7, 10, 3]);
-        layout.set_size(w(3), Direction::Column, 100).unwrap();
+        layout
+            .set_size(w(3), Direction::Column, 100, StatusLines::Always)
+            .unwrap();
         assert_eq!(heights(&layout), vec![1, 18, 1]);
-        layout.set_size(w(3), Direction::Column, 2).unwrap();
+        layout
+            .set_size(w(3), Direction::Column, 2, StatusLines::Always)
+            .unwrap();
         assert_eq!(heights(&layout), vec![1, 2, 17]);
-        layout.change_size(w(1), Direction::Column, -3).unwrap();
+        layout
+            .change_size(w(1), Direction::Column, -3, StatusLines::Always)
+            .unwrap();
         assert_eq!(heights(&layout), vec![1, 5, 14]);
+    }
+
+    #[test]
+    fn set_size_takes_any_number_and_counts_only_text_lines() {
+        // Regression (review C-2): `:resize 18446744073709551615` overflowed.
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), split(Direction::Column)).unwrap();
+        layout
+            .set_size(w(1), Direction::Column, usize::MAX, StatusLines::Always)
+            .unwrap();
+        assert_eq!(heights(&layout), vec![1, 20]);
+        layout
+            .set_size(w(1), Direction::Row, usize::MAX, StatusLines::Always)
+            .unwrap();
+        // Regression (review M-10): without a status line below it, the last window's
+        // height was one line more than asked for.
+        let text_of =
+            |layout: &Layout, window, status| layout.area(window, status).map(|a| a.height);
+        layout
+            .set_size(w(1), Direction::Column, 5, StatusLines::Never)
+            .unwrap();
+        assert_eq!(text_of(&layout, w(1), StatusLines::Never), Some(5));
+        layout
+            .change_size(w(1), Direction::Column, 2, StatusLines::Never)
+            .unwrap();
+        assert_eq!(text_of(&layout, w(1), StatusLines::Never), Some(7));
+        layout
+            .set_size(w(1), Direction::Column, 5, StatusLines::Always)
+            .unwrap();
+        assert_eq!(text_of(&layout, w(1), StatusLines::Always), Some(5));
+        // An area larger than a terminal can be is limited.
+        let huge = Layout::new(w(1), usize::MAX, usize::MAX);
+        assert_eq!((huge.width(), huge.height()), (MAX_EXTENT, MAX_EXTENT));
     }
 
     #[test]
@@ -1708,7 +2129,9 @@ mod tests {
         layout.split(w(1), w(2), split(Direction::Column)).unwrap();
         layout.split(w(2), w(3), split(Direction::Row)).unwrap();
         // col(row(3, 2), 1): the height of 3 is the height of the row.
-        layout.set_size(w(3), Direction::Column, 15).unwrap();
+        layout
+            .set_size(w(3), Direction::Column, 15, StatusLines::Always)
+            .unwrap();
         assert_eq!(heights(&layout), vec![15, 15, 6]);
     }
 
@@ -1718,20 +2141,72 @@ mod tests {
         layout.split(w(1), w(2), split(Direction::Column)).unwrap();
         layout.split(w(2), w(3), split(Direction::Column)).unwrap();
         assert_eq!(layout.windows(), vec![w(3), w(2), w(1)]);
-        assert_eq!(layout.exchange(w(3), None), Some(w(2)));
+        let always = StatusLines::Always;
+        assert_eq!(layout.exchange(w(3), None, always), Some(w(2)));
         assert_eq!(layout.windows(), vec![w(2), w(3), w(1)]);
-        assert_eq!(layout.exchange(w(1), None), Some(w(3)));
+        assert_eq!(layout.exchange(w(1), None, always), Some(w(3)));
         assert_eq!(layout.windows(), vec![w(2), w(1), w(3)]);
-        assert_eq!(layout.exchange(w(2), Some(3)), Some(w(3)));
+        assert_eq!(layout.exchange(w(2), Some(3), always), Some(w(3)));
         assert_eq!(layout.windows(), vec![w(3), w(1), w(2)]);
-        layout.rotate(w(1), true, 1).unwrap();
+        layout.rotate(w(1), true, 1, always).unwrap();
         assert_eq!(layout.windows(), vec![w(2), w(3), w(1)]);
-        layout.rotate(w(1), false, 2).unwrap();
+        layout.rotate(w(1), false, 2, always).unwrap();
         assert_eq!(layout.windows(), vec![w(1), w(2), w(3)]);
         layout.split(w(2), w(4), split(Direction::Row)).unwrap();
-        assert_eq!(layout.rotate(w(1), true, 1), Err(LayoutError::CannotRotate));
+        assert_eq!(
+            layout.rotate(w(1), true, 1, always),
+            Err(LayoutError::CannotRotate)
+        );
         // The next frame splits further: nothing is exchanged.
-        assert_eq!(layout.exchange(w(1), None), None);
+        assert_eq!(layout.exchange(w(1), None, always), None);
+    }
+
+    #[test]
+    fn exchanged_and_rotated_windows_keep_their_sizes() {
+        // Finding M-10: the window moved from the right edge kept the width of its frame,
+        // which then held a separator, so a window one column wide was left with none. The
+        // sizes are those Vim 9.1 gives with 'columns' 80 and 'lines' 24.
+        let always = StatusLines::Always;
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), split(Direction::Row)).unwrap();
+        layout.split(w(2), w(3), split(Direction::Row)).unwrap();
+        // row(3, 2, 1) as a, b, c.
+        layout.set_size(w(3), Direction::Row, 26, always).unwrap();
+        layout.set_size(w(1), Direction::Row, 1, always).unwrap();
+        assert_eq!(widths(&layout), vec![26, 51, 1]);
+        layout.rotate(w(3), true, 1, always).unwrap();
+        assert_eq!(layout.windows(), vec![w(1), w(3), w(2)]);
+        assert_eq!(widths(&layout), vec![1, 26, 51]);
+        layout.rotate(w(3), false, 1, always).unwrap();
+        assert_eq!(widths(&layout), vec![26, 51, 1]);
+        assert_eq!(layout.exchange(w(1), None, always), Some(w(2)));
+        assert_eq!(layout.windows(), vec![w(3), w(1), w(2)]);
+        assert_eq!(widths(&layout), vec![26, 1, 51]);
+        assert_eq!(layout.exchange(w(3), None, always), Some(w(1)));
+        assert_eq!(widths(&layout), vec![1, 26, 51]);
+        assert!(layout.is_valid());
+
+        // The bottom window has no status line with 'laststatus' 0: it takes one when it
+        // moves up, and the window that comes to the bottom gives its own up.
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), split(Direction::Column)).unwrap();
+        layout.split(w(2), w(3), split(Direction::Column)).unwrap();
+        layout.set_size(w(3), Direction::Column, 7, always).unwrap();
+        layout.set_size(w(1), Direction::Column, 1, always).unwrap();
+        assert_eq!(heights(&layout), vec![7, 12, 1]);
+        layout.rotate(w(3), true, 1, always).unwrap();
+        assert_eq!(heights(&layout), vec![1, 7, 12]);
+        let never = StatusLines::Never;
+        let text_heights = |layout: &Layout| -> Vec<usize> {
+            layout.areas(never).iter().map(|a| a.height).collect()
+        };
+        assert_eq!(text_heights(&layout), vec![1, 7, 13]);
+        layout.rotate(w(3), true, 1, never).unwrap();
+        assert_eq!(layout.windows(), vec![w(2), w(1), w(3)]);
+        assert_eq!(text_heights(&layout), vec![13, 1, 7]);
+        assert_eq!(layout.exchange(w(3), None, never), Some(w(1)));
+        assert_eq!(text_heights(&layout), vec![13, 7, 1]);
+        assert!(layout.is_valid());
     }
 
     #[test]
@@ -1754,11 +2229,11 @@ mod tests {
         let mut layout = Layout::new(w(1), 80, 23);
         layout.split(w(1), w(2), split(Direction::Row)).unwrap();
         layout
-            .split_edge(w(3), Direction::Column, true, None)
+            .split_edge(w(3), Direction::Column, true, None, StatusLines::Always)
             .unwrap();
         assert_eq!(layout.describe(), "col(row(1, 2), 3)");
         layout
-            .split_edge(w(4), Direction::Row, false, None)
+            .split_edge(w(4), Direction::Row, false, None, StatusLines::Always)
             .unwrap();
         assert_eq!(layout.describe(), "row(1, col(row(2, 3), 4))");
         assert!(layout.is_valid());
@@ -1781,27 +2256,206 @@ mod tests {
         );
     }
 
+    fn heights_with(layout: &Layout, status: StatusLines) -> Vec<usize> {
+        layout.areas(status).iter().map(|a| a.height).collect()
+    }
+
+    fn sizes(status: StatusLines, height: usize, width: usize) -> SizeOptions {
+        SizeOptions {
+            status,
+            height,
+            width,
+        }
+    }
+
+    #[test]
+    fn a_bottom_window_without_a_status_line_can_be_one_line_high() {
+        // Vim 9.1 in 80x24: `:set ls=0`, `:sp`, `<C-w>j:resize 1` gives heights [21, 1];
+        // `:set ls=2` takes the status line's row from the window above, [20, 1]; and
+        // `:set ls=0` gives the row back to the bottom window, [20, 2].
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), split(Direction::Column)).unwrap();
+        layout
+            .set_size(w(1), Direction::Column, 1, StatusLines::Never)
+            .unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![21, 1]);
+        // With status lines, the window would have no text: its frame is one line.
+        assert_eq!(heights_with(&layout, StatusLines::Always), vec![21, 0]);
+        layout.fit_status_lines(StatusLines::Always).unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Always), vec![20, 1]);
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![20, 2]);
+        // With a status line at the bottom, the window keeps it.
+        layout
+            .set_size(w(1), Direction::Column, 1, StatusLines::Always)
+            .unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Always), vec![20, 1]);
+    }
+
+    #[test]
+    fn fitting_status_lines_changes_nothing_when_every_window_has_text() {
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), split(Direction::Column)).unwrap();
+        let before = layout.clone();
+        layout.fit_status_lines(StatusLines::Always).unwrap();
+        layout.fit_status_lines(StatusLines::Never).unwrap();
+        assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn a_row_at_the_bottom_takes_one_line_for_all_its_windows() {
+        // Vim 9.1 gives [21, 1, 1] with 'laststatus' 0, as here, but then takes a line from
+        // the top window for each window of the row, [19, 1, 1], leaving a screen line
+        // unused. One line is all the row needs.
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), split(Direction::Column)).unwrap();
+        layout.split(w(1), w(3), split(Direction::Row)).unwrap();
+        layout
+            .set_size(w(1), Direction::Column, 1, StatusLines::Never)
+            .unwrap();
+        assert_eq!(layout.describe(), "col(1, row(2, 3))");
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![21, 1, 1]);
+        layout.fit_status_lines(StatusLines::Always).unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Always), vec![20, 1, 1]);
+        assert!(layout.is_valid());
+    }
+
+    #[test]
+    fn the_line_comes_from_the_nearest_window_above_with_one_to_spare() {
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), split(Direction::Column)).unwrap();
+        layout.split(w(2), w(3), split(Direction::Column)).unwrap();
+        // The top window as high as it can be leaves one line to each of the others.
+        layout
+            .set_size(w(3), Direction::Column, 999, StatusLines::Never)
+            .unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![19, 1, 1]);
+        layout.fit_status_lines(StatusLines::Always).unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Always), vec![18, 1, 1]);
+    }
+
+    #[test]
+    fn fitting_status_lines_fails_without_a_line_to_spare() {
+        let mut layout = Layout::new(w(1), 80, 3);
+        let request = SplitRequest {
+            sizes: sizes(StatusLines::Never, 1, 20),
+            ..split(Direction::Column)
+        };
+        layout.split(w(1), w(2), request).unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![1, 1]);
+        let before = layout.clone();
+        assert_eq!(
+            layout.fit_status_lines(StatusLines::Always),
+            Err(LayoutError::NoRoom)
+        );
+        assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn a_split_without_a_status_line_at_the_bottom_halves_all_its_lines() {
+        // Vim 9.1 with 'laststatus' 0: `:sp` gives [12, 11] in 80x25 and [11, 11] in 80x24,
+        // and with 'splitbelow' [11, 11] in 80x24.
+        let never = SplitRequest {
+            sizes: sizes(StatusLines::Never, 1, 20),
+            ..split(Direction::Column)
+        };
+        let mut layout = Layout::new(w(1), 80, 24);
+        layout.split(w(1), w(2), never).unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![12, 11]);
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout.split(w(1), w(2), never).unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![11, 11]);
+        let mut layout = Layout::new(w(1), 80, 23);
+        let below = SplitRequest {
+            after: true,
+            ..never
+        };
+        layout.split(w(1), w(2), below).unwrap();
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![11, 11]);
+    }
+
+    #[test]
+    fn equalize_leaves_the_current_window_winheight_and_winwidth() {
+        // Vim 9.1: in 80x25 with 'laststatus' 0 and 'winheight' 999, `CTRL-W =` in the top
+        // of three windows gives [20, 1, 1]; in 80x24 with 'laststatus' 2 and 'winwidth' 30,
+        // in the last of three windows side by side, widths [24, 24, 30].
+        let mut layout = Layout::new(w(1), 80, 24);
+        layout.split(w(1), w(2), split(Direction::Column)).unwrap();
+        layout.split(w(2), w(3), split(Direction::Column)).unwrap();
+        layout.equalize(None, w(3), sizes(StatusLines::Never, 999, 20));
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![20, 1, 1]);
+        layout.equalize(None, w(3), sizes(StatusLines::Never, 1, 20));
+        assert_eq!(heights_with(&layout, StatusLines::Never), vec![8, 7, 7]);
+
+        let mut layout = Layout::new(w(1), 80, 22);
+        layout.split(w(1), w(2), split(Direction::Row)).unwrap();
+        layout.split(w(2), w(3), split(Direction::Row)).unwrap();
+        layout.equalize(None, w(1), sizes(StatusLines::Always, 1, 30));
+        assert_eq!(widths(&layout), vec![24, 24, 30]);
+    }
+
     #[test]
     fn resizing_the_area_keeps_the_proportions() {
         let mut layout = Layout::new(w(1), 80, 23);
         layout.split(w(1), w(2), split(Direction::Column)).unwrap();
-        layout.resize(40, 47);
+        layout.resize(40, 47, StatusLines::Always);
         assert_eq!(heights(&layout), vec![23, 22]);
         assert_eq!(widths(&layout), vec![40, 40]);
-        layout.resize(10, 3);
+        layout.resize(10, 3, StatusLines::Always);
         assert!(layout.is_valid());
     }
 
     #[derive(Debug, Clone)]
     enum Op {
-        Split(usize, bool, bool, Option<usize>),
-        Edge(bool, bool),
-        Close(usize, bool),
-        Resize(usize, usize),
-        SetSize(usize, bool, usize),
-        Equalize,
-        Exchange(usize),
-        Rotate(usize, bool),
+        Split(usize, bool, bool, Option<usize>, SizeOptions),
+        Edge(bool, bool, StatusLines),
+        Close(usize, bool, StatusLines),
+        Resize(usize, usize, StatusLines),
+        SetSize(usize, bool, usize, StatusLines),
+        Equalize(usize, SizeOptions),
+        Exchange(usize, StatusLines),
+        Rotate(usize, bool, StatusLines),
+        FitStatusLines(StatusLines),
+    }
+
+    /// The size of the text of each window, sorted by window.
+    fn text_sizes(layout: &Layout, status: StatusLines) -> Vec<(WindowId, usize, usize)> {
+        let mut sizes: Vec<_> = layout
+            .areas(status)
+            .iter()
+            .map(|a| (a.window, a.width, a.height))
+            .collect();
+        sizes.sort_unstable_by_key(|s| s.0);
+        sizes
+    }
+
+    /// Every window kept the size of its text, unless one had no text, where windows keep
+    /// the size of their places instead.
+    fn kept_sizes(before: &[(WindowId, usize, usize)], after: &[(WindowId, usize, usize)]) -> bool {
+        before == after
+            || before
+                .iter()
+                .any(|&(_, width, height)| width == 0 || height == 0)
+    }
+
+    fn status_lines() -> impl Strategy<Value = StatusLines> {
+        prop_oneof![
+            Just(StatusLines::Never),
+            Just(StatusLines::Multiple),
+            Just(StatusLines::Always)
+        ]
+    }
+
+    fn size_options() -> impl Strategy<Value = SizeOptions> {
+        (
+            status_lines(),
+            prop_oneof![1..30usize, Just(999), Just(usize::MAX)],
+            prop_oneof![1..90usize, Just(999), Just(usize::MAX)],
+        )
+            .prop_map(|(status, height, width)| SizeOptions {
+                status,
+                height,
+                width,
+            })
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -1810,16 +2464,24 @@ mod tests {
                 0..8usize,
                 any::<bool>(),
                 any::<bool>(),
-                proptest::option::of(0..30usize)
+                proptest::option::of(0..30usize),
+                size_options(),
             )
-                .prop_map(|(i, v, a, s)| Op::Split(i, v, a, s)),
-            (any::<bool>(), any::<bool>()).prop_map(|(v, e)| Op::Edge(v, e)),
-            (0..8usize, any::<bool>()).prop_map(|(i, p)| Op::Close(i, p)),
-            (1..200usize, 1..80usize).prop_map(|(w, h)| Op::Resize(w, h)),
-            (0..8usize, any::<bool>(), 0..60usize).prop_map(|(i, v, s)| Op::SetSize(i, v, s)),
-            Just(Op::Equalize),
-            (0..8usize).prop_map(Op::Exchange),
-            (0..8usize, any::<bool>()).prop_map(|(i, d)| Op::Rotate(i, d)),
+                .prop_map(|(i, v, a, s, sizes)| Op::Split(i, v, a, s, sizes)),
+            (any::<bool>(), any::<bool>(), status_lines()).prop_map(|(v, e, s)| Op::Edge(v, e, s)),
+            (0..8usize, any::<bool>(), status_lines()).prop_map(|(i, p, s)| Op::Close(i, p, s)),
+            (1..200usize, 1..80usize, status_lines()).prop_map(|(w, h, s)| Op::Resize(w, h, s)),
+            (
+                0..8usize,
+                any::<bool>(),
+                prop_oneof![0..60usize, Just(usize::MAX), any::<usize>()],
+                status_lines(),
+            )
+                .prop_map(|(i, v, s, status)| Op::SetSize(i, v, s, status)),
+            (0..8usize, size_options()).prop_map(|(i, sizes)| Op::Equalize(i, sizes)),
+            (0..8usize, status_lines()).prop_map(|(i, s)| Op::Exchange(i, s)),
+            (0..8usize, any::<bool>(), status_lines()).prop_map(|(i, d, s)| Op::Rotate(i, d, s)),
+            status_lines().prop_map(Op::FitStatusLines),
         ]
     }
 
@@ -1834,43 +2496,70 @@ mod tests {
             for op in ops {
                 let pick = |i: usize, alive: &[WindowId]| alive[i % alive.len()];
                 match op {
-                    Op::Split(i, vertical, after, size) => {
+                    Op::Split(i, vertical, after, size, sizes) => {
                         let target = pick(i, &alive);
                         let direction = if vertical { Direction::Row } else { Direction::Column };
-                        let request = SplitRequest { direction, after, size, equalize: true };
+                        let request =
+                            SplitRequest { direction, after, size, equalize: true, sizes };
                         if layout.split(target, w(next), request).is_ok() {
                             alive.push(w(next));
                         }
                         next += 1;
                     }
-                    Op::Edge(vertical, at_end) => {
+                    Op::Edge(vertical, at_end, status) => {
                         let direction = if vertical { Direction::Row } else { Direction::Column };
-                        if layout.split_edge(w(next), direction, at_end, None).is_ok() {
+                        if layout.split_edge(w(next), direction, at_end, None, status).is_ok() {
                             alive.push(w(next));
                         }
                         next += 1;
                     }
-                    Op::Close(i, prefer) => {
+                    Op::Close(i, prefer, status) => {
                         let target = pick(i, &alive);
                         let preference = ClosePreference { below: prefer, right: prefer };
-                        if let Ok(removed) = layout.remove(target, preference) {
+                        if let Ok(removed) = layout.remove(target, preference, status) {
                             alive.retain(|&x| x != target);
                             prop_assert!(alive.contains(&removed.next));
                         } else {
                             prop_assert_eq!(alive.len(), 1);
                         }
                     }
-                    Op::Resize(width, height) => layout.resize(width, height),
-                    Op::SetSize(i, vertical, size) => {
+                    Op::Resize(width, height, status) => layout.resize(width, height, status),
+                    Op::SetSize(i, vertical, size, status) => {
                         let direction = if vertical { Direction::Row } else { Direction::Column };
-                        layout.set_size(pick(i, &alive), direction, size).unwrap();
+                        layout.set_size(pick(i, &alive), direction, size, status).unwrap();
                     }
-                    Op::Equalize => layout.equalize(None, alive[0]),
-                    Op::Exchange(i) => {
-                        let _ = layout.exchange(pick(i, &alive), None);
+                    Op::Equalize(i, sizes) => layout.equalize(None, pick(i, &alive), sizes),
+                    Op::Exchange(i, status) => {
+                        let before = text_sizes(&layout, status);
+                        let _ = layout.exchange(pick(i, &alive), None, status);
+                        prop_assert!(kept_sizes(&before, &text_sizes(&layout, status)));
                     }
-                    Op::Rotate(i, down) => {
-                        let _ = layout.rotate(pick(i, &alive), down, 1);
+                    Op::Rotate(i, down, status) => {
+                        let before = text_sizes(&layout, status);
+                        let _ = layout.rotate(pick(i, &alive), down, 1, status);
+                        prop_assert!(kept_sizes(&before, &text_sizes(&layout, status)));
+                    }
+                    Op::FitStatusLines(status) => {
+                        let before = layout.clone();
+                        let fitted = layout.fit_status_lines(status);
+                        // Windows left without text by their status line; a screen too small
+                        // for the windows leaves others without text too.
+                        let bare = |layout: &Layout| {
+                            layout
+                                .areas(status)
+                                .iter()
+                                .filter(|a| a.status_line && a.height == 0)
+                                .count()
+                        };
+                        // Fitting takes a line only for a window that has none, and leaves
+                        // none without one if it succeeds.
+                        if fitted.is_ok() {
+                            prop_assert_eq!(bare(&layout), 0);
+                        }
+                        let had_bare = bare(&before) > 0;
+                        if !had_bare {
+                            prop_assert_eq!(&layout, &before);
+                        }
                     }
                 }
                 prop_assert!(layout.is_valid());

@@ -13,8 +13,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Bound;
 
+use contracts::requires;
 #[cfg(test)]
-use contracts::*;
+use contracts::test_ensures;
 use unicode_width::UnicodeWidthStr;
 
 use super::{Key, KeyInput};
@@ -675,8 +676,29 @@ impl Keymaps {
     /// that no more keys can follow them, because a key that may not be mapped comes next, or
     /// the wait for one timed out. The longest mapping that the keys start with applies, unless
     /// a longer one could still follow and the mapping was not defined `<nowait>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug and test builds if a key in `keys` is not simplified (contract
+    /// violation). In release builds the violation is logged and the keys are simplified
+    /// here.
     #[must_use]
+    #[requires(
+        keys.iter().all(|k| *k == k.simplified()),
+        "keys looked up are simplified"
+    )]
     pub fn lookup(&self, mode: MapMode, keys: &[KeyInput], complete: bool) -> MapLookup<'_> {
+        if keys.iter().any(|k| *k != k.simplified()) {
+            // Only a caller's mistake leads here: the editor simplifies the typeahead.
+            crate::core::violation::report("Keymaps::lookup", "keys looked up are simplified");
+            let simplified: Vec<KeyInput> = keys.iter().map(|k| k.simplified()).collect();
+            return self.lookup_simplified(mode, &simplified, complete);
+        }
+        self.lookup_simplified(mode, keys, complete)
+    }
+
+    /// [`Keymaps::lookup`] for keys that are simplified.
+    fn lookup_simplified(&self, mode: MapMode, keys: &[KeyInput], complete: bool) -> MapLookup<'_> {
         let Some(index) = self.index.get(mode.index()) else {
             return MapLookup::None;
         };
@@ -978,6 +1000,19 @@ mod tests {
             MapLookup::Match { len: 1, .. }
         ));
         assert_eq!(listing(&keymaps, I), ["i  <Tab>         x"]);
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "contracts are checked only with debug assertions"
+    )]
+    #[should_panic(expected = "keys looked up are simplified")]
+    fn lookup_requires_simplified_keys() {
+        // Finding M-12: `<C-i>` would never match the `<Tab>` mapping it stands for.
+        let mut keymaps = Keymaps::default();
+        define(&mut keymaps, I, "<Tab>", "x", true);
+        let _ = keymaps.lookup(MapMode::Insert, &[KeyInput::ctrl('i')], false);
     }
 
     #[test]

@@ -836,11 +836,15 @@ impl Editor {
         let mut text = format!("\"{}\"", buf.display_name());
         let modified = buf.is_modified();
         let read_only = self.flag_option(OptionId::ReadOnly);
+        let not_edited = buf.is_not_edited();
         text.push_str(if modified { " [Modified]" } else { " " });
+        if not_edited {
+            text.push_str("[Not edited]");
+        }
         if read_only {
             text.push_str("[readonly]");
         }
-        if modified || read_only {
+        if modified || not_edited || read_only {
             text.push(' ');
         }
         let buf_text = buf.text();

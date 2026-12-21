@@ -605,3 +605,166 @@ keys = "<C-w>v<C-w>s<C-w>l<C-w>s<C-w>s:resize 2<CR><C-w>h<C-w>="
 after = "|a"
 window = 1
 sizes = ["40x11", "40x10", "39x7", "39x7", "39x6"]
+
+[[case]]
+name = "winheight_999_gives_the_current_window_every_line_it_can"
+help = "'winheight'"
+before = "|a"
+keys = "<C-w>s<C-w>s:set wh=999<CR>"
+after = "|a"
+window = 1
+sizes = ["80x18", "80x1", "80x1"]
+
+[[case]]
+name = "entering_a_window_grows_it_to_winheight"
+help = "'winheight'"
+before = "|a"
+keys = "<C-w>s<C-w>s:set wh=999<CR><C-w>j"
+after = "|a"
+window = 2
+sizes = ["80x1", "80x18", "80x1"]
+
+[[case]]
+name = "ctrl_w_equal_leaves_the_current_window_winheight"
+help = "'winheight'"
+before = "|a"
+keys = "<C-w>s<C-w>s:set wh=999<CR><C-w>j<C-w>j<C-w>="
+after = "|a"
+window = 3
+sizes = ["80x1", "80x1", "80x18"]
+
+[[case]]
+name = "a_window_entered_takes_winheight_from_below_then_above"
+help = "'winheight'"
+before = "|a"
+keys = "<C-w>s<C-w>s:set wh=999<CR>:set wh=5<CR><C-w>j"
+after = "|a"
+window = 2
+sizes = ["80x14", "80x5", "80x1"]
+
+[[case]]
+name = "a_split_with_a_count_keeps_its_height_under_winheight"
+help = "'winheight'"
+options = "wh=10"
+before = "|a"
+keys = ":3split<CR>"
+after = "|a"
+window = 1
+sizes = ["80x3", "80x18"]
+
+[[case]]
+name = "closing_another_window_leaves_the_current_one_lower_than_winheight"
+help = "'winheight'"
+options = "noea"
+before = "|a"
+keys = "<C-w>s<C-w>s:set wh=5<CR>:resize 2<CR>:3close<CR>"
+after = "|a"
+window = 1
+sizes = ["80x2", "80x19"]
+
+[[case]]
+name = "winwidth_counts_when_the_windows_are_made_the_same_size"
+help = "'winwidth'"
+options = "wiw=30"
+before = "|a"
+keys = "<C-w>v<C-w>v"
+after = "|a"
+window = 1
+sizes = ["30x22", "24x22", "24x22"]
+
+[[case]]
+name = "a_vertical_split_with_a_count_keeps_its_width_under_winwidth"
+help = "'winwidth'"
+before = "|a"
+keys = ":vert 5split<CR>"
+after = "|a"
+window = 1
+sizes = ["5x22", "74x22"]
+
+[[case]]
+name = "the_rightmost_window_grows_to_winwidth_when_it_is_entered"
+help = "'winwidth'"
+before = "|a"
+keys = "<C-w>v<C-w>l:vertical resize 1<CR><C-w>h<C-w>l"
+after = "|a"
+window = 2
+sizes = ["59x22", "20x22"]
+
+[[case]]
+name = "going_back_to_a_tab_page_grows_its_window_to_winwidth"
+help = "'winwidth'"
+before = "|a"
+keys = "<C-w>v<C-w>v:vertical resize 5<CR>:tabnew<CR>:tabprev<CR>"
+after = "|a"
+window = 1
+tab = "1/2"
+sizes = ["20x21", "32x21", "26x21"]
+
+[[case]]
+name = "winheight_must_be_positive"
+help = "E487"
+before = "|a"
+keys = ":set wh=0<CR>"
+after = "|a"
+message = "E487: Argument must be positive: wh=0"
+values = { winheight = "1" }
+
+[[case]]
+name = "laststatus_0_lets_the_bottom_window_be_one_line_high"
+help = "'laststatus'"
+options = "ls=0"
+before = "|a"
+keys = "<C-w>s<C-w>j:resize 1<CR>"
+after = "|a"
+window = 2
+sizes = ["80x21", "80x1"]
+
+[[case]]
+name = "status_lines_coming_back_take_a_line_from_the_window_above"
+help = "'laststatus'"
+options = "ls=0"
+before = "|a"
+keys = "<C-w>s<C-w>j:resize 1<CR>:set ls=2<CR>"
+after = "|a"
+window = 2
+sizes = ["80x20", "80x1"]
+
+[[case]]
+name = "laststatus_1_with_two_windows_takes_the_line_too"
+help = "'laststatus'"
+options = "ls=0"
+before = "|a"
+keys = "<C-w>s<C-w>j:resize 1<CR>:set ls=1<CR>"
+after = "|a"
+window = 2
+sizes = ["80x20", "80x1"]
+
+[[case]]
+name = "the_bottom_window_gets_the_row_of_its_status_line_back"
+help = "'laststatus'"
+options = "ls=0"
+before = "|a"
+keys = "<C-w>s<C-w>j:resize 1<CR>:set ls=2<CR>:set ls=0<CR>"
+after = "|a"
+window = 2
+sizes = ["80x20", "80x2"]
+
+[[case]]
+name = "a_split_with_laststatus_0_shares_the_bottom_window_s_lines"
+help = "'laststatus'"
+options = "ls=0"
+before = "|a"
+keys = "<C-w>s"
+after = "|a"
+window = 1
+sizes = ["80x11", "80x11"]
+
+[[case]]
+name = "a_split_below_with_laststatus_0_shares_the_bottom_window_s_lines"
+help = "'laststatus'"
+options = "ls=0 splitbelow"
+before = "|a"
+keys = "<C-w>s"
+after = "|a"
+window = 2
+sizes = ["80x11", "80x11"]

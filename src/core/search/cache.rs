@@ -12,8 +12,12 @@
 //! text before the gap moves it out of the way, to the nearer end of the text
 //! ([`SearchTexts::get`]).
 
+use contracts::requires;
+
+use super::Haystack;
 use crate::core::buffer::{BufferId, Revision};
-use crate::core::text::{ChangeSet, Text};
+use crate::core::text::{ByteIdx, ChangeSet, Text};
+use crate::core::violation;
 
 /// The default for `search.cache_limit`: 256 MiB.
 pub const DEFAULT_CACHE_LIMIT: usize = 256 * 1024 * 1024;
@@ -235,8 +239,14 @@ impl SearchTexts {
     /// if the cache has none or an outdated one. `base` should be the start of a line: then a
     /// search from there gives the same results as in the whole text, unless the pattern
     /// looks behind its start or refers to the start of the text. This costs less than
-    /// [`SearchTexts::get`] when the last change was made before `base`. An offset that is
-    /// not on a character boundary of the text gives the whole text.
+    /// [`SearchTexts::get`] when the last change was made before `base`. The haystack holds
+    /// the offset where its text starts, so the matches found in it are buffer offsets.
+    ///
+    /// # Panics
+    ///
+    /// Panics in debug and test builds if `base` is not on a character boundary of `text`
+    /// (contract violation). In release builds the violation is logged and the haystack holds
+    /// the whole text.
     ///
     /// # Examples
     ///
@@ -248,19 +258,36 @@ impl SearchTexts {
     /// let mut texts = SearchTexts::default();
     /// let text = Text::from("one\ntwo");
     /// let rest = texts.get_from(BufferId::default(), Revision::default(), &text, 4);
-    /// assert_eq!(rest, "two");
+    /// assert_eq!((rest.text(), rest.base()), ("two", 4));
     /// ```
+    #[requires(
+        text.is_char_boundary(ByteIdx::new(base)),
+        "a search text starts on a character boundary"
+    )]
     pub fn get_from(
         &mut self,
         buffer: BufferId,
         revision: Revision,
         text: &Text,
         base: usize,
-    ) -> &str {
+    ) -> Haystack<'_> {
+        // Checked here too: contracts are compiled out of release builds, and a slice that
+        // did not start at `base` would shift every match found in it (finding M-12).
+        let base = if text.is_char_boundary(ByteIdx::new(base)) {
+            base
+        } else {
+            violation::report(
+                "SearchTexts::get_from",
+                "a search text starts on a character boundary",
+            );
+            0
+        };
         match self.entry(buffer, revision, text) {
-            Some(entry) if entry.text.is_char_boundary(base) => entry.text.from(base),
-            Some(entry) => entry.text.whole(),
-            None => "",
+            Some(entry) if entry.text.is_char_boundary(base) => {
+                Haystack::from_offset(entry.text.from(base), base)
+            }
+            Some(entry) => Haystack::whole(entry.text.whole()),
+            None => Haystack::whole(""),
         }
     }
 
@@ -404,18 +431,27 @@ mod tests {
             .expect("valid edit");
         texts.update(id, revision.next(), &change);
         assert_eq!(texts.entries[0].text.gap, 1);
-        assert_eq!(texts.get_from(id, revision.next(), &text, 2), "two\nthree");
+        let rest = texts.get_from(id, revision.next(), &text, 2);
+        assert_eq!((rest.text(), rest.base()), ("two\nthree", 2));
         assert_eq!(texts.entries[0].text.gap, 1);
         // Text before the gap moves it.
-        assert_eq!(
-            texts.get_from(id, revision.next(), &text, 0),
-            "1\ntwo\nthree"
-        );
+        let whole = texts.get_from(id, revision.next(), &text, 0);
+        assert_eq!((whole.text(), whole.base()), ("1\ntwo\nthree", 0));
         assert_eq!(texts.entries[0].text.gap, 0);
-        // Not a character boundary: the whole text.
-        let mut wide = SearchTexts::default();
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "contracts are checked only with debug assertions"
+    )]
+    #[should_panic(expected = "a search text starts on a character boundary")]
+    fn a_search_text_cannot_start_inside_a_character() {
+        // Finding M-12: the whole text came back for an offset inside a character, and the
+        // caller took it to start at that offset.
+        let mut texts = SearchTexts::default();
         let text = Text::from("é\nx");
-        assert_eq!(wide.get_from(id, revision, &text, 1), "é\nx");
+        let _ = texts.get_from(BufferId::default(), Revision::default(), &text, 1);
     }
 
     proptest::proptest! {

@@ -30,6 +30,11 @@ Edits a new, empty buffer with no name.
 cursor's position.
 
 `:f[ile] {name}` renames the buffer; the old name becomes the [alternate file](#alternate-file).
+The buffer is then marked `[Not edited]`: the file of the new name was not read, so `:w` does
+not overwrite it if it exists ("E13: File exists (add ! to override)") until it has been
+written once. A name that another loaded buffer has, or one a window shows, is refused
+("E95: Buffer with this name already exists") {#E95}; a buffer that has the name but is not
+loaded is forgotten.
 
 #### `:[line]r[ead] [++opt] [file]` {#:read} {#:r}
 
@@ -38,28 +43,32 @@ Inserts `file` (the current file without a name) below `[line]`, the cursor line
 
 ## Writing {#writing} {#save-file}
 
-#### `:[range]w[rite][!] [++enc={name}] [file]` {#:write} {#:w} {#E212} {#E45} {#E13}
+#### `:[range]w[rite][!] [++enc={name}] [file]` {#:write} {#:w} {#E212} {#E45} {#E13} {#E139}
 
 Writes the buffer, or the lines of `[range]`, to its file or to `file`, in the encoding
 `++enc` names or else in ['fileencoding'](#). A file with
 ['readonly'](#) set needs `!` ("E45: 'readonly' option is set (add ! to override)"); so does
 writing to another existing file ("E13: File exists (add ! to override)"). A file that changed
-on disk since it was read is not overwritten without `!` (see [timestamp](#)).
+on disk since it was read is not overwritten without `!` (see [timestamp](#)). A file that
+another loaded buffer holds is not written at all ("E139: File is loaded in another buffer").
 
-`:w >> {file}` and `:w !{cmd}` are not available yet.
+`:w >> {file}` is not available yet; for `:w !{cmd}` see [:w_c](#).
 
 #### `:sav[eas][!] {file}` {#:saveas} {#:sav}
 
 Writes the buffer to `file`, which becomes the buffer's name; the old name becomes the
-alternate file.
+alternate file. The buffer takes the name before it is written, as in Vim, so after a failed
+write it is `[Not edited]` (see [:file](#)). A file that another loaded buffer holds gives E139.
 
 #### `:[range]up[date][!] [file]` {#:update} {#:up}
 
 As `:write`, but only when the buffer has changes.
 
-#### `:wa[ll][!]` {#:wall} {#:wa}
+#### `:wa[ll][!]` {#:wall} {#:wa} {#E141}
 
-Writes every buffer with changes that has a file name.
+Writes every buffer with changes that has a file name. A changed buffer without a name gives
+"E141: No file name for buffer {N}", for the first such buffer in the buffer list; the others
+are written all the same, and `:wqa` and `:xa` do not quit.
 
 #### `:q[uit][!]` {#:quit} {#:q} {#E162}
 

@@ -137,6 +137,30 @@ mod render {
         });
     }
 
+    /// 'hlsearch' with a match in every cell: up to a million matches are found per frame,
+    /// and each cell looks its own up (finding H-6: a scan per cell froze the screen).
+    #[divan::bench(args = [(80, 24), (200, 60)], sample_count = 10)]
+    fn full_screen_of_search_matches(bencher: Bencher, (width, height): (u16, u16)) {
+        let line = "x".repeat(20_000);
+        let text = vec![line.as_str(); 100].join("\n");
+        let mut editor = editor_with(&text, width, height);
+        let keys = fixture(
+            vied::core::keymap::parse_keys(
+                "/x<CR>",
+                vied::core::keymap::NotationContext::default(),
+            ),
+            "keys",
+        );
+        for key in keys {
+            let _ = editor.handle(Event::Terminal(vied::core::event::TerminalEvent::Key(key)));
+        }
+        let mut terminal = fixture(Terminal::new(TestBackend::new(width, height)), "terminal");
+        bencher.bench_local(|| {
+            let _ = terminal.clear();
+            let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+        });
+    }
+
     #[divan::bench]
     fn one_keystroke_through_the_core(bencher: Bencher) {
         // `j` then `k` on a 1,000,000-line buffer: the core's share of NFR-1.

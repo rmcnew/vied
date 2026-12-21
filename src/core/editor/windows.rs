@@ -12,7 +12,8 @@ use crate::core::buffer::{Buffer, BufferId, LoadState};
 use crate::core::edit::Mode;
 use crate::core::event::Effect;
 use crate::core::layout::{
-    ClosePreference, Direction, Layout, SplitRequest, StatusLines, Window, WindowArea, WindowId,
+    ClosePreference, Direction, Layout, SizeOptions, SplitRequest, StatusLines, Window, WindowArea,
+    WindowId,
 };
 use crate::core::location::EnvPath;
 use crate::core::options::{OptionContext, OptionId};
@@ -232,6 +233,17 @@ impl Editor {
         )
     }
 
+    /// Every window in every tab page, to change.
+    pub(super) fn all_windows_mut(&mut self) -> impl Iterator<Item = &mut Window> {
+        std::iter::once(&mut self.window)
+            .chain(self.tab.windows.values_mut())
+            .chain(
+                self.other_tabs
+                    .iter_mut()
+                    .flat_map(|tab| tab.windows.values_mut()),
+            )
+    }
+
     /// Every window in every tab page.
     pub(super) fn all_windows(&self) -> impl Iterator<Item = &Window> {
         std::iter::once(&self.window)
@@ -266,6 +278,15 @@ impl Editor {
         )
     }
 
+    /// The options that decide the sizes of windows: 'laststatus', 'winheight', 'winwidth'.
+    pub(super) fn size_options(&self) -> SizeOptions {
+        SizeOptions {
+            status: self.status_lines(),
+            height: self.number_option(OptionId::WinHeight),
+            width: self.number_option(OptionId::WinWidth),
+        }
+    }
+
     /// Returns `true` if the tab line is shown ('showtabline').
     #[must_use]
     pub fn shows_tab_line(&self) -> bool {
@@ -297,10 +318,14 @@ impl Editor {
     /// each window to its cursor.
     pub(super) fn layout(&mut self) {
         let (width, height) = self.window_area();
-        if (self.tab.layout.width(), self.tab.layout.height()) != (width, height) {
-            self.tab.layout.resize(width, height);
-        }
         let status = self.status_lines();
+        if (self.tab.layout.width(), self.tab.layout.height()) != (width, height) {
+            self.tab.layout.resize(width, height, status);
+        }
+        // Status lines that 'laststatus' gave back while this tab page was not current, or
+        // that a window left without text needs; [`Editor::option_changed`] reports it when
+        // there is no room.
+        let _ = self.tab.layout.fit_status_lines(status);
         for area in self.tab.layout.areas(status) {
             let id = area.window;
             self.with_window(id, |editor| {
@@ -392,10 +417,18 @@ impl Editor {
             .collect();
         let wanted = count.unwrap_or(buffers.len()).max(1);
         // As Vim's `make_windows()`: each window needs a line and a status line, or a column
-        // and a separator, and the current one 'winwidth' (20) columns; two always fit.
+        // and a separator, and the current one 'winheight' lines or 'winwidth' columns; two
+        // always fit.
+        let sizes = self.size_options();
         let fits = match arrangement {
-            Arrangement::Stacked => (self.tab.layout.height() / 2).max(2),
-            Arrangement::SideBySide => (self.tab.layout.width().saturating_sub(19) / 2).max(2),
+            Arrangement::Stacked => {
+                let extra = sizes.height.saturating_sub(1);
+                (self.tab.layout.height().saturating_sub(extra) / 2).max(2)
+            }
+            Arrangement::SideBySide => {
+                let extra = sizes.width.saturating_sub(1);
+                (self.tab.layout.width().saturating_sub(extra) / 2).max(2)
+            }
             Arrangement::TabPages => MAX_STARTUP_TABS,
         };
         let wanted = wanted.min(fits);
@@ -419,7 +452,7 @@ impl Editor {
                     if self
                         .tab
                         .layout
-                        .split_edge(id, direction, true, None)
+                        .split_edge(id, direction, true, None, sizes.status)
                         .is_err()
                     {
                         break;
@@ -433,7 +466,7 @@ impl Editor {
         if arrangement == Arrangement::TabPages {
             self.goto_tab(0);
         } else {
-            self.tab.layout.equalize(None, first);
+            self.tab.layout.equalize(None, first, sizes);
         }
         self.enter_window(first);
         self.layout();
@@ -524,6 +557,13 @@ impl Editor {
     /// Makes window `id` of the current tab page the current window. Returns `false` if there
     /// is no such window.
     pub(super) fn enter_window(&mut self, id: WindowId) -> bool {
+        self.enter_window_given(id, None)
+    }
+
+    /// Makes window `id` the current window, as [`Editor::enter_window`]; `given` is the size
+    /// asked for a window just split off, which it keeps instead of growing to 'winheight' or
+    /// 'winwidth' that way, as in Vim's `win_split_ins()`.
+    fn enter_window_given(&mut self, id: WindowId, given: Option<(Direction, usize)>) -> bool {
         if id == self.tab.current {
             return true;
         }
@@ -541,20 +581,77 @@ impl Editor {
         self.tab.windows.insert(old_id, old);
         self.tab.previous = Some(old_id);
         self.tab.current = id;
-        self.entered_window();
+        self.fit_current_window(given);
+        self.start_current_window();
         true
     }
 
-    /// What entering a window starts: reading its buffer's file if it has not been read, or
-    /// checking it for changes made by others.
+    /// What entering a window does: it grows to 'winheight' and 'winwidth', and its buffer's
+    /// file is read if it has not been, or checked for changes made by others.
     pub(super) fn entered_window(&mut self) {
+        self.fit_current_window(None);
+        self.start_current_window();
+    }
+
+    /// Makes the current window at least 'winheight' lines high and 'winwidth' columns wide,
+    /// as far as there is room, taking the lines and columns from the other windows (Vim's
+    /// `win_enter_ext()`). `given` takes the place of the option along its direction.
+    fn fit_current_window(&mut self, given: Option<(Direction, usize)>) {
+        let wanted = |direction: Direction, option: OptionId| match given {
+            Some((d, size)) if d == direction && size > 0 => size,
+            _ => self.number_option(option),
+        };
+        let height = wanted(Direction::Column, OptionId::WinHeight);
+        let width = wanted(Direction::Row, OptionId::WinWidth);
+        let grew = self.grow_current_window(Direction::Column, height);
+        if self.grow_current_window(Direction::Row, width) || grew {
+            self.layout();
+        }
+    }
+
+    /// Makes the current window's text at least `size` lines high ([`Direction::Column`]) or
+    /// columns wide, as far as there is room; a window alone in its tab page has all the
+    /// room there is. Returns whether its size changed; the caller lays the windows out.
+    pub(super) fn grow_current_window(&mut self, direction: Direction, size: usize) -> bool {
+        if self.tab.layout.len() < 2 {
+            return false;
+        }
+        let status = self.status_lines();
+        let current = self.tab.current;
+        let Some(area) = self.tab.layout.area(current, status) else {
+            return false;
+        };
+        let now = match direction {
+            Direction::Column => area.height,
+            Direction::Row => area.width,
+        };
+        if now >= size.max(1) {
+            return false;
+        }
+        let _ = self.tab.layout.set_size(current, direction, size, status);
+        self.tab.layout.area(current, status) != Some(area)
+    }
+
+    /// What making a window current starts: reading its buffer's file if it has not been
+    /// read, or checking it for changes made by others.
+    fn start_current_window(&mut self) {
         self.clamp_cursor_of_window();
         self.scroll_to_cursor();
         self.update_file_registers();
         let buffer = self.window.buffer();
+        let unasked = self
+            .buffers
+            .get_mut(buffer)
+            .is_some_and(Buffer::take_recovery_unasked);
         match self.start_load(buffer) {
+            // Reading the file asks for its recovery data again.
             Some(effect) => self.effects.push(effect),
-            None => self.check_current_file(),
+            None => {
+                self.check_current_file();
+                if unasked {
+                    self.find_recovery(buffer);
+                }
+            }
         }
         self.redraw = true;
     }
@@ -611,18 +708,23 @@ impl Editor {
             Direction::Column => self.flag_option(OptionId::SplitBelow),
             Direction::Row => self.flag_option(OptionId::SplitRight),
         };
+        let sizes = self.size_options();
         let request = SplitRequest {
             direction,
             after,
             size,
             equalize: self.flag_option(OptionId::EqualAlways),
+            sizes,
         };
         let result = match edge {
             None => self.tab.layout.split(self.tab.current, id, request),
             Some(at_end) => {
-                let result = self.tab.layout.split_edge(id, direction, at_end, size);
+                let result = self
+                    .tab
+                    .layout
+                    .split_edge(id, direction, at_end, size, sizes.status);
                 if result.is_ok() && request.equalize {
-                    self.tab.layout.equalize_around(Some(direction), id);
+                    self.tab.layout.equalize_around(Some(direction), id, sizes);
                 }
                 result
             }
@@ -634,7 +736,7 @@ impl Editor {
         let mut copy = self.window.clone();
         copy.store_pcmark(self.pcmark);
         self.tab.windows.insert(id, copy);
-        self.enter_window(id);
+        self.enter_window_given(id, size.map(|size| (direction, size)));
         self.layout();
         true
     }
@@ -657,10 +759,12 @@ impl Editor {
             below: self.flag_option(OptionId::SplitBelow),
             right: self.flag_option(OptionId::SplitRight),
         };
-        let Ok(removed) = self.tab.layout.remove(id, prefer) else {
+        let sizes = self.size_options();
+        let Ok(removed) = self.tab.layout.remove(id, prefer, sizes.status) else {
             return false;
         };
-        let buffer = if id == self.tab.current {
+        let closed_current = id == self.tab.current;
+        let buffer = if closed_current {
             self.leave_closing_window();
             let Some(mut next) = self.tab.windows.remove(&removed.next) else {
                 return false;
@@ -685,11 +789,16 @@ impl Editor {
         if self.flag_option(OptionId::EqualAlways) {
             self.tab
                 .layout
-                .equalize_after_close(&removed, self.tab.current);
+                .equalize_after_close(&removed, self.tab.current, sizes);
         }
         self.abandon_buffer(buffer, leave);
         self.layout();
-        self.entered_window();
+        // Vim enters a window only when the current one closed.
+        if closed_current {
+            self.entered_window();
+        } else {
+            self.start_current_window();
+        }
         true
     }
 
@@ -701,6 +810,7 @@ impl Editor {
             right: self.flag_option(OptionId::SplitRight),
         };
         let equalize = self.flag_option(OptionId::EqualAlways);
+        let sizes = self.size_options();
         let Some(tab) = self.other_tabs.get_mut(index) else {
             return false;
         };
@@ -715,7 +825,7 @@ impl Editor {
             self.redraw = true;
             return true;
         }
-        let Ok(removed) = tab.layout.remove(id, prefer) else {
+        let Ok(removed) = tab.layout.remove(id, prefer, sizes.status) else {
             return false;
         };
         let old = tab.windows.remove(&id);
@@ -723,7 +833,8 @@ impl Editor {
             tab.current = removed.next;
         }
         if equalize {
-            tab.layout.equalize_after_close(&removed, tab.current);
+            tab.layout
+                .equalize_after_close(&removed, tab.current, sizes);
         }
         if tab.previous == Some(id) || tab.previous == Some(tab.current) {
             tab.previous = None;
@@ -746,10 +857,7 @@ impl Editor {
         };
         if buf.location().is_some() {
             if buf.load_state() != LoadState::NotLoaded {
-                buf.unload();
-                self.effects.push(Effect::UnwatchFile { buffer });
-                self.reloading.retain(|b| *b != buffer);
-                self.remove_recovery(buffer);
+                self.unload_buffer(buffer);
             }
         } else {
             self.buffers.remove(buffer);
@@ -761,6 +869,28 @@ impl Editor {
     pub(super) fn needs_hiding(&self, buffer: BufferId) -> bool {
         self.buffers.get(buffer).is_some_and(|b| b.is_modified())
             && self.windows_showing(buffer) <= 1
+    }
+
+    /// Keeps the cursors and top lines of the windows that are not current inside a buffer
+    /// whose text was replaced without a change set (a file read again).
+    pub(super) fn clamp_other_windows(&mut self, buffer: BufferId) {
+        // A clone of a rope is cheap, and frees `self` for the windows.
+        let Some(text) = self.buffers.get(buffer).map(|b| b.text().clone()) else {
+            return;
+        };
+        let last = text.last_line();
+        for window in self.other_windows_mut() {
+            if window.buffer() != buffer {
+                continue;
+            }
+            let cursor = super::clamp_position(&text, window.cursor(), false);
+            if cursor != window.cursor() {
+                window.set_cursor_keep_curswant(cursor);
+            }
+            if window.top_line() > last {
+                window.set_top_line(last);
+            }
+        }
     }
 
     /// Keeps the cursors and top lines of the windows that are not current inside a buffer
@@ -884,7 +1014,7 @@ mod tests {
     use super::*;
     use crate::core::clock::ManualClock;
     use crate::core::editor::tests::{
-        answer_reads, files_config, message_text, printed, run, with_option,
+        answer_reads, editor_with, files_config, message_text, printed, run, with_option,
     };
     use crate::core::location::Location;
     use crate::core::options::OptionValue;
@@ -1044,5 +1174,38 @@ mod tests {
         run(&mut editor, ":tabclose<CR>");
         assert_eq!((editor.tab_number(), editor.tab_count()), (2, 2));
         assert_eq!(shown(&editor), ["b.txt"]);
+    }
+
+    #[test]
+    fn status_lines_without_room_give_e36_and_keep_the_option() {
+        // Vim 9.1 with 'lines' 4: `:set ls=0`, `:split` gives two windows of one line each;
+        // `:set ls=2` then fails with E36 but keeps the value.
+        let (mut editor, _) = editor_with("a\nb\nc", 80, 4);
+        run(&mut editor, ":set ls=0<CR>:split<CR>");
+        assert_eq!(heights(&editor), vec![1, 1]);
+        run(&mut editor, ":set ls=2<CR>");
+        assert_eq!(message_text(&editor), "E36: Not enough room");
+        assert_eq!(
+            editor
+                .options()
+                .number(OptionId::LastStatus, OptionContext::default()),
+            2
+        );
+        // The bottom window is left without a line of text, which the editor survives.
+        assert_eq!(heights(&editor), vec![1, 0]);
+        run(&mut editor, "<C-w>jjk<C-w>k");
+        assert!(editor.cursor_is_valid());
+        run(&mut editor, ":set ls=0<CR>");
+        assert_eq!(heights(&editor), vec![1, 1]);
+    }
+
+    #[test]
+    fn a_window_alone_in_its_tab_page_ignores_winheight_and_winwidth() {
+        let (mut editor, _) = editor_with("a", 80, 24);
+        run(&mut editor, ":set wh=999 wiw=999<CR>");
+        assert_eq!(heights(&editor), vec![22]);
+        assert_eq!(editor.window().width(), 80);
+        run(&mut editor, ":split<CR>");
+        assert_eq!(heights(&editor), vec![20, 1]);
     }
 }

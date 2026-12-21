@@ -1360,6 +1360,56 @@ mod m1 {
     }
 
     #[test]
+    fn lines_typed_in_a_skip_listed_file_stay_unsaved_when_used_again_elsewhere() {
+        // Finding H-5: a search or command recalled in another buffer was saved.
+        let mut editor = skip_listed_editor("");
+        let _ = keys(&mut editor, "/abc<CR>:set ts=4<CR>");
+        let _ = keys(&mut editor, ":enew<CR>");
+        assert!(!editor.in_skip_listed_buffer());
+        let _ = keys(&mut editor, "/<Up><CR>:set ts=4<CR>:set sw=2<CR>");
+        let state = editor.saved_state();
+        assert!(
+            state.search_history.iter().all(|e| e.text != "abc"),
+            "{:?}",
+            state.search_history
+        );
+        assert!(
+            state.command_history.iter().all(|e| e.text != "set ts=4"),
+            "{:?}",
+            state.command_history
+        );
+        // What is typed only here is saved.
+        assert!(state.command_history.iter().any(|e| e.text == "set sw=2"));
+    }
+
+    #[test]
+    fn unloading_a_buffer_drops_the_copy_of_its_text_kept_for_searching() {
+        // Finding H-5: only `:bwipeout` dropped it; the text of an unloaded buffer, perhaps of
+        // a skip-listed file, stayed in memory.
+        for (typed, unloaded) in [
+            // 'nohidden': leaving the buffer with `:enew!` unloads it.
+            (":set nohidden<CR>:enew!<CR>", ":set nohidden<CR>:enew!<CR>"),
+            // 'hidden' (the default) keeps it loaded until `:bdelete`.
+            (":enew<CR>", ":enew<CR>:bdelete 1<CR>"),
+        ] {
+            for (keys_typed, emptied) in [(typed, typed == unloaded), (unloaded, true)] {
+                let (mut editor, buffer) = editor_with("one two", 80, 24);
+                let _ = keys(&mut editor, "/two<CR>");
+                assert!(editor.search.texts.total_bytes() > 0);
+                let _ = keys(&mut editor, keys_typed);
+                assert_eq!(
+                    editor.search.texts.total_bytes() == 0,
+                    emptied,
+                    "{keys_typed}"
+                );
+                let loaded =
+                    editor.buffer(buffer).map(Buffer::load_state) == Some(LoadState::Loaded);
+                assert_eq!(loaded, !emptied, "{keys_typed}");
+            }
+        }
+    }
+
+    #[test]
     fn deleting_multibyte_text_while_typing_keeps_the_dot_register_whole() {
         // Regression (3.2): `<BS>`, `<C-w>`, and `<C-u>` took bytes, not characters, off the
         // text typed.

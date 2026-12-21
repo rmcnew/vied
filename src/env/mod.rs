@@ -261,6 +261,18 @@ pub enum StdioSpec {
     Inherit,
 }
 
+/// The process group a child process starts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ProcessGroup {
+    /// vied's own, so that a process given the terminal can read it.
+    #[default]
+    Inherit,
+    /// A new group, so that killing the process also kills the processes it started, such
+    /// as the subshells and pipelines of a shell command. A process in it cannot read the
+    /// terminal.
+    Own,
+}
+
 /// A process to start: a program and an argument vector, never a shell string (design §10.5).
 ///
 /// # Examples
@@ -284,6 +296,7 @@ pub struct CommandSpec {
     stdin: StdioSpec,
     stdout: StdioSpec,
     stderr: StdioSpec,
+    group: ProcessGroup,
 }
 
 impl CommandSpec {
@@ -298,6 +311,7 @@ impl CommandSpec {
             stdin: StdioSpec::Null,
             stdout: StdioSpec::Null,
             stderr: StdioSpec::Null,
+            group: ProcessGroup::Inherit,
         }
     }
 
@@ -354,6 +368,13 @@ impl CommandSpec {
         self
     }
 
+    /// Sets the process group the process starts in.
+    #[must_use]
+    pub fn process_group(mut self, group: ProcessGroup) -> Self {
+        self.group = group;
+        self
+    }
+
     /// Returns the program.
     #[must_use]
     pub fn program(&self) -> &OsStr {
@@ -383,6 +404,12 @@ impl CommandSpec {
     pub fn stdio(&self) -> (StdioSpec, StdioSpec, StdioSpec) {
         (self.stdin, self.stdout, self.stderr)
     }
+
+    /// Returns the process group the process starts in.
+    #[must_use]
+    pub fn group(&self) -> ProcessGroup {
+        self.group
+    }
 }
 
 /// How a process ended.
@@ -406,7 +433,8 @@ impl ProcessStatus {
 pub trait ChildControl: Send + fmt::Debug {
     /// Waits for the process to exit.
     fn wait(&mut self) -> BoxFuture<'_, Result<ProcessStatus, EnvError>>;
-    /// Stops the process and waits for it to exit.
+    /// Stops the process, and the processes of its group if it was started in one of its own
+    /// ([`ProcessGroup::Own`]), and waits for it to exit.
     fn kill(&mut self) -> BoxFuture<'_, Result<(), EnvError>>;
     /// Returns the process id, if the environment has one.
     fn id(&self) -> Option<u32>;
@@ -477,7 +505,8 @@ impl Child {
         self.control.wait().await
     }
 
-    /// Stops the process.
+    /// Stops the process, and the processes of its group if it was started in one of its own
+    /// ([`ProcessGroup::Own`]), and waits for it to exit.
     ///
     /// # Errors
     ///

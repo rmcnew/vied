@@ -6,3 +6,5 @@
 # everyone who runs the test benefits from these saved cases.
 cc 12d8d40c245677b2ce02ddd77093d962a41195fe368aeef547e509b9def7007e # shrinks to ops = [Split(0, true, false, None), Resize(1, 1)]
 cc 4e4db5c795b20832a3752c4b55eb827ea77ac3bed99414b4790e8da27c67efb2 # shrinks to ops = [Split(0, false, false, None), Split(0, false, false, None), Split(0, false, false, None), Split(0, false, false, None), Resize(1, 1), Equalize]
+cc 1256b7bd78025ee3fa592dc5b282719803cb24ae854630b12b5d9381c9eeecce # shrinks to ops = [Resize(1, 1, Never), FitStatusLines(Always)]
+cc 53d83033390e78b59d047211059981d5970d9cb487755fab137b430710824756 # shrinks to ops = [Split(0, false, false, None, SizeOptions { status: Never, height: 1, width: 1 }), Split(0, false, false, None, SizeOptions { status: Never, height: 1, width: 1 }), Split(0, false, false, None, SizeOptions { status: Never, height: 1, width: 1 }), Resize(1, 1, Never), Equalize(0, SizeOptions { status: Never, height: 1, width: 1 }), FitStatusLines(Never)]

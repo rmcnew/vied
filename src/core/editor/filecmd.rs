@@ -27,7 +27,10 @@ pub(super) struct PendingRead {
 impl Editor {
     /// The encoding and `++bin` of a command's `++opt` arguments, with an error message for
     /// an encoding vied does not know.
-    fn read_options_of(&mut self, call: &ExCall) -> Result<(Option<Encoding>, Option<bool>), ()> {
+    pub(super) fn read_options_of(
+        &mut self,
+        call: &ExCall,
+    ) -> Result<(Option<Encoding>, Option<bool>), ()> {
         let options = &call.command.file_options;
         let encoding = match options.encoding.as_deref() {
             None => None,
@@ -116,16 +119,20 @@ impl Editor {
 
     /// `:wa[ll]`, `:wqa[ll]`, and `:xa[ll]`.
     pub(super) fn ex_write_all(&mut self, call: &ExCall, quit: bool) {
-        // E141: a changed buffer without a name cannot be written.
-        if let Some(n) = self
+        // E141: a changed buffer without a name cannot be written. As in Vim's do_wqall(),
+        // the buffers with a name are written all the same, and vied does not quit. The
+        // buffer named is the first in the buffer list, by its number (finding L-1): the
+        // order of the buffer map is not that of the list.
+        let unnamed = self
             .buffers
-            .iter()
-            .position(|(_, b)| b.is_modified() && b.location().is_none())
-        {
-            self.error(format!("E141: No file name for buffer {}", n + 1));
-            return;
+            .values()
+            .filter(|b| b.is_modified() && b.location().is_none())
+            .map(Buffer::number)
+            .min();
+        if let Some(number) = unnamed {
+            self.error(format!("E141: No file name for buffer {number}"));
         }
-        let then = if quit {
+        let then = if quit && unnamed.is_none() {
             AfterWrite::Quit {
                 force: call.command.bang,
             }
@@ -240,10 +247,16 @@ impl Editor {
             file.text.len_lines()
         };
         if lines > 0 {
+            // Keys are taken while the file is read: the buffer may have been made
+            // 'nomodifiable', or lost the line, since `:r`.
+            if !self.check_modifiable() {
+                return;
+            }
+            let below = read.below.min(self.line_count());
             self.commit_undo();
             let Some(edit) = self
                 .text()
-                .and_then(|t| insert_text_below(t, read.below, &file.text))
+                .and_then(|t| insert_text_below(t, below, &file.text))
             else {
                 return;
             };
@@ -251,8 +264,8 @@ impl Editor {
                 return;
             }
             self.commit_undo();
-            let first = LineIdx::new(read.below);
-            let last = LineIdx::new(read.below + lines - 1);
+            let first = LineIdx::new(below);
+            let last = LineIdx::new(below + lines - 1);
             let end_len = self.text().and_then(|t| t.line_len(last)).unwrap_or(0);
             self.set_change_marks(
                 Position::new(first, ByteCol::ZERO),
@@ -274,15 +287,25 @@ impl Editor {
             let Some(location) = self.resolve_file(&name) else {
                 return;
             };
-            let old = self.current_buffer().map(Buffer::display_name);
             let buffer = self.window.buffer();
-            if let Some(buf) = self.buffers.get_mut(buffer) {
-                buf.set_location(location);
+            if self.current_buffer().and_then(Buffer::location) != Some(&location) {
+                if !self.free_name(buffer, &location) {
+                    self.error("E95: Buffer with this name already exists");
+                    return;
+                }
+                let old = self.current_buffer().map(Buffer::display_name);
+                if let Some(buf) = self.buffers.get_mut(buffer) {
+                    buf.rename(location.clone());
+                }
+                self.effects
+                    .push(crate::core::event::Effect::UnwatchFile { buffer });
+                // Until the file service says whether the new file is on the skip list, the
+                // buffer's edits wait to be journaled (G26).
+                self.effects
+                    .push(crate::core::event::Effect::ClassifyFile { buffer, location });
+                let current = self.current_buffer().map(Buffer::display_name);
+                self.registers.set_file_names(current, old);
             }
-            self.effects
-                .push(crate::core::event::Effect::UnwatchFile { buffer });
-            let current = self.current_buffer().map(Buffer::display_name);
-            self.registers.set_file_names(current, old);
         }
         self.file_info();
     }

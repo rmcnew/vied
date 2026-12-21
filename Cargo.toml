@@ -30,8 +30,10 @@ ratatui = "0.30.2"
 # design D32 requires; CR, VT, FF, NEL, U+2028, and U+2029 are ordinary characters.
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 # Safe wrapper for access(2), to tell whether the user may write a file (Vim's 'readonly'),
-# geteuid(2), to check that recovery data belongs to the user, and kill(2), for CTRL-Z.
-# Already in the tree through crossterm; this adds only the `fs` and `process` features.
+# open(2) without following links, geteuid(2), to check that recovery data and the state file
+# belong to the user, uname(2), for the host name in recovery data, and kill(2), for CTRL-Z
+# and to stop a shell command's process group. Already in the tree through crossterm; this
+# adds only the `fs`, `process`, and `system` features.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process", "system"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

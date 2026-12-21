@@ -308,6 +308,12 @@ pub struct Buffer {
     seen: Option<Fingerprint>,
     /// W10 was shown for this buffer.
     readonly_warned: bool,
+    /// The buffer was given another file's name with `:file`, and that file has not been
+    /// read or written since (Vim's `BF_NOTEDITED`, shown as `[Not edited]`).
+    not_edited: bool,
+    /// Recovery data was found while another buffer was current; the user is asked about it
+    /// when a window showing this buffer is entered.
+    recovery_unasked: bool,
     /// Transactions applied since the editor last collected them for the edit journal.
     journal: Vec<JournalRecord>,
     /// The sequence number of the last transaction applied.
@@ -347,6 +353,8 @@ impl Buffer {
             skip_listed: false,
             classified: false,
             seen: None,
+            not_edited: false,
+            recovery_unasked: false,
             readonly_warned: false,
             journal: Vec::new(),
             journal_seq: 0,
@@ -649,6 +657,7 @@ impl Buffer {
         self.last_visual = None;
         self.seen = file.fingerprint;
         self.readonly_warned = false;
+        self.not_edited = false;
         // The text was replaced wholesale; a journal starts again from a snapshot.
         self.journal.clear();
     }
@@ -657,6 +666,38 @@ impl Buffer {
     pub(crate) fn set_file(&mut self, file: FileMetadata) {
         self.file = file;
         self.seen = file.fingerprint;
+        self.not_edited = false;
+    }
+
+    /// Gives the buffer another file's name (`:file {name}`): the file it was read from is no
+    /// longer its file, so nothing is known about the new one until it is read or written,
+    /// and writing it needs `!` if it exists (Vim's `BF_NOTEDITED`).
+    pub(crate) fn rename(&mut self, location: Location) {
+        if self.location.as_ref() == Some(&location) {
+            return;
+        }
+        self.set_location(location);
+        self.file.fingerprint = None;
+        self.seen = None;
+        self.not_edited = true;
+    }
+
+    /// Records that recovery data was found for the buffer while another one was current.
+    pub(crate) fn set_recovery_unasked(&mut self, unasked: bool) {
+        self.recovery_unasked = unasked;
+    }
+
+    /// Returns whether recovery data found for the buffer waits to be asked about, and
+    /// forgets it.
+    pub(crate) fn take_recovery_unasked(&mut self) -> bool {
+        std::mem::take(&mut self.recovery_unasked)
+    }
+
+    /// Returns `true` if the buffer was given another file's name with `:file` and that file
+    /// has not been read or written since.
+    #[must_use]
+    pub fn is_not_edited(&self) -> bool {
+        self.not_edited
     }
 
     /// Gives the buffer a file, as `:w {file}` does for a buffer without one. The new file is

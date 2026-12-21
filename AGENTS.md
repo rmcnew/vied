@@ -689,8 +689,11 @@ deliberate, settled deviation from Vim.
 #### Replacement strings
 
 Replacement strings in `:s` use the syntax of fancy-regex's default `Expander` (the same
-syntax as the `regex` crate), unchanged. Pass the user's replacement string to the expander
-as written; do not translate Perl replacement syntax.
+syntax as the `regex` crate), with Perl's handling of backslashes. Find the end of a delimited
+replacement as Perl does: a `\` before the delimiter makes the delimiter part of the
+replacement (the `\` is removed), and every other `\` stays with the character after it, so
+`\\` before the delimiter does not escape it. Then make each `\\` one `\`, as Perl does, and
+pass the rest to the expander as written; do not translate other Perl replacement syntax.
 
 | Purpose | vied (fancy-regex) | Perl |
 |---------|--------------------|------|
@@ -700,7 +703,9 @@ as written; do not translate Perl replacement syntax.
 | Named group | `$name`, `${name}` | `$+{name}` |
 | Whole match | `$0`, `${0}` | `$&` |
 | Literal `$` | `$$` | `\$` |
-| Backslash escapes (`\n`, `\t`, `\\`) | none: `\` is copied literally | interpreted |
+| Literal `\` | `\\` | `\\` |
+| The delimiter | `\` before it (`\/`) | `\` before it (`\/`) |
+| Other backslash escapes (`\n`, `\t`) | none: `\` is copied literally | interpreted |
 | Numbered reference (other than `$0`) when the pattern has named groups | error (use the name; `$0` is still allowed) | allowed |
 | Reference to a nonexistent group | error (see below) | empty string |
 
@@ -711,10 +716,11 @@ as written; do not translate Perl replacement syntax.
 - **Check separately for Perl-style replacement constructs.** `Expander::default().check`
   rejects `$&`, `$+{name}`, and a bare `\$`, but only with a generic parse error, and it
   **accepts** `\$1`, which expands to a literal `\` followed by group 1 (`\` is literal in
-  `Expander::default()`). Run a dedicated pre-check on the replacement template to detect
-  Perl-style constructs (`$&`, `$+{name}`, `\$`) and point users to the right form (for
-  example, "use `$0` for the whole match" or "use `$$` for a literal `$`"); users write `$$`
-  whenever they want a literal `$`.
+  `Expander::default()`). Run a dedicated pre-check on the replacement template, as written
+  and reading `\\` as one pair, to detect Perl-style constructs (`$&`, `$+{name}`, `\$`) and
+  point users to the right form (for example, "use `$0` for the whole match" or "use `$$` for
+  a literal `$`"); users write `$$` whenever they want a literal `$`, and `\\$$` for a `\`
+  followed by a `$`.
 - **Keep these differences documented.** The table above is the source of truth. Reproduce it
   in the rustdoc of the substitute implementation and in the user-facing help for `:s`, and
   keep all copies in sync when behavior changes.

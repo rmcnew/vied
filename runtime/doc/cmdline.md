@@ -107,6 +107,12 @@ the cursor line before the second is read.
 A range that goes backward asks whether to swap it, as Vim does. `:{N}` alone goes to line
 `{N}`. An address beyond the buffer is "E16: Invalid range".
 
+A search address continues with another (`/a//b/` is the next `b` after the next `a`), but an
+address ends at anything else that is not `,` or `;`. As in Vim, the characters of a range
+between there and the command are ignored: `:2.d` deletes line 2, and `:/a/\/d` and
+`:/a/\/,5d` both delete only the next line with an `a`. A mark there is not taken for a
+range: `:2'ad` is "E492: Not an editor command".
+
 ## Special characters {#cmdline-special} {#:_%} {#:_#}
 
 In file name arguments, `%` stands for the current file name and `#` for the alternate file

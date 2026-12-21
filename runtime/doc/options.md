@@ -271,7 +271,9 @@ help; an empty value does the same.
 number (default `2`), global
 
 When the last window has a status line: 0 never, 1 when there are two windows or more, 2
-always.
+always. Without its status line, a window at the bottom can be one line high. When the
+status line comes back and such a window has no line to spare, it takes one from the nearest
+window above it that has one; if none has, [E36](#) is given.
 
 ### list {#'list'} {#'nolist'}
 boolean (default off), local to window
@@ -494,6 +496,23 @@ boolean (default on), global
 
 Shows the candidates of command-line completion in a menu above the command line. See
 [cmdline-completion](#).
+
+### winheight {#'winheight'} {#'wh'}
+number (default `1`), global
+
+The least height of the current window. A window that becomes current and is not as high is
+made higher, taking lines from the windows below it and then above it, as far as there is
+room; so is the current window when the option is set. [`CTRL-W =`](#CTRL-W_=) and
+['equalalways'](#) keep this height for it. A window split off with a height asked for, as
+by `:5split`, keeps that height. Set it to 999 to make the current window as high as it can
+be, leaving the others one line each.
+
+### winwidth {#'winwidth'} {#'wiw'}
+number (default `20`), global
+
+The least width of the current window, as ['winheight'](#) for its height: a window that
+becomes current, or the current window when the option is set, is made wider if it is
+narrower, as far as there is room, and a window split off with a width asked for keeps it.
 
 ### wrap {#'wrap'} {#'nowrap'}
 boolean (default on), local to window

@@ -122,9 +122,11 @@ pub fn parse_substitute(args: &str, pattern: bool) -> Result<SubstituteArgs, ExE
     Ok(parsed)
 }
 
-/// Takes the replacement up to the next `delimiter` not escaped with a backslash. A backslash
-/// before the delimiter is removed; every other backslash stays, because the expander copies
-/// backslashes literally (AGENTS.md §10.1).
+/// Takes the replacement up to the next `delimiter` not escaped with a backslash, as Perl
+/// finds the end of a delimited string: a backslash before the delimiter is removed, and
+/// every other backslash stays with the character after it, so that `\\` before the
+/// delimiter is a pair and the delimiter ends the replacement. The replacement then reads
+/// `\\` as one `\` (AGENTS.md §10.1).
 fn take_replacement(text: &str, delimiter: char) -> (String, &str) {
     let mut replacement = String::new();
     let mut chars = text.char_indices();

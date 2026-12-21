@@ -21,10 +21,25 @@ use crate::core::text::{ByteCol, ChangeRecord, ChangeSet, LineIdx, Position};
 use super::Editor;
 use super::cmdhistory::HistoryKind;
 use super::excmd::ExCall;
-use super::repeat::decode_keys;
+use super::repeat::{Stuffed, decode_keys, queue_keys};
+use crate::core::keymap::KeyInput;
 
 /// The deepest nesting of `:normal` commands (E192).
 pub const MAX_NORMAL_DEPTH: usize = 100;
+
+/// A `:normal` that is running its keys, or waits for the clipboard in them.
+#[derive(Debug, Clone)]
+pub(super) struct NormalRun {
+    keys: Vec<KeyInput>,
+    remap: bool,
+    /// The lines of the range still to come, `next..=last` (1-based), or `None` without a
+    /// range: the keys run once where the cursor is.
+    lines: Option<(usize, usize)>,
+    /// The keys run once without a range.
+    ran: bool,
+    /// The keys of the current line not run yet: a command waits for the clipboard.
+    rest: VecDeque<Stuffed>,
+}
 
 /// A `:g` that is running its command.
 #[derive(Debug, Clone)]
@@ -355,25 +370,73 @@ impl Editor {
             self.error("E192: Recursive use of :normal too deep");
             return;
         }
-        let keys = decode_keys(args);
-        // `:normal!` does not use mappings.
-        let remap = !call.command.bang;
-        if call.addr_count == 0 {
-            self.run_keys_now(&keys, remap);
-        } else {
-            for line in call.line1.max(1)..=call.line2 {
-                if self.exit.is_some() || self.clipboard_wait.is_some() || self.take_interrupt() {
-                    break;
-                }
+        self.normal_runs.push(NormalRun {
+            keys: decode_keys(args),
+            // `:normal!` does not use mappings.
+            remap: !call.command.bang,
+            lines: (call.addr_count > 0).then_some((call.line1.max(1), call.line2)),
+            ran: false,
+            rest: VecDeque::new(),
+        });
+        self.continue_normal(self.normal_runs.len() - 1);
+    }
+
+    /// Runs the `:normal` commands from the `base`th of the stack on, the innermost first,
+    /// until they have run on every line of their range or one waits for the clipboard;
+    /// then they go on once the text has come (finding M-5), with the keys of the line
+    /// that waited, before any key queued after the command. A failure inside `:normal`
+    /// ends its own keys, not the command.
+    pub(super) fn continue_normal(&mut self, base: usize) {
+        while self.normal_runs.len() > base && self.clipboard_wait.is_none() {
+            let top = self.normal_runs.len() - 1;
+            let ranged = self.normal_runs.get(top).is_some_and(|r| r.lines.is_some());
+            let stop = self.exit.is_some() || (ranged && self.take_interrupt());
+            let depth = self.typeahead.depth;
+            let Some(run) = self.normal_runs.get_mut(top) else {
+                return;
+            };
+            let (queued, line) = if !run.rest.is_empty() {
+                (std::mem::take(&mut run.rest), None)
+            } else {
+                let line = match &mut run.lines {
+                    _ if stop => None,
+                    None if run.ran => None,
+                    None => Some(None),
+                    Some((next, last)) if *next <= *last => {
+                        *next += 1;
+                        Some(Some(*next - 1))
+                    }
+                    Some(_) => None,
+                };
+                run.ran = true;
+                let Some(line) = line else {
+                    self.normal_runs.pop();
+                    continue;
+                };
+                (queue_keys(&run.keys, depth, run.remap), line)
+            };
+            if let Some(line) = line {
                 // The lines are those of the range as given, as in Vim, kept on the text.
                 let line = LineIdx::new(line.min(self.line_count()) - 1);
                 self.window
                     .set_cursor_keep_curswant(Position::new(line, ByteCol::ZERO));
-                self.run_keys_now(&keys, remap);
             }
+            let rest = self.run_queued_now(queued);
+            self.failed = false;
+            if self.clipboard_wait.is_some() {
+                if let Some(run) = self.normal_runs.get_mut(top) {
+                    run.rest = rest;
+                }
+                return;
+            }
+            // vied exits: what is left goes back, as with any key not run.
+            self.typeahead.unrun(rest);
         }
-        // A failure inside `:normal` ends its own keys, not the command.
-        self.failed = false;
+    }
+
+    /// Drops the `:normal` commands that wait for the clipboard (`CTRL-C`).
+    pub(super) fn abandon_normal(&mut self) {
+        self.normal_runs.clear();
     }
 }
 
@@ -529,6 +592,38 @@ mod tests {
         assert_eq!(contents(&editor), "abc");
         clipboard_text(&mut editor, 1, "XY");
         assert_eq!(contents(&editor), "aXbc", "the put, then the x");
+    }
+
+    #[test]
+    fn a_normal_range_goes_on_after_the_clipboard_in_order() {
+        // Finding M-5: the lines after the one that waited were dropped.
+        let mut editor = clipboard_editor("ab\ncd\nef");
+        editor.run_ex("1,2normal \"+pA!");
+        assert_eq!(contents(&editor), "ab\ncd\nef");
+        clipboard_text(&mut editor, 1, "X");
+        assert_eq!(contents(&editor), "aXb!\ncXd!\nef");
+        assert!(editor.normal_runs.is_empty());
+
+        // Keys after the command, here those of the mapping, wait for every line.
+        let mut editor = clipboard_editor("ab\ncd\nef");
+        editor.run_ex("nnoremap Q :1,2normal \"+pA!<CR>ggdd");
+        let _ = keys(&mut editor, "Q");
+        clipboard_text(&mut editor, 1, "X");
+        assert_eq!(contents(&editor), "cXd!\nef");
+
+        // `:g` goes on once `:normal` has run all its keys on the line.
+        let mut editor = clipboard_editor("xa\nb\nxc");
+        let _ = keys(&mut editor, ":g/x/normal \"+pA!<CR>");
+        clipboard_text(&mut editor, 1, "X");
+        assert_eq!(contents(&editor), "xXa!\nb\nxXc!");
+
+        // `CTRL-C` drops the rest.
+        let mut editor = clipboard_editor("ab\ncd");
+        editor.run_ex("%normal \"+pA!");
+        let _ = keys(&mut editor, "<C-c>");
+        assert!(editor.normal_runs.is_empty());
+        clipboard_text(&mut editor, 1, "X");
+        assert_eq!(contents(&editor), "ab\ncd");
     }
 
     #[test]

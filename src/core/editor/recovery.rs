@@ -138,7 +138,11 @@ impl Editor {
             return;
         };
         if buffer != self.window.buffer() {
-            // Asked about again when the buffer is shown and read.
+            // Asked about again when a window showing the buffer is entered (`-o`, `-O`, and
+            // `-p` read the files of the other windows too).
+            if let Some(buf) = self.buffers.get_mut(buffer) {
+                buf.set_recovery_unasked(true);
+            }
             return;
         }
         if let Some(problem) = &found.problem {
@@ -439,6 +443,49 @@ mod tests {
             } => Some((*explicit, *skip_listed)),
             _ => None,
         })
+    }
+
+    #[test]
+    fn recovery_data_of_a_file_in_another_window_is_asked_about_when_it_is_entered() {
+        // Regression (review H-1): with `-o`, the answer for the second window's file came
+        // while the first window was current and was dropped, and nothing asked again.
+        use crate::core::editor::Arrangement;
+        use crate::core::editor::tests::{answer_reads, files_config};
+        let mut editor = Editor::new(files_config(), Arc::new(ManualClock::default()));
+        let locations = ["a.txt", "b.txt"]
+            .iter()
+            .map(|name| Location::local(EnvPath::new(format!("/test/{name}")).expect("path")))
+            .collect();
+        let effects = editor.open(locations);
+        answer_reads(&mut editor, effects);
+        let effects = editor.arrange(Arrangement::Stacked, None);
+        answer_reads(&mut editor, effects);
+        let b = editor
+            .buffers
+            .iter()
+            .find(|(_, buf)| buf.display_name().ends_with("b.txt"))
+            .map(|(id, _)| id)
+            .expect("b.txt has a buffer");
+        assert_ne!(editor.window().buffer(), b);
+        let _ = answer(&mut editor, b, false, Some(found("recovered")));
+        assert!(
+            editor.prompt().is_none(),
+            "not asked while another file is shown"
+        );
+        let effects = keys(&mut editor, "<C-w>j");
+        assert_eq!(editor.window().buffer(), b);
+        assert_eq!(find_request(&effects), Some((false, false)));
+        let _ = answer(&mut editor, b, false, Some(found("recovered")));
+        let prompt = editor.prompt().expect("the recovery question");
+        assert!(
+            prompt.message.starts_with("E325: ATTENTION"),
+            "{}",
+            prompt.message
+        );
+        let _ = keys(&mut editor, "o");
+        // Asked once: entering the window again does not ask again.
+        let effects = keys(&mut editor, "<C-w>k<C-w>j");
+        assert_eq!(find_request(&effects), None);
     }
 
     #[test]

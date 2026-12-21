@@ -103,14 +103,16 @@ impl Editor {
             },
             WindowCommand::Rotate { downwards } => {
                 let current = self.window_id();
-                if let Err(error) = self.tab.layout.rotate(current, downwards, n.unwrap_or(1)) {
+                let status = self.status_lines();
+                let count = n.unwrap_or(1);
+                if let Err(error) = self.tab.layout.rotate(current, downwards, count, status) {
                     self.error(error.to_string());
                 }
                 self.layout();
             }
             WindowCommand::Exchange => {
                 let current = self.window_id();
-                match self.tab.layout.exchange(current, n) {
+                match self.tab.layout.exchange(current, n, self.status_lines()) {
                     Some(other) => {
                         self.enter_window(other);
                         self.layout();
@@ -121,7 +123,8 @@ impl Editor {
             WindowCommand::MoveToEdge(side) => self.move_to_edge(side),
             WindowCommand::MoveToTab => self.move_to_tab(n),
             WindowCommand::Equalize => {
-                self.tab.layout.equalize(None, self.tab.current);
+                let sizes = self.size_options();
+                self.tab.layout.equalize(None, self.tab.current, sizes);
                 self.layout();
             }
             WindowCommand::Height(change) => self.resize_window(Direction::Column, change, n),
@@ -194,7 +197,8 @@ impl Editor {
             below: self.flag_option(OptionId::SplitBelow),
             right: self.flag_option(OptionId::SplitRight),
         };
-        let Ok(removed) = self.tab.layout.remove(current, prefer) else {
+        let sizes = self.size_options();
+        let Ok(removed) = self.tab.layout.remove(current, prefer, sizes.status) else {
             return;
         };
         let (direction, at_end) = match side {
@@ -203,7 +207,11 @@ impl Editor {
             Side::Left => (Direction::Row, false),
             Side::Right => (Direction::Row, true),
         };
-        if let Err(error) = self.tab.layout.split_edge(current, direction, at_end, None) {
+        let edge = self
+            .tab
+            .layout
+            .split_edge(current, direction, at_end, None, sizes.status);
+        if let Err(error) = edge {
             // The window was removed from the tree: put it back anywhere rather than lose it.
             self.error(error.to_string());
             let anchor = self.tab.layout.first_window();
@@ -213,6 +221,7 @@ impl Editor {
                     after: at_end,
                     size: None,
                     equalize: true,
+                    sizes,
                 };
                 let _ = self.tab.layout.split(anchor, current, request);
             }
@@ -220,13 +229,17 @@ impl Editor {
             // Vim equalizes whatever 'equalalways' says: both ways if the window left a row
             // to go to the top or bottom, or left a column to go to a side.
             let along = (removed.direction == direction).then_some(direction);
-            self.tab.layout.equalize_around(along, current);
+            self.tab.layout.equalize_around(along, current, sizes);
             if direction == Direction::Column {
-                let _ = self.tab.layout.set_size(current, Direction::Column, height);
+                let status = self.status_lines();
+                let _ = self
+                    .tab
+                    .layout
+                    .set_size(current, Direction::Column, height, status);
                 if self.flag_option(OptionId::EqualAlways) {
                     self.tab
                         .layout
-                        .equalize_around(Some(Direction::Column), current);
+                        .equalize_around(Some(Direction::Column), current, sizes);
                 }
             }
         }
@@ -271,7 +284,11 @@ impl Editor {
             SizeChange::Decrease => size.saturating_sub(n.unwrap_or(1)),
             SizeChange::Set => n.unwrap_or(AS_BIG_AS_POSSIBLE),
         };
-        let _ = self.tab.layout.set_size(current, direction, text.max(1));
+        let status = self.status_lines();
+        let _ = self
+            .tab
+            .layout
+            .set_size(current, direction, text.max(1), status);
         self.layout();
     }
 
@@ -288,6 +305,13 @@ impl Editor {
         file: Option<&ExCall>,
         new: bool,
     ) {
+        // Arguments that are not valid fail before the window is split, as in Vim, which
+        // checks the command line before running it (finding M-9).
+        if let Some(call) = file
+            && (self.ex_file_arg(call).is_err() || self.read_options_of(call).is_err())
+        {
+            return;
+        }
         if !self.split_window(direction, size, None) {
             return;
         }
@@ -515,11 +539,15 @@ impl Editor {
         } else {
             (SizeChange::Set, args)
         };
-        // As Vim's atol(): leading digits count, the rest is ignored.
+        // As Vim's atol(): leading digits count, the rest is ignored, and a number too large
+        // gives the largest.
         let end = digits
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(digits.len());
-        let n = digits.get(..end).and_then(|d| d.parse::<usize>().ok());
+        let n = digits
+            .get(..end)
+            .filter(|d| !d.is_empty())
+            .map(|d| d.parse::<usize>().unwrap_or(usize::MAX));
         let n = match (change, n) {
             (SizeChange::Set, None) if args.is_empty() => None,
             (SizeChange::Set, None) => Some(1),
@@ -976,6 +1004,71 @@ mod tests {
 
     fn exits(effects: &[Effect]) -> bool {
         effects.iter().any(|e| matches!(e, Effect::Exit(_)))
+    }
+
+    #[test]
+    fn split_with_an_argument_that_is_not_valid_does_not_split() {
+        // Finding M-9: the window was split before the argument was found wrong.
+        for (command, error) in [
+            (":sp ++enc=bogus other.txt<CR>", "E474"),
+            (":vsp ++bad other.txt<CR>", "E474"),
+            (":sp #<CR>", "E194"),
+        ] {
+            let mut editor = editor_with_files(files_config(), &["a.txt"]);
+            run(&mut editor, command);
+            assert_eq!(windows(&editor), 1, "{command}");
+            let message = message_text(&editor);
+            assert!(message.starts_with(error), "{command}: {message}");
+        }
+        // As in Vim, `++opt` without a file name is not used: the window is split.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        run(&mut editor, ":sp ++enc=latin1<CR>");
+        assert_eq!(windows(&editor), 2);
+    }
+
+    #[test]
+    fn the_rightmost_window_can_be_one_column_wide() {
+        // Its frame has no separator column, so one column of text is all it needs. The
+        // widths are those of Vim 9.1 with 'columns' 80.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let widths = |editor: &Editor| -> Vec<usize> {
+            let layout = editor.layout_tree();
+            layout
+                .areas(editor.status_lines())
+                .iter()
+                .map(|a| a.width)
+                .collect()
+        };
+        run(&mut editor, ":vsp<CR><C-w>l:vertical resize 1<CR>");
+        assert_eq!(widths(&editor), vec![78, 1]);
+        run(&mut editor, ":vertical resize 0<CR>");
+        assert_eq!(widths(&editor), vec![78, 1]);
+        run(&mut editor, "<C-w>h:vertical resize 999<CR>");
+        assert_eq!(widths(&editor), vec![78, 1]);
+        // Entering it makes it 'winwidth' columns wide.
+        run(&mut editor, "<C-w>l");
+        assert_eq!(widths(&editor), vec![59, 20]);
+        // A column at the right edge: each of its windows can be one column wide.
+        run(&mut editor, ":split<CR>:vertical resize 1<CR>");
+        assert_eq!(widths(&editor), vec![78, 1, 1]);
+    }
+
+    #[test]
+    fn resize_takes_any_number_and_counts_text_lines_without_a_status_line() {
+        // Regression (review C-2): the size overflowed when added to the status line.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        run(&mut editor, ":sp<CR>:resize<CR>");
+        let biggest = editor.window().height();
+        run(&mut editor, ":resize 1<CR>:resize 18446744073709551615<CR>");
+        assert_eq!(editor.window().height(), biggest);
+        run(&mut editor, ":resize 99999999999999999999999<CR>");
+        assert_eq!(editor.window().height(), biggest);
+        // Regression (review M-10): with 'laststatus' 0 the bottom window has no status line,
+        // which `:resize` counted as text.
+        run(&mut editor, ":set ls=0<CR><C-w>j:resize 3<CR>");
+        assert_eq!(editor.window().height(), 3);
+        run(&mut editor, "<C-w>+");
+        assert_eq!(editor.window().height(), 4);
     }
 
     #[test]

@@ -44,104 +44,201 @@ pub enum MapModes {
 
 /// Identifies what an ex command does; several names can share one (`:ls` and `:files`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[allow(missing_docs)] // Each variant is the command of the same name.
 pub enum CommandId {
+    /// `:append`.
     Append,
+    /// `:badd`.
     Badd,
+    /// `:bdelete`.
     Bdelete,
+    /// `:bfirst`.
     Bfirst,
+    /// `:blast`.
     Blast,
+    /// `:bnext`.
     Bnext,
+    /// `:bprevious` and `:bNext`.
     Bprevious,
+    /// `:buffer`.
     Buffer,
+    /// `:buffers`, `:files`, and `:ls`.
     Buffers,
+    /// `:bwipeout`.
     Bwipeout,
+    /// `:cd` and `:chdir`.
     Cd,
+    /// `:center`.
     Center,
+    /// `:changes`.
     Changes,
+    /// `:checktime`.
     Checktime,
+    /// `:close`.
     Close,
+    /// `:Config`.
     Config,
+    /// `:copy` and `:t`.
     Copy,
+    /// `:delete`.
     Delete,
+    /// `:delmarks`.
     Delmarks,
+    /// `:earlier`.
     Earlier,
+    /// `:edit`.
     Edit,
+    /// `:enew`.
     Enew,
+    /// `:file`.
     File,
+    /// `:global`.
     Global,
+    /// `:help`.
     Help,
+    /// `:hide`.
     Hide,
+    /// `:history`.
     History,
+    /// `:join`.
     Join,
+    /// `:jumps`.
     Jumps,
+    /// `:later`.
     Later,
+    /// `:lcd` and `:lchdir`.
     Lcd,
+    /// `:left`.
     Left,
+    /// `:=`.
     LineNumber,
+    /// `:list`.
     List,
+    /// The mapping commands: `:map`, `:noremap`, `:unmap`, and `:mapclear`, and their forms
+    /// for each mode (`:nmap` and the others).
     Map(MapAction, MapModes),
+    /// `:mark` and `:k`.
     Mark,
+    /// `:marks`.
     Marks,
+    /// `:messages`.
     Messages,
+    /// `:move`.
     Move,
+    /// `:new`.
     New,
+    /// `:nohlsearch`.
     Nohlsearch,
+    /// `:normal`.
     Normal,
+    /// `:number` and `:#`.
     Number,
+    /// `:only`.
     Only,
+    /// `:print`.
     Print,
+    /// `:put`.
     Put,
+    /// `:pwd`.
     Pwd,
+    /// `:quitall` and `:qall`.
     QuitAll,
+    /// `:quit`.
     Quit,
+    /// `:read`.
     Read,
+    /// `:recover`.
     Recover,
+    /// `:redo`.
     Redo,
+    /// `:registers` and `:display`.
     Registers,
+    /// `:resize`.
     Resize,
+    /// `:retab`.
     Retab,
+    /// `:right`.
     Right,
+    /// `:saveas`.
     Saveas,
+    /// `:set`.
     Set,
+    /// `:setglobal`.
     SetGlobal,
+    /// `:setlocal`.
     SetLocal,
+    /// `:shell`.
     Shell,
+    /// `:<`.
     ShiftLeft,
+    /// `:>`.
     ShiftRight,
+    /// `:!`.
     Bang,
+    /// `:sort`.
     Sort,
+    /// `:split`.
     Split,
+    /// `:substitute`.
     Substitute,
+    /// `:&`.
     SubstituteRepeat,
+    /// `:~`.
     SubstituteRepeatLastPattern,
+    /// `:suspend` and `:stop`.
     Suspend,
+    /// `:tabclose`.
     Tabclose,
+    /// `:tabedit` and `:tabnew`.
     Tabedit,
+    /// `:tabfirst` and `:tabrewind`.
     Tabfirst,
+    /// `:tablast`.
     Tablast,
+    /// `:tabmove`.
     Tabmove,
+    /// `:tabnext`.
     Tabnext,
+    /// `:tabonly`.
     Tabonly,
+    /// `:tabprevious` and `:tabNext`.
     Tabprevious,
+    /// `:tabs`.
     Tabs,
+    /// `:tcd` and `:tchdir`.
     Tcd,
+    /// `:undo`.
     Undo,
+    /// `:undolist`.
     Undolist,
+    /// `:update`.
     Update,
+    /// `:version`.
     Version,
+    /// `:vertical`.
     Vertical,
+    /// `:vglobal`.
     Vglobal,
+    /// `:vnew`.
     Vnew,
+    /// `:vsplit`.
     Vsplit,
+    /// `:wall`.
     Wall,
+    /// `:wincmd`.
     Wincmd,
+    /// `:wqall`.
     Wqall,
+    /// `:write`.
     Write,
+    /// `:wq`.
     WriteQuit,
+    /// `:xall`.
     Xall,
+    /// `:xit` and `:exit`.
     Xit,
+    /// `:yank`.
     Yank,
+    /// `:DebugPanic`, a test-only hook that panics on purpose.
     #[cfg(feature = "test-util")]
     DebugPanic,
 }

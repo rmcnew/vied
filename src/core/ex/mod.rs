@@ -147,6 +147,12 @@ pub enum ExError {
         /// The identifier.
         tag: String,
     },
+    /// A `+cmd` argument (`:e +10 file`), which no command takes.
+    #[error("vied: +{command} is not supported; a file name that starts with + needs ./")]
+    CommandArgument {
+        /// The command, `$` for `+` alone.
+        command: String,
+    },
     /// `CTRL-T` cannot go back.
     #[error(transparent)]
     TagStack(#[from] crate::core::marks::TagStackError),
@@ -215,6 +221,15 @@ fn is_blank(c: char) -> bool {
 /// Skips leading `:` characters and blanks, as Vim does before a range and before a name.
 fn skip_colons(text: &str) -> &str {
     text.trim_start_matches(|c: char| c == ':' || is_blank(c))
+}
+
+/// Where the command name starts in `text`, whose range ends at `rest`: as Vim's
+/// `do_one_cmd()` looks it up, after what `skip_range()` takes for the range, which can lie
+/// past the range read. What lies between is ignored, as in Vim: `:2.d` and `:/a/\/d` delete
+/// line 2 (review finding L-4).
+fn command_text<'a>(text: &'a str, rest: &'a str) -> &'a str {
+    let at = range::skip_range(text);
+    if at.len() < rest.len() { at } else { rest }
 }
 
 /// Splits the command name from the rest (Vim's `find_ex_command()`).
@@ -316,7 +331,7 @@ pub fn parse_command(line: &str) -> Result<(ParsedCommand, Option<&str>), ExErro
         command.spec = find_command("print");
         return Ok((command, Some(next)));
     }
-    let (name, after) = command_name(rest);
+    let (name, after) = command_name(command_text(text, rest));
     let spec = find_command(name).ok_or_else(not_a_command)?;
     command.spec = Some(spec);
     let mut args = after;
@@ -693,12 +708,13 @@ pub fn completion_context(line: &str) -> CompletionContext {
         if text.starts_with('"') {
             return CompletionContext::Nothing;
         }
+        let start = text;
         let Ok((_, rest)) = Range::parse(text) else {
             return CompletionContext::Nothing;
         };
         offset += skip(text, rest);
         text = rest;
-        let rest = skip_colons(text);
+        let rest = command_text(start, skip_colons(text));
         offset += skip(text, rest);
         text = rest;
         let (name, after) = command_name(text);
@@ -940,6 +956,10 @@ mod tests {
         assert_eq!(file_name(&command.args), Ok(Some("my file".into())));
         assert_eq!(parse("e + f").0.command_arg.as_deref(), Some("$"));
         assert_eq!(parse("e +/a\\ b f").0.command_arg.as_deref(), Some("/a b"));
+        // A file name that starts with `+` is written `./+`.
+        let (command, _) = parse("e ./+notes.txt");
+        assert_eq!(command.command_arg, None);
+        assert_eq!(file_name(&command.args), Ok(Some("./+notes.txt".into())));
         let (command, _) = parse("w >> log");
         assert!(command.append);
         assert_eq!(command.args, "log");

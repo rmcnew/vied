@@ -139,11 +139,14 @@ pub(super) fn typed_search(command: &NormalCommand) -> Option<bool> {
     }
 }
 
-/// Escapes `text` so that a pattern matches it literally.
+/// Escapes `text` so that a pattern matches it literally: Perl's metacharacters, and `/`,
+/// so that the pattern can be recalled into a `/` search, as Vim's `nv_ident()` escapes it.
+/// Other punctuation stays as it is: fancy-regex reads `\<` and `\>` as word boundaries.
 fn escape_literal(text: &str) -> String {
+    const SPECIAL: &str = r"\.+*?()|[]{}^$/";
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_ascii_punctuation() && c != '_' {
+        if SPECIAL.contains(c) {
             escaped.push('\\');
         }
         escaped.push(c);
@@ -350,6 +353,8 @@ impl Editor {
         self.window.set_top_line(top);
         self.window.set_left_col(left);
         self.mode = prompt.return_mode;
+        // The text may have changed while the prompt was open (a filter's or a read's result).
+        self.clamp_cursor();
         self.redraw = true;
         if run {
             self.search.typed = Some(input);
@@ -488,6 +493,8 @@ impl Editor {
                     Some((start, end)) => {
                         self.search.preview = Some((start, end));
                         self.window.set_cursor_keep_curswant(start);
+                        // A match at the end of a line is shown by its highlight.
+                        self.clamp_cursor();
                         self.scroll_to_cursor();
                         self.redraw = true;
                     }
@@ -624,6 +631,8 @@ impl Editor {
         } else {
             escaped
         };
+        // Compiled first, so that a pattern that fails changes nothing.
+        self.compile(&pattern, true)?;
         // The pattern goes into the search history, as in Vim's nv_ident().
         self.add_history(HistoryKind::Search, &pattern, None);
         let last = LastSearch {
@@ -1130,6 +1139,13 @@ mod tests {
         assert_eq!(escape_literal("a.b*c"), r"a\.b\*c");
         assert_eq!(escape_literal("foo_bar"), "foo_bar");
         assert_eq!(escape_literal("x/y"), r"x\/y");
+        // Finding M-2: `\<` and `\>` are word boundaries in fancy-regex, and rejected.
+        assert_eq!(escape_literal("a<b>-c@d"), "a<b>-c@d");
+        let all = r"\.+*?()|[]{}^$/<>-#~'`";
+        let pattern = Pattern::new(&escape_literal(all), CaseRule::default())
+            .expect("an escaped text is a valid pattern");
+        let found = pattern.find_at(all, 0).expect("no error").expect("a match");
+        assert_eq!(found, 0..all.len());
     }
 
     #[test]
@@ -1170,6 +1186,21 @@ mod editor_tests {
     fn cursor(editor: &Editor) -> (usize, usize) {
         let pos = editor.window().cursor();
         (pos.line.get(), pos.col.get())
+    }
+
+    #[test]
+    fn star_finds_punctuation_with_angle_brackets() {
+        // Finding M-2: `<=` became `\<=`, which is rejected, and the last search was lost.
+        // No keyword follows on the line, so `*` takes the punctuation (`:help star`).
+        let (mut editor, _) = editor_with("x <=\nz <=", 80, 24);
+        let _ = keys(&mut editor, "/x<CR>3|*");
+        assert_eq!(cursor(&editor), (1, 2));
+        assert_eq!(
+            editor.search.last.as_ref().map(|l| l.pattern.as_str()),
+            Some("<=")
+        );
+        let _ = keys(&mut editor, "#");
+        assert_eq!(cursor(&editor), (0, 2));
     }
 
     #[test]
@@ -1256,6 +1287,25 @@ mod editor_tests {
         let _ = keys(&mut editor, "<Esc>");
         assert_eq!(cursor(&editor), (0, 0));
         assert_eq!(editor.search_preview(), None);
+    }
+
+    #[test]
+    fn incsearch_keeps_the_cursor_on_a_character_for_an_end_of_line_match() {
+        // Regression (review C-1): previewing `/$` put the cursor past the end of the line.
+        let (mut editor, _) = editor_with("one\ntwo", 80, 24);
+        let effects = keys(&mut editor, "/$");
+        let job = jobs(&effects).last().cloned().expect("a preview");
+        let outcome = crate::core::search::run_job(&job, &|| false).expect("not cancelled");
+        let _ = editor.handle(Event::Service(ServiceMessage::SearchDone {
+            id: job.id,
+            outcome,
+        }));
+        assert!(editor.cursor_is_valid());
+        assert_eq!(cursor(&editor), (0, 2));
+        let end = Position::new(LineIdx::new(0), ByteCol::new(3));
+        assert_eq!(editor.search_preview(), Some((end, end)));
+        let _ = keys(&mut editor, "<Esc>");
+        assert_eq!(cursor(&editor), (0, 0));
     }
 
     #[test]

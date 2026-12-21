@@ -370,6 +370,9 @@ pub struct Editor {
     key_typed: bool,
     /// How deeply `:normal` commands are nested; their changes form one undo step.
     normal_depth: usize,
+    /// The `:normal` commands running, the innermost last; they stay while one waits for the
+    /// clipboard.
+    normal_runs: Vec<global::NormalRun>,
     /// How the next read of a buffer's file decodes it (`:e ++enc`).
     read_options: Option<files::ReadOptions>,
     /// The buffers `:wa` has yet to write.
@@ -490,6 +493,7 @@ impl Editor {
             confirm: None,
             key_typed: false,
             normal_depth: 0,
+            normal_runs: Vec::new(),
             read_options: None,
             write_queue: None,
             pending_reads: Vec::new(),
@@ -1653,6 +1657,7 @@ impl Editor {
             self.parser.reset();
             self.clipboard_fresh.clear();
             self.info("Interrupted");
+            self.abandon_normal();
             if self.global.is_some() {
                 self.search.totals.interrupted = true;
                 self.end_global();
@@ -1671,6 +1676,7 @@ impl Editor {
         // already are not read again.
         self.clipboard_fresh.push(selection);
         self.run_resume(resume);
+        self.continue_normal(0);
         self.continue_global();
         if self.clipboard_wait.is_none() {
             self.clipboard_fresh.clear();
@@ -1856,20 +1862,7 @@ impl Editor {
         let Some(text) = self.text() else {
             return;
         };
-        let mut pos = self.window.cursor();
-        pos.line = pos.line.min(text.last_line());
-        let Some(line) = text.line(pos.line) else {
-            return;
-        };
-        let len = line.len_bytes();
-        let mut col = pos.col.get().min(len);
-        if !insert && col >= len && len > 0 {
-            col = prev_grapheme_boundary(line, len).unwrap_or(0);
-        }
-        if !is_grapheme_boundary(line, col) {
-            col = prev_grapheme_boundary(line, col).unwrap_or(0);
-        }
-        pos.col = ByteCol::new(col);
+        let pos = clamp_position(text, self.window.cursor(), insert);
         if pos != self.window.cursor() {
             self.window.set_cursor_keep_curswant(pos);
         }
@@ -1967,4 +1960,23 @@ fn register_value_from_clipboard(text: &str) -> RegisterValue {
     } else {
         RegisterValue::charwise(text)
     }
+}
+
+/// Moves a position into `text`: onto its last line at most, onto a grapheme boundary, and, in
+/// Normal mode (`insert` false), onto a character of a line that has one rather than past its
+/// end.
+fn clamp_position(text: &Text, pos: Position, insert: bool) -> Position {
+    let line_idx = pos.line.min(text.last_line());
+    let Some(line) = text.line(line_idx) else {
+        return Position::new(line_idx, ByteCol::ZERO);
+    };
+    let len = line.len_bytes();
+    let mut col = pos.col.get().min(len);
+    if !insert && col >= len && len > 0 {
+        col = prev_grapheme_boundary(line, len).unwrap_or(0);
+    }
+    if !is_grapheme_boundary(line, col) {
+        col = prev_grapheme_boundary(line, col).unwrap_or(0);
+    }
+    Position::new(line_idx, ByteCol::new(col))
 }

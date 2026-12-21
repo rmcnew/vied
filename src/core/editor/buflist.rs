@@ -159,6 +159,33 @@ impl Editor {
     }
 
     /// Returns `true` if the buffer's text is in memory (Vim's `ml_mfp != NULL`).
+    /// The buffer other than `except` whose file is `location`.
+    pub(super) fn buffer_named(&self, location: &Location, except: BufferId) -> Option<BufferId> {
+        self.buffers
+            .iter()
+            .find(|(id, b)| *id != except && b.location() == Some(location))
+            .map(|(id, _)| id)
+    }
+
+    /// Lets `buffer` take the name `location` (Vim's `setfname()`): another buffer with that
+    /// name keeps it if it is loaded or shown in a window, and `false` is returned; one that
+    /// is neither is wiped, as Vim does, so that no two buffers share a file.
+    pub(super) fn free_name(&mut self, buffer: BufferId, location: &Location) -> bool {
+        let Some(other) = self.buffer_named(location, buffer) else {
+            return true;
+        };
+        if self.buffer_in_use(other) {
+            return false;
+        }
+        self.finish_removal(other, Removal::Wipe);
+        true
+    }
+
+    /// Returns `true` if a buffer is loaded or shown in a window.
+    pub(super) fn buffer_in_use(&self, buffer: BufferId) -> bool {
+        self.is_loaded(buffer) || self.windows_showing(buffer) > 0
+    }
+
     fn is_loaded(&self, buffer: BufferId) -> bool {
         self.buffers
             .get(buffer)
@@ -654,17 +681,25 @@ impl Editor {
         unloaded.or_else(|| all.into_iter().find(|&b| usable(b)))
     }
 
+    /// Unloads a buffer: with its text go the watch on its file, its recovery data, and the
+    /// copy of its text kept for searching, which may hold a skip-listed file (G26).
+    pub(super) fn unload_buffer(&mut self, buffer: BufferId) {
+        let Some(buf) = self.buffers.get_mut(buffer) else {
+            return;
+        };
+        buf.unload();
+        if buf.location().is_some() {
+            self.effects.push(Effect::UnwatchFile { buffer });
+        }
+        self.reloading.retain(|b| *b != buffer);
+        self.remove_recovery(buffer);
+        self.search.texts.remove(buffer);
+    }
+
     /// Unloads a buffer no window shows and takes it out of the list, or forgets it.
     fn finish_removal(&mut self, buffer: BufferId, removal: Removal) {
-        if self.is_loaded(buffer)
-            && let Some(buf) = self.buffers.get_mut(buffer)
-        {
-            buf.unload();
-            if buf.location().is_some() {
-                self.effects.push(Effect::UnwatchFile { buffer });
-            }
-            self.reloading.retain(|b| *b != buffer);
-            self.remove_recovery(buffer);
+        if self.is_loaded(buffer) {
+            self.unload_buffer(buffer);
         }
         match removal {
             Removal::Delete => {

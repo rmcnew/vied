@@ -116,6 +116,12 @@ impl<'t> Haystack<'t> {
         self.base
     }
 
+    /// The text, from [`Haystack::base`] to the end of the buffer's text.
+    #[must_use]
+    pub fn text(&self) -> &'t str {
+        self.text
+    }
+
     /// The length of the buffer's text.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -633,6 +639,13 @@ mod tests {
         // Without `g`, the joined line gets one more substitution only for a match that
         // joins again.
         assert_eq!(substitute("ab\nab\nab", "b\\na", "-", false), "a--b");
+        // Finding H-7: `\b` in a class is a backspace, so this range holds `\n`; the pattern
+        // was thought never to match a line break, and was searched in the range only.
+        let text = "a\tb\nc";
+        assert_eq!(
+            apply(text, &plan_with(text, r"[\b-\r]", "X", true, (0, 0), 64)),
+            "aXbXc"
+        );
     }
 
     #[test]

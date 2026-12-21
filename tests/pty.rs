@@ -580,6 +580,26 @@ fn a_shell_command_gets_the_terminal_and_the_keys_typed_for_it() -> Result<(), B
 }
 
 #[test]
+fn a_signal_ends_vied_while_a_command_has_the_terminal() -> Result<(), Box<dyn Error>> {
+    // Finding H-3: SIGTERM and SIGHUP were not read until the command ended and a key was
+    // typed at the prompt.
+    for (signal, command, wait) in [
+        ("TERM", ":!sleep 600\r", LEAVE_ALTERNATE_SCREEN),
+        ("HUP", ":!true\r", "Press ENTER or type command to continue"),
+    ] {
+        let home = home_with_file("f.txt", "hello\n")?;
+        let mut vied = Vied::start(home, &["f.txt"], false)?;
+        vied.wait_for("hello")?;
+        vied.type_keys(":set shell=/bin/sh\r")?;
+        vied.type_keys(command)?;
+        vied.wait_for_output(wait, 1)?;
+        vied.signal(signal)?;
+        assert_eq!(vied.wait_exit()?, 1, "after SIG{signal}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_key_typed_at_the_prompt_is_a_command() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
     let mut vied = Vied::start(home, &["f.txt"], false)?;

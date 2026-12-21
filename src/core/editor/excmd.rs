@@ -398,6 +398,13 @@ impl Editor {
         let Some(id) = call.id() else {
             return false;
         };
+        // No command runs a `+cmd` yet: it fails rather than being dropped (finding M-8).
+        if let Some(command) = &call.command.command_arg {
+            self.ex_error(&ExError::CommandArgument {
+                command: command.clone(),
+            });
+            return true;
+        }
         let bang = call.command.bang;
         match id {
             CommandId::Quit if call.addr_count > 0 => self.quit_window(call.line2, bang),

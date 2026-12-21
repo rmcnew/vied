@@ -587,6 +587,14 @@ pub enum Effect {
         /// The buffer.
         buffer: BufferId,
     },
+    /// Check a buffer's new file against the persistence skip list, after `:file {name}`
+    /// gave the buffer another name; the answer is [`ServiceMessage::FileClassified`].
+    ClassifyFile {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its new file.
+        location: Location,
+    },
     /// Wake the core with [`Event::Timer`] after a delay.
     SetTimer {
         /// The timer's id.

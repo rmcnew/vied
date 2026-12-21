@@ -4,8 +4,8 @@
 //! A substitution follows Vim's `do_sub()`: which pattern and replacement it uses, its flags
 //! (`& g c e i I n p # l r` and 'gdefault'), the range and count, the messages, the marks
 //! `'[` and `']`, and where the cursor ends. Its pattern is a Perl regular expression, and its
-//! replacement uses the syntax of fancy-regex's default `Expander`, passed on as typed
-//! (AGENTS.md §10.1):
+//! replacement uses the syntax of fancy-regex's default `Expander`, passed on as typed but for
+//! `\\`, which is one `\` as in Perl (AGENTS.md §10.1):
 //!
 //! | Purpose | vied (fancy-regex) | Perl |
 //! |---------|--------------------|------|
@@ -15,7 +15,9 @@
 //! | Named group | `$name`, `${name}` | `$+{name}` |
 //! | Whole match | `$0`, `${0}` | `$&` |
 //! | Literal `$` | `$$` | `\$` |
-//! | Backslash escapes (`\n`, `\t`, `\\`) | none: `\` is copied literally | interpreted |
+//! | Literal `\` | `\\` | `\\` |
+//! | The delimiter | `\` before it (`\/`) | `\` before it (`\/`) |
+//! | Other backslash escapes (`\n`, `\t`) | none: `\` is copied literally | interpreted |
 //! | Numbered reference (other than `$0`) when the pattern has named groups | error (use the name; `$0` is still allowed) | allowed |
 //! | Reference to a nonexistent group | error | empty string |
 //!
@@ -38,8 +40,8 @@ use crate::core::ex::{CommandId, ExError};
 use crate::core::keymap::{Key, KeyInput};
 use crate::core::options::OptionId;
 use crate::core::search::{
-    CaseRule, Haystack, Pattern, Replacement, ScanMemo, SubstitutePlan, SubstituteScope,
-    Substitution, plan_substitution,
+    CaseRule, Pattern, Replacement, ScanMemo, SubstitutePlan, SubstituteScope, Substitution,
+    plan_substitution,
 };
 use crate::core::text::{ByteCol, ByteIdx, Edit, LineIdx, Position};
 
@@ -491,7 +493,6 @@ impl Editor {
             0
         };
         let text = self.search.texts.get_from(id, revision, rope, base);
-        let text = Haystack::from_offset(text, base);
         let mut memo = self
             .search
             .scan_memo
@@ -707,6 +708,9 @@ impl Editor {
         };
         self.search.preview = Some((start, end));
         self.window.set_cursor_keep_curswant(start);
+        // A match at the end of a line or inside a character is shown by its highlight; the
+        // cursor goes to a character, as Normal mode requires.
+        self.clamp_cursor();
         self.scroll_to_cursor();
         self.redraw = true;
     }
@@ -865,6 +869,37 @@ mod tests {
         super::super::tests::editor_with_config(text, config).0
     }
 
+    #[test]
+    fn a_backslash_before_a_literal_dollar_can_be_written() {
+        // Finding M-3: nothing wrote `\$`. As in Perl, `\\` is a backslash and `\$` is
+        // refused, for Perl reads it as a literal `$`.
+        let (mut editor, _) = editor_with("cost $5 or $6", 40, 10);
+        let _ = keys(&mut editor, r":s/\$/\\$$/g<CR>");
+        assert_eq!(contents(&editor), r"cost \$5 or \$6");
+        for refused in [r":s/o/\$/<CR>", r":s/o/\$$/<CR>"] {
+            let _ = keys(&mut editor, refused);
+            assert!(
+                message(&editor).is_some_and(|m| m.contains("$$")),
+                "{refused}: {:?}",
+                message(&editor)
+            );
+            assert_eq!(contents(&editor), r"cost \$5 or \$6");
+        }
+    }
+
+    #[test]
+    fn a_backslash_can_end_the_replacement_before_the_delimiter() {
+        // Finding M-3: `\\` before the delimiter put two backslashes in, and `\#` escapes
+        // the delimiter, so nothing put one there. In Perl, `s#/#\\#g` gives `a\b\c`.
+        let (mut editor, _) = editor_with("a/b/c", 40, 10);
+        let _ = keys(&mut editor, r":s#/#\\#g<CR>");
+        assert_eq!(contents(&editor), r"a\b\c");
+        let _ = keys(&mut editor, r":s#\\#\##<CR>");
+        assert_eq!(contents(&editor), r"a#b\c");
+        let _ = keys(&mut editor, r":s/\\/x\\\/y/<CR>");
+        assert_eq!(contents(&editor), r"a#bx\/yc");
+    }
+
     // Confirm mode (`:help :s_c`).
 
     #[test]
@@ -891,6 +926,32 @@ mod tests {
         assert_eq!(editor.search_preview(), None);
         // The cursor stays on the last match asked about.
         assert_eq!(cursor(&editor), (1, 0));
+    }
+
+    #[test]
+    fn confirm_keeps_the_cursor_on_a_character_for_end_of_line_and_mid_character_matches() {
+        // Regression (review C-1): a zero-width match at the end of a line, or one inside a
+        // character, put the Normal-mode cursor past the end or inside the character.
+        let (mut editor, _) = editor_with("abc\nde", 40, 10);
+        let _ = keys(&mut editor, ":%s/$/x/c<CR>");
+        assert!(editor.cursor_is_valid());
+        assert_eq!(cursor(&editor), (0, 2));
+        let shown = editor.search_preview().expect("the match is shown");
+        assert_eq!((shown.0.col.get(), shown.1.col.get()), (3, 3));
+        let _ = keys(&mut editor, "y");
+        assert!(editor.cursor_is_valid());
+        assert_eq!(cursor(&editor), (1, 1));
+        let _ = keys(&mut editor, "y");
+        assert_eq!(contents(&editor), "abcx\ndex");
+        assert!(editor.cursor_is_valid());
+
+        let (mut editor, _) = editor_with("e\u{301}x", 40, 10);
+        let _ = keys(&mut editor, r":s/\p{Mn}//c<CR>");
+        assert!(editor.cursor_is_valid());
+        assert_eq!(cursor(&editor), (0, 0));
+        let _ = keys(&mut editor, "y");
+        assert_eq!(contents(&editor), "ex");
+        assert!(editor.cursor_is_valid());
     }
 
     #[test]
@@ -977,14 +1038,13 @@ mod tests {
         editor.run_ex("g/^/normal x");
         assert_eq!(contents(&editor), "\n");
         let (mut editor, _) = editor_with("a\na", 40, 10);
-        editor.run_keys_now(
-            &crate::core::keymap::parse_keys(
-                ":%s/a/b/c<CR>y",
-                crate::core::keymap::NotationContext::default(),
-            )
-            .expect("keys"),
-            true,
-        );
+        let keys = crate::core::keymap::parse_keys(
+            ":%s/a/b/c<CR>y",
+            crate::core::keymap::NotationContext::default(),
+        )
+        .expect("keys");
+        let rest = editor.run_queued_now(super::super::repeat::queue_keys(&keys, 0, true));
+        assert!(rest.is_empty());
         assert_eq!(contents(&editor), "b\na");
         assert_eq!(editor.substitute_question(), None);
     }

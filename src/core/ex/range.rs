@@ -270,6 +270,65 @@ fn to_i64(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// Returns `text` from where Vim's `skip_range()` finds the command after the range at its
+/// start: past every character that can be part of a range, a pattern and its escaped
+/// delimiters, `\/`, `\?`, and `\&`, a mark at the start or after `,` or `;`, and then any
+/// `:` and blanks and a `*`. This can go past the end of the range that [`Range::parse`]
+/// reads: as in Vim, which looks up the command here but evaluates only the range it reads,
+/// what lies between is ignored (`:2.d` and `:/a/\/d` delete line 2).
+pub(super) fn skip_range(text: &str) -> &str {
+    const RANGE_CHARS: &str = " \t0123456789.$%'/?-+,;\\";
+    let mut chars = text.char_indices().peekable();
+    let mut end = text.len();
+    while let Some(&(i, c)) = chars.peek() {
+        if !RANGE_CHARS.contains(c) {
+            end = i;
+            break;
+        }
+        chars.next();
+        match c {
+            '\\' => match chars.peek() {
+                Some((_, '/' | '?' | '&')) => {}
+                _ => {
+                    end = i;
+                    break;
+                }
+            },
+            '\'' => {
+                // A mark is only taken at the start or after a separator.
+                let before = text.get(..i).unwrap_or("").trim_end_matches([' ', '\t']);
+                if !before.is_empty() && !before.ends_with([',', ';']) {
+                    end = i;
+                    break;
+                }
+            }
+            '/' | '?' => {
+                // The pattern, up to its delimiter, which a backslash escapes.
+                while let Some(&(_, p)) = chars.peek() {
+                    if p == c {
+                        break;
+                    }
+                    chars.next();
+                    if p == '\\' {
+                        chars.next();
+                    }
+                }
+            }
+            _ => continue,
+        }
+        // The character after a `\`, the mark's name, or the closing delimiter.
+        chars.next();
+    }
+    let mut rest = text.get(end..).unwrap_or("");
+    while let Some(after) = rest.strip_prefix(':') {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    if let Some(after) = rest.strip_prefix('*') {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    rest
+}
+
 /// Parses one item: `%`, `*`, an address, or nothing.
 fn parse_item(text: &str) -> Result<(RangeItem, &str), ExError> {
     let mut parts = Vec::new();
@@ -630,5 +689,31 @@ mod tests {
             eval("'b", 1).map(|_| ()),
             Err(ExError::Mark(crate::core::marks::MarkError::NotSet))
         );
+    }
+
+    #[test]
+    fn skip_range_stops_where_vim_looks_for_the_command() {
+        // Vim 9.1's skip_range(), for review finding L-4.
+        for (text, rest) in [
+            ("2.d", "d"),
+            ("/foo/\\/d", "d"),
+            ("/a\\/b/,\\?\\&$-1;'a+2 : :*p", "p"),
+            ("2\\?x", "x"),
+            ("'<,'>s/a/b/", "s/a/b/"),
+            ("2, 'a,3d", "d"),
+            // A mark after an address without a separator, blanks or not, is not part of the
+            // range.
+            ("2'ad", "'ad"),
+            ("2 'ad", "'ad"),
+            ("\\xd", "\\xd"),
+            ("2\\/", ""),
+            ("/unclosed", ""),
+            ("'", ""),
+            // A mark's name can be any character.
+            ("'é,.d", "d"),
+            ("g/x/d", "g/x/d"),
+        ] {
+            assert_eq!(skip_range(text), rest, "{text}");
+        }
     }
 }

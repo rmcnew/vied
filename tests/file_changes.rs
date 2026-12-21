@@ -82,6 +82,7 @@ impl Harness {
         let mut queue = effects;
         while !queue.is_empty() {
             let mut waiting = 0;
+            let mut classifying = 0;
             for effect in std::mem::take(&mut queue) {
                 match effect {
                     Effect::LoadFile {
@@ -110,6 +111,12 @@ impl Harness {
                             .await?;
                         waiting += 1;
                     }
+                    Effect::ClassifyFile { buffer, location } => {
+                        self.requests
+                            .send(FileRequest::Classify { buffer, location })
+                            .await?;
+                        classifying += 1;
+                    }
                     Effect::CheckFile {
                         buffer,
                         location,
@@ -124,7 +131,7 @@ impl Harness {
                     _ => {}
                 }
             }
-            while waiting > 0 {
+            while waiting > 0 || classifying > 0 {
                 let message = tokio::time::timeout(ANSWER_TIMEOUT, self.results.recv())
                     .await?
                     .ok_or("the file service stopped")?;
@@ -135,6 +142,9 @@ impl Harness {
                         | ServiceMessage::DirectoryListed { .. }
                 ) {
                     waiting -= 1;
+                }
+                if classifying > 0 && matches!(message, ServiceMessage::FileClassified { .. }) {
+                    classifying -= 1;
                 }
                 queue.extend(self.editor.handle(Event::Service(message)));
             }
@@ -391,6 +401,65 @@ async fn a_file_reached_through_a_link_into_a_skip_listed_directory_is_classifie
         })
         .collect();
     assert_eq!(journaled, [true]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_read_again_keeps_the_cursors_of_other_windows_inside_it() -> TestResult {
+    // Regression (review H-1): a file too long to read again as one undo step replaced the
+    // text without moving the cursors of the other windows that show it.
+    let long: String = (0..20_000).map(|i| format!("{i}\n")).collect();
+    let mut h = Harness::open(with_file(&long)?, OptionStore::default()).await?;
+    h.keys(":sp<CR>G<C-w>j").await?;
+    let shorter: String = (0..10_001).map(|i| format!("{i}\n")).collect();
+    h.change_file(&shorter)?;
+    h.focus().await?;
+    assert_eq!(
+        h.editor.current_buffer().map(|b| b.text().len_lines()),
+        Some(10_001)
+    );
+    let other = h
+        .editor
+        .screen_windows()
+        .iter()
+        .find(|w| !w.current)
+        .map(|w| (w.window.cursor().line.get(), w.window.top_line().get()))
+        .ok_or("the other window")?;
+    assert!(other.0 <= 10_000, "cursor line {}", other.0);
+    assert!(other.1 <= 10_000, "top line {}", other.1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_buffer_renamed_with_file_is_classified_and_journaled() -> TestResult {
+    // Regression (review C-3): `:file {name}` left the buffer unclassified, so its edits were
+    // never journaled, and it counted as on the skip list.
+    let service = ServiceConfig {
+        skip: SkipList::new(&["/secret/*"], &[]),
+        ..ServiceConfig::default()
+    };
+    let mut h = Harness::open_with(with_file("abc\n")?, OptionStore::default(), service).await?;
+    let journaled = |effects: &[Effect]| -> Vec<(String, bool)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Journal(batch) => Some((batch.location.to_string(), batch.skip_listed)),
+                _ => None,
+            })
+            .collect()
+    };
+    h.keys(":file /project/renamed.txt<CR>").await?;
+    let effects = h.keys("x").await?;
+    assert_eq!(
+        journaled(&effects),
+        [("/project/renamed.txt".to_string(), false)]
+    );
+    h.keys(":file /secret/renamed.txt<CR>").await?;
+    let effects = h.keys("x").await?;
+    assert_eq!(
+        journaled(&effects),
+        [("/secret/renamed.txt".to_string(), true)]
+    );
     Ok(())
 }
 

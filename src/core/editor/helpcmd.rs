@@ -152,14 +152,15 @@ impl Editor {
         true
     }
 
-    /// The buffer that shows help page `page`, made if there is none yet.
+    /// The buffer that shows help page `page`, made if there is none yet, and given the
+    /// page again if `:bdelete` unloaded it (finding M-6): no help page is empty.
     fn help_buffer(&mut self, page: usize) -> BufferId {
-        if let Some(id) = self
+        let existing = self
             .buffers
             .iter()
             .find(|(_, b)| b.help_page() == Some(page))
-            .map(|(id, _)| id)
-        {
+            .map(|(id, b)| (id, b.text().is_empty()));
+        if let Some((id, false)) = existing {
             return id;
         }
         let (name, text) = self
@@ -167,7 +168,10 @@ impl Editor {
             .page(page)
             .map(|p| (p.name().to_string(), Text::from(p.text())))
             .unwrap_or_default();
-        let id = self.add_buffer(None, None);
+        let id = match existing {
+            Some((id, _)) => id,
+            None => self.add_buffer(None, None),
+        };
         if let Some(buf) = self.buffers.get_mut(id) {
             buf.set_help(page, &name, text);
         }
@@ -335,6 +339,19 @@ mod tests {
         run(&mut editor, ":help<CR>");
         assert_eq!(editor.window.cursor().line, LineIdx::ZERO);
         assert!(current_line(&editor).contains("*help*"));
+    }
+
+    #[test]
+    fn help_shows_its_page_again_after_bdelete() {
+        // Finding M-6: `:bdelete` emptied the help buffer, and `:help` showed it empty.
+        let (mut editor, _) = editor_with("text", 100, 40);
+        run(&mut editor, ":help :substitute<CR>");
+        run(&mut editor, ":bdelete<CR>");
+        assert!(!editor.in_help_buffer());
+        run(&mut editor, ":help :substitute<CR>");
+        assert!(editor.in_help_buffer());
+        assert!(current_line(&editor).contains("*:substitute*"));
+        assert!(!editor.text().is_some_and(Text::is_empty));
     }
 
     #[test]

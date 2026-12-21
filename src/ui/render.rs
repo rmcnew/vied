@@ -291,10 +291,23 @@ impl SearchMatches {
                 }
             }
         }
+        // Matches come in order: one that starts below the window's last line, and every
+        // later one, is not shown. The text below stays in the slice for matches that start
+        // in the window and end below it.
+        let below = top
+            .get()
+            .saturating_add(rows)
+            .checked_sub(first)
+            .and_then(|i| line_starts.get(i))
+            .copied()
+            .unwrap_or(usize::MAX);
         let mut ranges = Vec::new();
         for found in LineMatches::new(pattern, &slice, 0) {
             // A failed search (the backtrack limit) leaves the rest unhighlighted.
             let Ok(found) = found else { break };
+            if found.start >= below {
+                break;
+            }
             if found.is_empty() {
                 continue;
             }
@@ -330,10 +343,17 @@ impl SearchMatches {
         {
             return Some(INC_SEARCH);
         }
+        // The ranges are in order and do not overlap: the one that may hold the cell is the
+        // last that starts at or before it. Up to a million of them are drawn per frame, so a
+        // scan per cell would freeze the screen (finding H-6).
         let byte = byte.get();
-        self.ranges
-            .iter()
-            .any(|&(l, start, end)| l == line && start <= byte && byte < end)
+        let after = self
+            .ranges
+            .partition_point(|&(l, start, _)| (l, start) <= (line, byte));
+        after
+            .checked_sub(1)
+            .and_then(|i| self.ranges.get(i))
+            .is_some_and(|&(l, _, end)| l == line && byte < end)
             .then_some(SEARCH)
     }
 }
@@ -1495,6 +1515,37 @@ mod tests {
         insta::assert_snapshot!("hlsearch_match_spanning_lines", styled_screen(&editor));
         keys(&mut editor, ":noh<CR>");
         assert!(!styled_screen(&editor).contains('Y'));
+    }
+
+    #[test]
+    fn a_cell_is_in_a_match_exactly_when_a_range_of_its_line_holds_it() {
+        // Finding H-6: the lookup is a binary search; it must agree with a scan.
+        let line = LineIdx::new;
+        let matches = SearchMatches {
+            ranges: vec![
+                (line(0), 2, 4),
+                (line(0), 4, 5),
+                (line(0), 9, 12),
+                (line(2), 0, 1),
+                (line(5), 3, 1000),
+            ],
+            preview: None,
+        };
+        for l in 0..7 {
+            for byte in 0..1100 {
+                let scan = matches
+                    .ranges
+                    .iter()
+                    .any(|&(rl, start, end)| rl == line(l) && start <= byte && byte < end);
+                assert_eq!(
+                    matches.style(line(l), ByteCol::new(byte)).is_some(),
+                    scan,
+                    "line {l}, byte {byte}"
+                );
+            }
+        }
+        let none = SearchMatches::default();
+        assert!(none.style(line(0), ByteCol::new(0)).is_none());
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! Replacement strings of `:s` (design §7.5, AGENTS.md §10.1).
 //!
 //! Replacements use the syntax of fancy-regex's default [`Expander`], the same as the `regex`
-//! crate's, unchanged: the user's text is passed to the expander as written. This table is the
-//! reference; AGENTS.md §10.1 and the help page of `:s` (`:help :s`) reproduce it, and all three
-//! are kept in step.
+//! crate's: the user's text is passed to the expander as written, except that `\\` becomes
+//! one `\`, as in Perl, so that a replacement can end with a backslash before the closing
+//! delimiter (`:s#/#\\#g`). The delimited command has already taken the `\` out of an
+//! escaped delimiter (`\/`), as Perl does. This table is the reference; AGENTS.md §10.1 and
+//! the help page of `:s` (`:help :s`) reproduce it, and all three are kept in step.
 //!
 //! | Purpose | vied (fancy-regex) | Perl |
 //! |---------|--------------------|------|
@@ -13,14 +15,16 @@
 //! | Named group | `$name`, `${name}` | `$+{name}` |
 //! | Whole match | `$0`, `${0}` | `$&` |
 //! | Literal `$` | `$$` | `\$` |
-//! | Backslash escapes (`\n`, `\t`, `\\`) | none: `\` is copied literally | interpreted |
+//! | Literal `\` | `\\` | `\\` |
+//! | The delimiter | `\` before it (`\/`) | `\` before it (`\/`) |
+//! | Other backslash escapes (`\n`, `\t`) | none: `\` is copied literally | interpreted |
 //! | Numbered reference (other than `$0`) when the pattern has named groups | error (use the name; `$0` is still allowed) | allowed |
 //! | Reference to a nonexistent group | error | empty string |
 //!
 //! The expander itself expands a reference to a group that does not exist to nothing, and it
 //! reads `\$1` as a literal `\` followed by group 1. [`Replacement::new`] therefore first
 //! rejects Perl-style forms with a hint, and then runs `Expander::default().check`, so that a
-//! typo never deletes text.
+//! typo never deletes text. A `\` and a `$` are written `\\$$`.
 
 use fancy_regex::{Captures, CompileError, Expander};
 
@@ -89,6 +93,9 @@ pub enum ReplacementError {
 /// A replacement string checked against the pattern whose matches it replaces.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Replacement {
+    /// The replacement string as written.
+    written: String,
+    /// What the expander is given: `written` with each `\\` made one `\`.
     template: String,
     /// The template refers to groups, so matches need their captures.
     has_references: bool,
@@ -96,7 +103,8 @@ pub struct Replacement {
 
 impl Replacement {
     /// Checks `template` for use with `pattern`: Perl-style forms are rejected with a hint
-    /// first, and then references to groups that the pattern does not have.
+    /// first, and then references to groups that the pattern does not have. `\\` stands for
+    /// one `\`, as in Perl; any other `\` is copied as it is.
     ///
     /// # Errors
     ///
@@ -118,24 +126,30 @@ impl Replacement {
     /// assert_eq!(out, "home at mex");
     /// assert!(Replacement::new("$3", &pattern).is_err());
     /// assert!(Replacement::new(r"\$1", &pattern).is_err());
+    /// let backslash = Replacement::new(r"\\$1", &pattern)?;
+    /// out.clear();
+    /// backslash.expand(Some(&captures), &mut out);
+    /// assert_eq!(out, r"\me");
     /// # Ok(())
     /// # }
     /// ```
     pub fn new(template: &str, pattern: &Pattern) -> Result<Self, ReplacementError> {
         perl_check(template)?;
-        if let Err(error) = Expander::default().check(template, pattern.regex()) {
+        let expanded = unescape_backslashes(template);
+        if let Err(error) = Expander::default().check(&expanded, pattern.regex()) {
             return Err(check_error(template, &error));
         }
         Ok(Self {
-            template: template.to_owned(),
-            has_references: template.contains('$'),
+            written: template.to_owned(),
+            has_references: expanded.contains('$'),
+            template: expanded,
         })
     }
 
     /// Returns the replacement string as written.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.template
+        &self.written
     }
 
     /// Returns `true` if expanding the replacement needs the groups of the match.
@@ -170,7 +184,7 @@ fn perl_check(template: &str) -> Result<(), ReplacementError> {
     let mut chars = template.char_indices();
     while let Some((i, c)) = chars.next() {
         match c {
-            // In Perl a backslash escapes the next character; `\\` is one pair.
+            // In Perl a backslash escapes the next character; `\\` is one pair, a `\`.
             '\\' => {
                 if let Some((_, next)) = chars.next()
                     && next == '$'
@@ -209,6 +223,23 @@ fn perl_check(template: &str) -> Result<(), ReplacementError> {
         }
     }
     Ok(())
+}
+
+/// `template` with each `\\` made one `\`, as Perl reads it; any other `\` stays, for the
+/// expander copies it literally. `\\\\` is two backslashes, and `\\$1` a backslash and group 1.
+fn unescape_backslashes(template: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') | None => {}
+                Some(next) => out.push(next),
+            }
+        }
+    }
+    out
 }
 
 /// The characters of a group name, as the expander reads them.
@@ -378,16 +409,39 @@ mod tests {
                 "{template}"
             );
         }
-        // `\\` is one pair in Perl, so `\\$1` is a backslash pair and group 1.
-        assert_eq!(substitute("(x)", "\\\\$1", "x"), Ok("\\\\x".into()));
+        // `\\` is one pair in Perl, so `\\$1` is a backslash and group 1, and `\\$$` a
+        // backslash and a literal `$` (finding M-3). `\$$` is Perl's `\$` and another `$`.
+        assert_eq!(substitute("(x)", r"\\$1", "x"), Ok(r"\x".into()));
+        assert_eq!(substitute("x", r"\\$$", "x"), Ok(r"\$".into()));
+        assert_eq!(substitute("(x)", r"\\$$$1", "x"), Ok(r"\$x".into()));
+        for template in [r"\$$", r"\\\$$"] {
+            assert!(
+                matches!(
+                    substitute("x", template, "x"),
+                    Err(ReplacementError::PerlSyntax { .. })
+                ),
+                "{template}"
+            );
+        }
+        assert!(substitute("x", r"\\$$$", "x").is_err(), "a lone $ after it");
     }
 
     #[test]
-    fn backslashes_are_copied_literally() {
-        assert_eq!(
-            substitute("x", "a\\tb\\n\\\\", "x"),
-            Ok("a\\tb\\n\\\\".into())
-        );
+    fn two_backslashes_are_one_and_other_backslashes_are_copied_literally() {
+        // Finding M-3: as in Perl, so that `:s#/#\\#g` puts one backslash before the flags.
+        assert_eq!(substitute("x", r"\\", "x"), Ok(r"\".into()));
+        assert_eq!(substitute("x", r"a\\\\b", "x"), Ok(r"a\\b".into()));
+        assert_eq!(substitute("x", r"\\\", "x"), Ok(r"\\".into()));
+        assert_eq!(substitute("x", r"a\tb\n\", "x"), Ok(r"a\tb\n\".into()));
+        assert_eq!(substitute("x", r"a\tb\n\\", "x"), Ok(r"a\tb\n\".into()));
+        // Without groups the template is copied, `\\` made one `\` all the same.
+        let pattern = pattern("x");
+        let replacement = Replacement::new(r"a\\b", &pattern).expect("valid");
+        assert!(!replacement.needs_captures());
+        assert_eq!(replacement.as_str(), r"a\\b");
+        let mut out = String::new();
+        replacement.expand(None, &mut out);
+        assert_eq!(out, r"a\b");
     }
 
     #[test]

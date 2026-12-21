@@ -7,6 +7,7 @@
 //! `:setglobal` only global ones.
 
 use crate::core::ex::ExError;
+use crate::core::layout::Direction;
 use crate::core::options::set::{
     SetAction, SetArgument, SetError, apply_operation, parse_set_argument, show_value,
 };
@@ -177,8 +178,11 @@ impl Editor {
                 }
             }
             OptionScope::Window => {
-                if self.window.options().get(id).is_none() {
-                    let _ = self.window.options_mut().set(id, global);
+                // Every window: those of other tab pages too (finding M-7).
+                for window in self.all_windows_mut() {
+                    if window.options().get(id).is_none() {
+                        let _ = window.options_mut().set(id, global.clone());
+                    }
                 }
             }
             OptionScope::Global | OptionScope::GlobalBuffer | OptionScope::GlobalWindow => {}
@@ -229,8 +233,29 @@ impl Editor {
                     let _ = local.set(OptionId::ExpandTab, OptionValue::Bool(false));
                 }
             }
-            OptionId::LastStatus
-            | OptionId::ShowTabLine
+            // Status lines that come back take a line from a window above where the window at
+            // the bottom has only one (Vim's `last_status()`).
+            OptionId::LastStatus => {
+                let status = self.status_lines();
+                if let Err(error) = self.tab.layout.fit_status_lines(status) {
+                    self.error(error.to_string());
+                }
+                self.layout();
+            }
+            // The current window grows to a larger 'winheight' or 'winwidth' at once (Vim's
+            // `did_set_winheight_helpheight()` and `did_set_winwidth()`).
+            OptionId::WinHeight | OptionId::WinWidth => {
+                let direction = if id == OptionId::WinHeight {
+                    Direction::Column
+                } else {
+                    Direction::Row
+                };
+                let size = self.number_option(id);
+                if self.grow_current_window(direction, size) {
+                    self.layout();
+                }
+            }
+            OptionId::ShowTabLine
             | OptionId::Number
             | OptionId::RelativeNumber
             | OptionId::SignColumn
@@ -242,12 +267,16 @@ impl Editor {
             | OptionId::ListChars => self.layout(),
             // Switching 'equalalways' on makes the windows the same size at once.
             OptionId::EqualAlways if self.flag_option(OptionId::EqualAlways) => {
-                self.tab.layout.equalize(None, self.tab.current);
+                let sizes = self.size_options();
+                self.tab.layout.equalize(None, self.tab.current, sizes);
                 self.layout();
             }
             OptionId::IgnoreCase | OptionId::SmartCase => self.refresh_search_highlight(),
             // Setting 'hlsearch' shows the highlighting again (`:help 'hlsearch'`).
             OptionId::HlSearch => self.search.highlight_off = false,
+            // Vim's `init_history()`: a smaller 'history' drops the oldest entries now, so
+            // that no more are saved (finding M-7).
+            OptionId::History => self.trim_histories(),
             _ => {}
         }
         self.clamp_cursor();
@@ -305,7 +334,40 @@ fn columns(items: &[String], width: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{editor_with, keys};
     use super::*;
+
+    #[test]
+    fn setglobal_keeps_the_value_of_every_window_in_every_tab_page() {
+        // Finding M-7: only the current window kept its value.
+        let (mut editor, _) = editor_with("text", 80, 24);
+        let _ = keys(&mut editor, ":sp<CR>:tabnew<CR>:sp<CR>:tabprevious<CR>");
+        let _ = keys(&mut editor, ":setglobal nowrap<CR>");
+        let windows: Vec<bool> = editor
+            .all_windows()
+            .map(|w| {
+                editor
+                    .options
+                    .flag(OptionId::Wrap, editor.window_option_context(w))
+            })
+            .collect();
+        assert_eq!(windows, [true; 4]);
+        assert!(!editor.options.flag(OptionId::Wrap, Default::default()));
+    }
+
+    #[test]
+    fn a_smaller_history_drops_the_oldest_entries_at_once() {
+        // Finding M-7: the entries were dropped only when a history was next used.
+        let (mut editor, _) = editor_with("text", 80, 24);
+        let _ = keys(&mut editor, "/a<CR>/b<CR>/c<CR>:set ts=4<CR>:set sw=2<CR>");
+        let _ = keys(&mut editor, ":set history=2<CR>");
+        let state = editor.saved_state();
+        let texts = |h: &[crate::core::state::SavedHistoryEntry]| {
+            h.iter().map(|e| e.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&state.search_history), ["b", "c"]);
+        assert_eq!(texts(&state.command_history).len(), 2);
+    }
 
     #[test]
     fn listings_fill_columns_down_then_across() {

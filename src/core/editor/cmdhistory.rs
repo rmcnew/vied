@@ -47,6 +47,9 @@ pub(super) struct History {
 impl History {
     /// Adds a line as the newest entry; the same line already there moves to the newest
     /// place (Vim's `in_history()`). At most `limit` entries are kept.
+    ///
+    /// A line typed while a skip-listed file was edited stays `sensitive` when it is used
+    /// again elsewhere: it is never saved (G26).
     pub(super) fn add(
         &mut self,
         text: &str,
@@ -68,7 +71,7 @@ impl History {
         {
             newest.number = self.last_number;
             newest.time = time;
-            newest.sensitive = sensitive;
+            newest.sensitive |= sensitive;
             self.trim(limit);
             return;
         }
@@ -76,15 +79,15 @@ impl History {
             .entries
             .iter()
             .position(|e| e.text == text && e.separator == separator);
-        if let Some(i) = old {
-            self.entries.remove(i);
-        }
+        let was_sensitive = old
+            .and_then(|i| self.entries.remove(i))
+            .is_some_and(|e| e.sensitive);
         self.entries.push_back(HistoryEntry {
             text: text.to_string(),
             separator,
             number: self.last_number,
             time,
-            sensitive,
+            sensitive: sensitive || was_sensitive,
         });
         self.trim(limit);
     }
@@ -222,15 +225,15 @@ fn history_type(name: &str) -> Option<usize> {
 
 /// Swaps the separator of a search pattern recalled into the other prompt: the old
 /// separator, where it is not escaped, becomes the new one, and the new one is escaped where
-/// it is not already (Vim's `cmdline_browse_history()`).
+/// it is not already (Vim's `cmdline_browse_history()`). Unlike Vim, a separator after an
+/// escaped backslash (`\\?`) counts as not escaped.
 pub(super) fn convert_separator(text: &str, old: Option<char>, new: char) -> String {
     if old == Some(new) {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len() + 2);
-    let mut previous = None;
+    let mut escaped = false;
     for c in text.chars() {
-        let escaped = previous == Some('\\');
         if Some(c) == old && !escaped {
             out.push(new);
         } else {
@@ -239,7 +242,7 @@ pub(super) fn convert_separator(text: &str, old: Option<char>, new: char) -> Str
             }
             out.push(c);
         }
-        previous = Some(c);
+        escaped = c == '\\' && !escaped;
     }
     out
 }
@@ -507,6 +510,12 @@ mod tests {
         assert_eq!(convert_separator(r"a\/b", None, '/'), r"a\/b");
         assert_eq!(convert_separator("a/b", None, '?'), "a/b");
         assert_eq!(convert_separator("a/b", Some('/'), '/'), "a/b");
+        // Finding M-4: after an escaped backslash, a separator is not escaped. Vim 9.1 looks
+        // only at the character before, and makes `?a\\?b`, a search for `a\\`.
+        assert_eq!(convert_separator(r"a\\?b", Some('/'), '?'), r"a\\\?b");
+        assert_eq!(convert_separator(r"a\\/b", Some('?'), '/'), r"a\\\/b");
+        assert_eq!(convert_separator(r"a\\\?b", Some('?'), '/'), r"a\\\?b");
+        assert_eq!(convert_separator(r"a\\?b", Some('?'), '/'), r"a\\/b");
     }
 
     #[test]
@@ -615,6 +624,21 @@ mod tests {
         h.add("s/secret/x/", None, 2, true, 100);
         h.add("q", None, 3, false, 100);
         assert_eq!(h.saved(), [saved("w", None, 1), saved("q", None, 3)]);
+    }
+
+    #[test]
+    fn a_sensitive_line_used_again_outside_the_skip_listed_file_stays_unsaved() {
+        // Finding H-5: using the line again in another buffer made it saveable.
+        let mut h = History::default();
+        h.add("s/secret/x/", None, 1, true, 100);
+        // The newest entry again.
+        h.add("s/secret/x/", None, 2, false, 100);
+        assert!(h.saved().is_empty());
+        // An older entry again.
+        h.add("w", None, 3, false, 100);
+        h.add("s/secret/x/", None, 4, false, 100);
+        assert_eq!(h.saved(), [saved("w", None, 3)]);
+        assert_eq!(h.entries().last().map(|e| e.sensitive), Some(true));
     }
 
     #[test]

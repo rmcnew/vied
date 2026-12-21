@@ -106,6 +106,9 @@ syntax, or fancy-regex lacks it:
 | `&&` `--` `~~` inside `[...]` | set operations in fancy-regex, literal in Perl; escape one |
 | `[` inside `[...]` other than a POSIX class, `[:name:]` unknown to POSIX, `[= =]`, `[. .]` | nested classes in fancy-regex |
 | `a{2}{3}`, `a{ 1 }` | a quantifier after a quantifier, blanks in a quantifier |
+| `a{,}` | any number of times in fancy-regex, literal text in Perl; use `*`, or `\{,}` for the text |
+| `a{(?#c)3}`, `(?x)a{#c` and a line break `3}` | a comment inside braces: a quantifier in fancy-regex, literal text in Perl |
+| `\)` inside `(?#...)` | fancy-regex goes on to the next `)`; Perl ends the comment at the first `)` |
 
 An escaped character (`\\h`) and the same letters inside a class (`[h\\]`) are ordinary.
 
@@ -142,7 +145,8 @@ extend at most `[search] lookahead_mib` (default 64 MiB) past its end. {#:s-look
 #### Replacement strings {#sub-replace-special} {#:s\\=} {#replacement-table}
 
 `{string}` uses fancy-regex's expander syntax (that of Rust's `regex` crate), not Vim's or
-Perl's:
+Perl's, but for backslashes: as in Perl, `\` before the delimiter makes it part of the
+replacement, and `\\` is one backslash, so `:s#/#\\#g` puts a backslash in place of each `/`.
 
 | Purpose | vied (fancy-regex) | Perl |
 |---------|--------------------|------|
@@ -152,16 +156,19 @@ Perl's:
 | Named group | `$name`, `${name}` | `$+{name}` |
 | Whole match | `$0`, `${0}` | `$&` |
 | Literal `$` | `$$` | `\$` |
-| Backslash escapes (`\n`, `\t`, `\\`) | none: `\` is copied literally | interpreted |
+| Literal `\` | `\\` | `\\` |
+| The delimiter | `\` before it (`\/`) | `\` before it (`\/`) |
+| Other backslash escapes (`\n`, `\t`) | none: `\` is copied literally | interpreted |
 | Numbered reference (other than `$0`) when the pattern has named groups | error (use the name; `$0` is still allowed) | allowed |
 | Reference to a nonexistent group | error | empty string |
 
 The replacement is checked before anything changes. A reference to a group the pattern does
 not have, `$1x`, a `$` that is not followed by a group or another `$`, and Perl's `$&`,
-`$+{name}`, `\$`, and `\$1` are errors that say what to write instead, so a typo never deletes
-text. `\r` and `\n` are copied as written, as any `\` is. A line feed typed with
-`CTRL-V CTRL-J` splits the line there; a CR typed with `CTRL-V CTRL-M` is inserted as a CR
-character.
+`$+{name}`, and `\$` (also in `\$1` and `\$$`) are errors that say what to write instead, so a
+typo never deletes text; `\\$$` is a `\` followed by a literal `$`. `\r` and `\n` are copied as
+written, as is any `\` that is not part of `\\` or before the delimiter. A line feed typed
+with `CTRL-V CTRL-J` splits the line there; a CR typed with `CTRL-V CTRL-M` is inserted as a
+CR character.
 
 #### `:[range]&[&][flags] [count]` {#:&} {#:&&}
 

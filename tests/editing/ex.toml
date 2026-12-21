@@ -120,6 +120,53 @@ before = "1\n2\n3\n|4\n5"
 keys = ":1d<CR>``"
 after = "2\n3\n|4\n5"
 
+# Review finding L-4. Vim looks up the command after what skip_range() takes for the range,
+# and evaluates only the range get_address() reads: what lies between is ignored.
+
+[[case]]
+name = "range_characters_after_an_address_are_ignored"
+help = ":range"
+before = "|1\n2\n3\n4"
+keys = ":2.$%d<CR>"
+after = "1\n|3\n4"
+
+[[case]]
+name = "backslash_slash_after_a_search_address_is_ignored"
+help = ":range"
+before = "|a\nfoo\nb\nbar\nfoo\nc"
+keys = '/bar<CR>gg:/foo/\/d<CR>'
+after = "a\n|b\nbar\nfoo\nc"
+
+[[case]]
+name = "a_range_after_backslash_slash_is_ignored_too"
+help = ":range"
+before = "|a\nfoo\nb\nbar\nfoo\nc"
+keys = '/bar<CR>gg:/foo/\/,5d<CR>'
+after = "a\n|b\nbar\nfoo\nc"
+
+[[case]]
+name = "backslash_question_mark_and_ampersand_after_a_range_are_ignored"
+help = ":range"
+before = "|1\n2\n3\n4\n5"
+keys = '/4<CR>gg:2,3\?\&d<CR>'
+after = "1\n|4\n5"
+
+[[case]]
+name = "a_mark_after_an_address_is_not_part_of_the_range"
+help = ":range"
+before = "|1\n2\n3"
+keys = ":2'ad<CR>"
+after = "|1\n2\n3"
+message = "E492: Not an editor command: 2'ad"
+
+[[case]]
+name = "backslash_slash_without_a_command_is_not_a_command"
+help = ":range"
+before = "|a\nfoo\nb"
+keys = '/b<CR>gg:/foo/\/<CR>'
+after = "|a\nfoo\nb"
+message = "E492: Not an editor command: /foo/\\/"
+
 [[case]]
 name = "d_past_the_end_is_e16"
 help = "E16"

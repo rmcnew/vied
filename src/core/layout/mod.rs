@@ -5,7 +5,7 @@ mod frame;
 mod window;
 
 pub use frame::{
-    ClosePreference, Direction, Layout, LayoutError, Removed, SplitRequest, StatusLines,
-    WindowArea, WindowId,
+    ClosePreference, Direction, Layout, LayoutError, MAX_EXTENT, Removed, SizeOptions,
+    SplitRequest, StatusLines, WindowArea, WindowId,
 };
 pub use window::Window;

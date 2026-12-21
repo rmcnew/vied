@@ -58,12 +58,20 @@ pub(super) enum Remap {
 
 /// A queued key from a macro, a repeat, `:normal`, or a mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stuffed {
+pub(super) struct Stuffed {
     key: KeyInput,
     /// The macro nesting depth.
     depth: u8,
     /// Mappings may apply to it.
     remap: bool,
+}
+
+/// `keys` queued at macro depth `depth`, for [`Editor::run_queued_now`].
+pub(super) fn queue_keys(keys: &[KeyInput], depth: u8, remap: bool) -> VecDeque<Stuffed> {
+    let mut queue = Typeahead::default();
+    let remap = if remap { Remap::Yes } else { Remap::No };
+    queue.stuff_front(keys, depth, remap);
+    queue.stuffed
 }
 
 /// Queued keys: from macros, repeats, and mappings (with their nesting depth), then typed
@@ -116,6 +124,13 @@ impl Typeahead {
     }
 
     /// Queues `keys` to run before the other queued keys.
+    /// Puts queued keys that were taken but not run back in front.
+    pub(super) fn unrun(&mut self, rest: VecDeque<Stuffed>) {
+        for stuffed in rest.into_iter().rev() {
+            self.stuffed.push_front(stuffed);
+        }
+    }
+
     pub(super) fn stuff_front(&mut self, keys: &[KeyInput], depth: u8, remap: Remap) {
         for (i, key) in keys.iter().enumerate().rev() {
             let remap = match remap {
@@ -290,18 +305,17 @@ impl Editor {
         self.trim_search_texts();
     }
 
-    /// Runs `keys` at once, as `:normal` does (Vim's `exec_normal_cmd()`): the keys queued
-    /// before wait, the keys are not recorded or counted as typed, and a failing command
-    /// drops the rest of `keys` only. Mappings apply to them when `remap` is set, and the
-    /// end of `keys` decides a mapping that waits for more. When they run out, `<Esc>` ends a
-    /// command that waits for more: Insert mode, the command line, a pending operator, or a
-    /// question. A command that waits for the clipboard keeps the rest of `keys` queued until
-    /// the text arrives.
-    pub(super) fn run_keys_now(&mut self, keys: &[KeyInput], remap: bool) {
+    /// Runs queued keys (from [`queue_keys`]) at once, as `:normal` does (Vim's
+    /// `exec_normal_cmd()`): the keys queued before wait, the keys are not recorded or
+    /// counted as typed, and a failing command drops the rest of them only. Mappings apply
+    /// to those queued with `remap`, and the end of the keys decides a mapping that waits for
+    /// more. When they run out, `<Esc>` ends a command that waits for more: Insert mode, the
+    /// command line, a pending operator, or a question. Returns the keys not run because a
+    /// command waits for the clipboard, to run once the text arrives, or because vied exits.
+    pub(super) fn run_queued_now(&mut self, queued: VecDeque<Stuffed>) -> VecDeque<Stuffed> {
         let depth = self.typeahead.depth;
         let outer = std::mem::take(&mut self.typeahead);
-        let remap = if remap { Remap::Yes } else { Remap::No };
-        self.typeahead.stuff_front(keys, depth, remap);
+        self.typeahead.stuffed = queued;
         self.normal_depth += 1;
         let typed = std::mem::replace(&mut self.key_typed, false);
         let mut escapes = 0;
@@ -335,15 +349,13 @@ impl Editor {
             self.after_mapping_key();
         }
         let rest = std::mem::replace(&mut self.typeahead, outer);
-        for stuffed in rest.stuffed.into_iter().rev() {
-            self.typeahead.stuffed.push_front(stuffed);
-        }
         self.typeahead.depth = depth;
         self.key_typed = typed;
         self.normal_depth -= 1;
+        rest.stuffed
     }
 
-    /// Ends a key run by [`Editor::run_keys_now`]: a failing command drops the keys left.
+    /// Ends a key run by [`Editor::run_queued_now`]: a failing command drops the keys left.
     fn after_mapping_key(&mut self) {
         if self.failed {
             self.typeahead.clear_stuffed();

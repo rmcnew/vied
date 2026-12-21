@@ -348,7 +348,9 @@ impl Editor {
         let name = buf.display_name();
         let overwrite = if force {
             Overwrite::Always
-        } else if !own_file || !had_name || rename {
+        } else if !own_file || !had_name || rename || buf.is_not_edited() {
+            // After `:file {name}` the file is not the one that was read: as Vim does, an
+            // existing file is not overwritten without `!` (E13).
             Overwrite::Never
         } else {
             // As Vim does, a change already reported (and kept with "OK") does not warn again.
@@ -392,11 +394,32 @@ impl Editor {
             ));
             return;
         };
+        let renaming = !had_name || rename;
+        if (renaming || !own_file)
+            && let Some(other) = self.buffer_named(&target, buffer)
+        {
+            // Writing over a file that another buffer holds would leave that buffer stale
+            // (Vim's E139); a buffer that is not loaded gives up the name when this one takes
+            // it.
+            if self.buffer_in_use(other) {
+                self.error("E139: File is loaded in another buffer");
+                return;
+            }
+            if renaming {
+                let _ = self.free_name(buffer, &target);
+            }
+        }
         if !had_name || rename {
-            // 'cpoptions' F: writing a buffer without a name gives it one; `:saveas` renames.
+            // 'cpoptions' F: writing a buffer without a name gives it one; `:saveas` renames,
+            // as Vim does, before writing, so that a failed write leaves the new name (not
+            // edited: writing it again needs `!` if the file exists).
             let old = self.buffers.get(buffer).map(Buffer::display_name);
             if let Some(buf) = self.buffers.get_mut(buffer) {
-                buf.set_location(target.clone());
+                if had_name {
+                    buf.rename(target.clone());
+                } else {
+                    buf.set_location(target.clone());
+                }
             }
             if rename && had_name {
                 self.registers
@@ -667,9 +690,14 @@ impl Editor {
     /// command partly typed and no keys queued. Otherwise keys typed for something else could
     /// answer it (Vim checks at the same times).
     fn ready_for_check(&self) -> bool {
+        // `:s///c`, the pager, and a running shell command all stay in Normal mode, but
+        // a prompt or a reload then would answer their keys or change the text under them.
         self.mode == Mode::Normal
             && self.insert.is_none()
             && self.prompt.is_none()
+            && self.confirm.is_none()
+            && self.output.is_none()
+            && !self.shell_running()
             && self.clipboard_wait.is_none()
             && self.pending_keys().is_empty()
             && !self.waits_for_mapping()
@@ -882,6 +910,7 @@ impl Editor {
             if current {
                 self.line_undo = None;
             }
+            self.clamp_other_windows(buffer);
         }
         if current {
             let last = self.text().map_or(LineIdx::ZERO, Text::last_line);
@@ -1311,6 +1340,91 @@ mod tests {
     }
 
     #[test]
+    fn file_renames_the_buffer_so_that_it_is_classified_journaled_and_not_overwritten() {
+        // Regression (review C-3): `:file {name}` never had the new file classified, so the
+        // buffer was never journaled, and it kept the old file's fingerprint.
+        let mut editor = open("one");
+        let target = location("/test/other.txt");
+        let effects = keys(&mut editor, ":file other.txt<CR>");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::ClassifyFile { location, .. } if *location == target)),
+            "{effects:?}"
+        );
+        assert_eq!(
+            message(&editor),
+            "\"/test/other.txt\" [Not edited] 1 line --100%--"
+        );
+        let journaled = |effects: &[Effect]| {
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Journal(batch) if batch.location == target))
+        };
+        // Until the file service answers, nothing is journaled.
+        assert!(!journaled(&keys(&mut editor, "x")));
+        let buffer = editor.window().buffer();
+        let effects = editor.handle(Event::Service(ServiceMessage::FileClassified {
+            buffer,
+            location: target.clone(),
+            skip_listed: false,
+        }));
+        assert!(
+            journaled(&effects),
+            "the waiting change is journaled: {effects:?}"
+        );
+        // The file was not read: writing it does not overwrite an existing file.
+        let request = write_request(&keys(&mut editor, ":w<CR>")).expect("a write");
+        assert_eq!(request.overwrite, Overwrite::Never);
+        let _ = answer_write(&mut editor, &request, Err(WriteFailure::Exists));
+        assert_eq!(message(&editor), "E13: File exists (add ! to override)");
+        let request = write_request(&keys(&mut editor, ":w!<CR>")).expect("a write");
+        assert_eq!(request.overwrite, Overwrite::Always);
+        let _ = answer_write(&mut editor, &request, written(2, false));
+        let request = write_request(&keys(&mut editor, "ia<Esc>:w<CR>")).expect("a write");
+        assert_eq!(
+            request.overwrite,
+            Overwrite::IfUnchanged(Some(fingerprint(2)))
+        );
+    }
+
+    #[test]
+    fn file_and_saveas_refuse_the_name_of_another_loaded_buffer() {
+        // Regression (review C-3): two buffers could share one file.
+        let mut editor = open("one");
+        let effects = keys(&mut editor, ":e /test/b.txt<CR>");
+        answer_load(&mut editor, &effects, "b", metadata());
+        let _ = keys(&mut editor, ":e #<CR>");
+        let _ = keys(&mut editor, ":file b.txt<CR>");
+        assert_eq!(
+            message(&editor),
+            "E95: Buffer with this name already exists"
+        );
+        assert_eq!(
+            editor.current_buffer().and_then(Buffer::location),
+            Some(&location(PATH))
+        );
+        let effects = keys(&mut editor, ":saveas b.txt<CR>");
+        assert_eq!(write_request(&effects), None);
+        assert_eq!(message(&editor), "E139: File is loaded in another buffer");
+        let effects = keys(&mut editor, ":w! b.txt<CR>");
+        assert_eq!(write_request(&effects), None);
+        assert_eq!(message(&editor), "E139: File is loaded in another buffer");
+        // A buffer that is not loaded gives up its name, as in Vim.
+        let _ = keys(&mut editor, ":badd c.txt<CR>:file c.txt<CR>");
+        assert_eq!(
+            editor.current_buffer().and_then(Buffer::location),
+            Some(&location("/test/c.txt"))
+        );
+        let named_c = editor
+            .buffers
+            .values()
+            .filter(|b| b.location() == Some(&location("/test/c.txt")))
+            .count();
+        assert_eq!(named_c, 1);
+    }
+
+    #[test]
     fn w_to_another_file_keeps_the_buffer_and_refuses_to_overwrite() {
         let mut editor = open("one");
         let request = write_request(&keys(&mut editor, "x:w ~/other.txt<CR>")).expect("a write");
@@ -1707,6 +1821,56 @@ mod tests {
     }
 
     #[test]
+    fn a_change_waits_while_substitute_asks_the_pager_shows_or_a_shell_command_runs() {
+        let reads =
+            |effects: &[Effect]| effects.iter().any(|e| matches!(e, Effect::LoadFile { .. }));
+        // Unmodified with 'autoread': the file would be read again under `:s///c`.
+        let mut editor = open("one\ntwo");
+        let _ = keys(&mut editor, ":%s/o/0/c<CR>");
+        assert!(editor.substitute_question().is_some());
+        let effects = changed(&mut editor, ExternalChange::Changed(fingerprint(3)));
+        assert!(!reads(&effects));
+        assert!(checked(&focus(&mut editor)).is_none());
+        // Modified: `l` is `:s///c`'s "last", not W12's "(L)oad File".
+        let _ = keys(&mut editor, "y");
+        let _ = changed(&mut editor, ExternalChange::Changed(fingerprint(3)));
+        assert!(editor.prompt().is_none());
+        let effects = keys(&mut editor, "l");
+        assert_eq!(text(&editor), "0ne\ntw0");
+        assert!(editor.substitute_question().is_none());
+        // The check waited for the end of `:s///c`.
+        assert_eq!(checked(&effects), Some(fingerprint(1)));
+
+        // The pager (`-- More --`).
+        let mut editor = open("one");
+        let _ = keys(&mut editor, ":registers<CR>");
+        assert!(editor.output().is_some());
+        assert!(checked(&focus(&mut editor)).is_none());
+        let effects = keys(&mut editor, "<CR>");
+        assert!(editor.output().is_none());
+        assert_eq!(checked(&effects), Some(fingerprint(1)));
+
+        // A shell command.
+        let mut editor = open("one");
+        let id = keys(&mut editor, ":!true<CR>")
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::RunShell(job) => Some(job.id),
+                _ => None,
+            })
+            .expect("a shell job");
+        assert!(checked(&focus(&mut editor)).is_none());
+        let effects = changed(&mut editor, ExternalChange::Changed(fingerprint(3)));
+        assert!(!reads(&effects));
+        // Vim checks when a shell command ends.
+        let effects = editor.handle(Event::Service(ServiceMessage::ShellDone {
+            id,
+            result: Ok(crate::core::event::ShellOutcome::default()),
+        }));
+        assert_eq!(checked(&effects), Some(fingerprint(1)));
+    }
+
+    #[test]
     fn a_deleted_file_is_reported_and_writing_it_again_checks_for_a_new_one() {
         let mut editor = open("one");
         let _ = changed(&mut editor, ExternalChange::Deleted);
@@ -1841,6 +2005,29 @@ mod tests {
     }
 
     #[test]
+    fn wall_names_the_first_buffer_without_a_name_and_writes_the_others() {
+        // Finding L-1: E141 gave the place of the buffer in the buffer map, which reuses
+        // the places of wiped-out buffers, rather than its number. Vim 9.1 writes the
+        // buffers that have a name all the same, and does not quit.
+        let mut editor = open("one");
+        let _ = keys(
+            &mut editor,
+            ":enew<CR>iy<Esc>:bwipeout 1<CR>:enew<CR>ix<Esc>",
+        );
+        // Buffer 3 takes the place buffer 1 left, before buffer 2.
+        let unnamed = editor.current_buffer().map(Buffer::number);
+        assert_eq!(unnamed, Some(3));
+        let effects = keys(&mut editor, ":e other.txt<CR>");
+        answer_load(&mut editor, &effects, "two", metadata());
+        let effects = keys(&mut editor, "x:wqa<CR>");
+        assert_eq!(message(&editor), "E141: No file name for buffer 2");
+        let request = write_request(&effects).expect("the named buffer is written");
+        assert_eq!(request.location, location("/test/other.txt"));
+        let _ = answer_write(&mut editor, &request, written(3, false));
+        assert_eq!(editor.exit_status(), None);
+    }
+
+    #[test]
     fn edit_with_an_encoding_reads_with_it() {
         let mut editor = open("one");
         let _ = keys(&mut editor, ":e ++enc=klingon<CR>");
@@ -1920,6 +2107,71 @@ mod tests {
             }),
         }));
         assert_eq!(message(&editor), "E484: Can't open file /test/gone.txt");
+    }
+
+    #[test]
+    fn a_file_read_after_the_buffer_changed_goes_below_a_line_that_is_still_there() {
+        // Finding M-1: the lines were put below a line deleted meanwhile, and the change
+        // marks and the cursor went past the end; a buffer made 'nomodifiable' was changed.
+        let reader = |effects: &[Effect]| {
+            effects
+                .iter()
+                .find_map(|e| match e {
+                    Effect::LoadFile { buffer, .. } => Some(*buffer),
+                    _ => None,
+                })
+                .expect("the file is read")
+        };
+        let answer = |editor: &mut Editor, buffer| {
+            let _ = editor.handle(Event::Service(ServiceMessage::FileLoaded {
+                buffer,
+                result: Ok(LoadedFile {
+                    text: Text::from("a\nb"),
+                    metadata: metadata(),
+                    bytes: 4,
+                }),
+            }));
+        };
+        let mut editor = open("1\n2\n3\n4\n5");
+        let buffer = reader(&keys(&mut editor, ":4r more.txt<CR>"));
+        let _ = keys(&mut editor, "ggjdG");
+        answer(&mut editor, buffer);
+        assert_eq!(text(&editor), "1\na\nb");
+        let cursor = editor.window().cursor();
+        assert_eq!((cursor.line.get(), cursor.col.get()), (1, 0));
+        let _ = keys(&mut editor, "`]");
+        assert_eq!(editor.window().cursor().line.get(), 2);
+
+        let mut editor = open("one");
+        let buffer = reader(&keys(&mut editor, ":r more.txt<CR>"));
+        let _ = keys(&mut editor, ":set nomodifiable<CR>");
+        answer(&mut editor, buffer);
+        assert_eq!(text(&editor), "one");
+        assert_eq!(
+            message(&editor),
+            "E21: Cannot make changes, 'modifiable' is off"
+        );
+    }
+
+    #[test]
+    fn a_plus_command_is_refused_and_dot_slash_names_a_file_with_a_plus() {
+        // Finding M-8: `+cmd` was dropped silently, and `:e +name` edited the current file.
+        for command in [":e +10 other.txt<CR>", ":e +notes.txt<CR>", ":sp +/x a<CR>"] {
+            let mut editor = open("one");
+            let effects = keys(&mut editor, command);
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::LoadFile { .. })),
+                "{command}"
+            );
+            assert!(message(&editor).starts_with("vied: +"), "{command}");
+            assert_eq!(editor.window_ids().len(), 1, "{command}");
+        }
+        let mut editor = open("one");
+        let effects = keys(&mut editor, ":e ./+notes.txt<CR>");
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadFile { location, .. } if *location == super::tests::location("/test/+notes.txt")
+        )));
     }
 
     #[test]

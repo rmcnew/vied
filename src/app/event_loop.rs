@@ -140,7 +140,13 @@ pub async fn run(
         }
         if let Some(effects) = startup.take() {
             for effect in effects {
-                if let Some(status) = carry_out(effect, screen, dispatcher, &mut feedback).await {
+                let mut out = Outlet {
+                    editor: &mut *editor,
+                    dispatcher: &mut *dispatcher,
+                    signals: &mut channels.signals,
+                    feedback: &mut feedback,
+                };
+                if let Some(status) = carry_out(effect, screen, &mut out).await {
                     return status;
                 }
             }
@@ -177,7 +183,13 @@ pub async fn run(
 
         while let Some(event) = pending.pop_front() {
             for effect in editor.handle(event) {
-                if let Some(status) = carry_out(effect, screen, dispatcher, &mut feedback).await {
+                let mut out = Outlet {
+                    editor: &mut *editor,
+                    dispatcher: &mut *dispatcher,
+                    signals: &mut channels.signals,
+                    feedback: &mut feedback,
+                };
+                if let Some(status) = carry_out(effect, screen, &mut out).await {
                     return status;
                 }
             }
@@ -192,18 +204,32 @@ pub async fn run(
     }
 }
 
+/// What carrying out an effect may use besides the screen.
+struct Outlet<'a> {
+    editor: &'a mut Editor,
+    dispatcher: &'a mut Dispatcher,
+    signals: &'a mut mpsc::Receiver<ShutdownReason>,
+    feedback: &'a mut Vec<Event>,
+}
+
 /// Carries out one effect: the dispatcher's, except for handing the terminal over, which the
-/// loop waits for. Returns the exit status for [`Effect::Exit`].
+/// loop waits for. Returns the exit status for [`Effect::Exit`], or for a signal that ended
+/// vied while a command had the terminal.
 async fn carry_out(
     effect: Effect,
     screen: &mut impl Screen,
-    dispatcher: &mut Dispatcher,
-    feedback: &mut Vec<Event>,
+    out: &mut Outlet<'_>,
 ) -> Option<ExitStatus> {
     match effect {
         Effect::RunShell(job) if matches!(job.mode, ShellMode::Terminal { .. }) => {
-            let result = screen.run_in_terminal(&job).await;
-            feedback.push(Event::Service(ServiceMessage::ShellDone {
+            // SIGTERM and SIGHUP end vied while a command has the terminal, as they do
+            // otherwise. Dropping the handoff kills the command; the terminal is restored as
+            // vied exits, and nothing is drawn before.
+            let result = tokio::select! {
+                result = screen.run_in_terminal(&job) => result,
+                Some(reason) = out.signals.recv() => return Some(shut_down(reason, out)),
+            };
+            out.feedback.push(Event::Service(ServiceMessage::ShellDone {
                 id: job.id,
                 result,
             }));
@@ -211,11 +237,26 @@ async fn carry_out(
         }
         Effect::Suspend => {
             screen.suspend().await;
-            feedback.push(Event::Service(ServiceMessage::Resumed));
+            out.feedback.push(Event::Service(ServiceMessage::Resumed));
             None
         }
-        effect => dispatcher.dispatch(effect, feedback),
+        effect => out.dispatcher.dispatch(effect, out.feedback),
     }
+}
+
+/// Gives the editor a signal that ends it and carries out what it asks for then, except
+/// handing the terminal over; returns its exit status.
+fn shut_down(reason: ShutdownReason, out: &mut Outlet<'_>) -> ExitStatus {
+    let mut status = None;
+    for effect in out.editor.handle(Event::Shutdown(reason)) {
+        if matches!(effect, Effect::RunShell(_) | Effect::Suspend) {
+            continue;
+        }
+        if let Some(exit) = out.dispatcher.dispatch(effect, out.feedback) {
+            status.get_or_insert(exit);
+        }
+    }
+    status.unwrap_or(ExitStatus::FAILURE)
 }
 
 /// Takes the events that are already available, within the time budget and while fewer than
@@ -458,5 +499,58 @@ mod tests {
         .await;
         assert_eq!(status, ExitStatus::FAILURE);
         assert_eq!(screen.draws, 1);
+    }
+
+    /// A screen whose command keeps the terminal until it is dropped.
+    #[derive(Debug, Default)]
+    struct HeldScreen {
+        draws: usize,
+        handed_over: usize,
+    }
+
+    impl Screen for HeldScreen {
+        fn draw(&mut self, _editor: &Editor) -> io::Result<()> {
+            self.draws += 1;
+            Ok(())
+        }
+
+        fn run_in_terminal<'a>(
+            &'a mut self,
+            _job: &'a ShellJob,
+        ) -> BoxFuture<'a, Result<ShellOutcome, String>> {
+            self.handed_over += 1;
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_signal_shuts_down_while_a_command_has_the_terminal() {
+        for reason in [ShutdownReason::Terminate, ShutdownReason::Hangup] {
+            let mut h = harness(1);
+            let (signals, signals_rx) = mpsc::channel(1);
+            let mut channels = h.channels.take().expect("channels");
+            channels.signals = signals_rx;
+            // Input is taken before signals, so the command starts first.
+            send_keys(&h.input, ":!true<CR>").await;
+            signals.send(reason).await.expect("receiver alive");
+            let mut screen = HeldScreen::default();
+            let status = tokio::time::timeout(
+                Duration::from_secs(60),
+                run(
+                    &mut h.editor,
+                    &mut screen,
+                    &mut h.dispatcher,
+                    channels,
+                    Vec::new(),
+                ),
+            )
+            .await
+            .expect("vied ends although the command still has the terminal");
+            assert_eq!(status, ExitStatus::FAILURE);
+            assert_eq!(screen.handed_over, 1);
+            // Nothing is drawn over the command's output.
+            assert_eq!(screen.draws, 1);
+            assert_eq!(h.editor.exit_status(), Some(ExitStatus::FAILURE));
+        }
     }
 }

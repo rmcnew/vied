@@ -21,6 +21,15 @@ before = "|1\n2\n3\n4\n5"
 keys = ":2,3normal dd<CR>"
 after = "1\n3\n|5"
 
+# Finding M-5 said Vim stops when the range passes the last line; Vim 9.1 runs on the last
+# line instead, as vied does.
+[[case]]
+name = "normal_range_past_the_last_line_runs_on_the_last_line"
+help = ":normal"
+before = "|1\n2\n3\n4"
+keys = ":1,4normal dd<CR>"
+after = "|"
+
 [[case]]
 name = "normal_ends_insert_mode"
 help = ":normal"

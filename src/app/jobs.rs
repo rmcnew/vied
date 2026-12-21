@@ -3,8 +3,9 @@
 //!
 //! A captured command (a filter, `:r !`, `:w !`) gets its input through a pipe that is written
 //! while its output is read, so that neither side waits for the other. Its output, standard
-//! error included, is kept up to a byte limit (design G28); past it, vied stops reading, which
-//! ends the command with `SIGPIPE`, and the job fails. `CTRL-C` kills it.
+//! error included, is kept up to a byte limit (design G28); past it, vied kills the command at
+//! once, and the job fails. `CTRL-C` kills it too. Either way the processes it started die
+//! with it: it runs in a process group of its own.
 
 use std::io::{self, Write as _};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use super::registry::EnvRegistry;
 use crate::core::editor::Editor;
 use crate::core::event::{ServiceMessage, ShellJob, ShellMode, ShellOutcome, TerminalEvent};
 use crate::core::text::make_visible;
-use crate::env::{ChildOutput, CommandSpec, EnvHandle, EnvResolver, StdioSpec};
+use crate::env::{ChildOutput, CommandSpec, EnvHandle, EnvResolver, ProcessGroup, StdioSpec};
 use crate::ui::terminal::{self as term, InputTask};
 
 /// Runs captured shell commands; at most one runs at a time, as the editor waits for each.
@@ -99,6 +100,9 @@ fn shell_command(job: &ShellJob) -> CommandSpec {
 }
 
 /// Runs a captured command to its end, or until `cancel` fires.
+///
+/// The command runs in a process group of its own, so that killing it on `CTRL-C` or past
+/// the limit also kills the processes it started (the shell's subshells and pipelines).
 async fn run_captured(
     env: &EnvHandle,
     job: ShellJob,
@@ -114,7 +118,8 @@ async fn run_captured(
             StdioSpec::Null
         })
         .stdout(StdioSpec::Piped)
-        .stderr(StdioSpec::Piped);
+        .stderr(StdioSpec::Piped)
+        .process_group(ProcessGroup::Own);
     let mut child = env
         .spawn(&spec)
         .await
@@ -130,26 +135,39 @@ async fn run_captured(
         }
     };
     let io = async {
-        tokio::join!(
-            write,
-            read_limited(stdout, *limit),
-            read_limited(stderr, *limit)
-        )
+        tokio::pin!(write);
+        let read = read_output(stdout, stderr, *limit);
+        tokio::pin!(read);
+        let mut written = false;
+        let output = loop {
+            tokio::select! {
+                () = &mut write, if !written => written = true,
+                output = &mut read => break output,
+            }
+        };
+        // A command may close its output and go on reading its input, which is written in
+        // full; past the limit, the input is dropped with the command.
+        if !written && output.as_ref().is_ok_and(|o| o.is_some()) {
+            write.await;
+        }
+        output
     };
-    let ((), out, err) = tokio::select! {
+    let output = tokio::select! {
         () = cancel.cancelled() => {
             let _ = child.kill().await;
             return Err("Interrupted".to_string());
         }
-        result = io => result,
+        output = io => output,
     };
-    let (mut bytes, out_over) =
-        out.map_err(|e| format!("vied: reading the command's output: {e}"))?;
-    let (err_bytes, err_over) =
-        err.map_err(|e| format!("vied: reading the command's output: {e}"))?;
-    bytes.extend_from_slice(&err_bytes);
-    let over_limit = out_over || err_over || bytes.len() > *limit;
-    if over_limit {
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = child.kill().await;
+            return Err(format!("vied: reading the command's output: {error}"));
+        }
+    };
+    if output.is_none() {
+        // Ended at once, rather than when the command ends its output.
         let _ = child.kill().await;
     }
     let status = tokio::select! {
@@ -162,27 +180,53 @@ async fn run_captured(
     Ok(ShellOutcome {
         code: status.code,
         signal: status.signal,
-        output: if over_limit {
-            String::new()
-        } else {
-            decode(bytes)
-        },
-        over_limit,
+        over_limit: output.is_none(),
+        output: output.map(decode).unwrap_or_default(),
         key: None,
     })
 }
 
-/// Reads `stream` to its end, or until more than `limit` bytes came; returns the bytes and
-/// whether there were too many. Stopping drops the stream, which closes the pipe.
-async fn read_limited(stream: Option<ChildOutput>, limit: usize) -> io::Result<(Vec<u8>, bool)> {
-    let Some(stream) = stream else {
-        return Ok((Vec::new(), false));
-    };
-    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    let mut bytes = Vec::new();
-    stream.take(cap).read_to_end(&mut bytes).await?;
-    let over = bytes.len() > limit;
-    Ok((bytes, over))
+/// Reads standard output and standard error together to their ends; returns the bytes of
+/// both, output first, or `None` as soon as there are more than `limit` of them. Never more
+/// than `limit` bytes are kept.
+async fn read_output(
+    mut stdout: Option<ChildOutput>,
+    mut stderr: Option<ChildOutput>,
+    limit: usize,
+) -> io::Result<Option<Vec<u8>>> {
+    const CHUNK: usize = 64 * 1024;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (mut out_chunk, mut err_chunk) = (vec![0u8; CHUNK], vec![0u8; CHUNK]);
+    loop {
+        let kept = out.len() + err.len();
+        let (read, stream, chunk, bytes) = tokio::select! {
+            read = read_some(&mut stdout, &mut out_chunk), if stdout.is_some() => {
+                (read?, &mut stdout, &out_chunk, &mut out)
+            }
+            read = read_some(&mut stderr, &mut err_chunk), if stderr.is_some() => {
+                (read?, &mut stderr, &err_chunk, &mut err)
+            }
+            else => break,
+        };
+        let Some(chunk) = chunk.get(..read).filter(|c| !c.is_empty()) else {
+            *stream = None;
+            continue;
+        };
+        if kept.saturating_add(chunk.len()) > limit {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(chunk);
+    }
+    out.extend_from_slice(&err);
+    Ok(Some(out))
+}
+
+/// Reads what is available from `stream` into `chunk`; 0 means its end.
+async fn read_some(stream: &mut Option<ChildOutput>, chunk: &mut [u8]) -> io::Result<usize> {
+    match stream {
+        Some(stream) => stream.read(chunk).await,
+        None => Ok(0),
+    }
 }
 
 /// Decodes output as UTF-8, or else as ISO-8859-1, where every byte is a character.
@@ -320,13 +364,17 @@ impl<'t> TerminalScreen<'t> {
         let _ = out.flush();
         let mut result = run_with_terminal(&env, job).await;
         if let (Ok(outcome), ShellMode::Terminal { prompt: true }) = (&mut result, &job.mode) {
-            if let Err(error) = crossterm::terminal::enable_raw_mode() {
-                tracing::warn!(%error, "could not read the key that continues");
+            // Without raw mode, reading a key would wait for a whole line, or for ever on a
+            // terminal that is gone: vied goes on as if `<CR>` was typed.
+            match crossterm::terminal::enable_raw_mode() {
+                Ok(()) => {
+                    let _ = tokio::task::spawn_blocking(term::discard_input).await;
+                    let _ = out.write_all(b"\r\nPress ENTER or type command to continue");
+                    let _ = out.flush();
+                    outcome.key = term::read_key().await;
+                }
+                Err(error) => tracing::warn!(%error, "could not read the key that continues"),
             }
-            let _ = tokio::task::spawn_blocking(term::discard_input).await;
-            let _ = out.write_all(b"\r\nPress ENTER or type command to continue");
-            let _ = out.flush();
-            outcome.key = term::read_key().await;
         }
         self.reclaim().await;
         result
@@ -423,6 +471,98 @@ mod tests {
         let outcome = run(captured(1, "yes", None, 1000)).await.expect("yes runs");
         assert!(outcome.over_limit);
         assert!(outcome.output.is_empty());
+    }
+
+    #[tokio::test]
+    async fn output_over_the_limit_ends_the_command_at_once_although_its_output_stays_open() {
+        // Finding H-4: vied waited for the end of every stream before it looked at the limit.
+        let command = "printf '%2000s' x; sleep 600";
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            run(captured(1, command, None, 1000)),
+        )
+        .await
+        .expect("the command ends past the limit")
+        .expect("sh runs");
+        assert!(outcome.over_limit);
+        assert!(outcome.output.is_empty());
+        assert_eq!(outcome.signal, Some(9));
+    }
+
+    #[tokio::test]
+    async fn output_and_error_output_count_together_and_never_keep_more_than_the_limit() {
+        fn stream(bytes: &'static [u8]) -> Option<ChildOutput> {
+            Some(Box::new(bytes))
+        }
+        let both = read_output(stream(b"out "), stream(b"err"), 7)
+            .await
+            .expect("in memory");
+        assert_eq!(both.as_deref(), Some(&b"out err"[..]));
+        let over = read_output(stream(&[b'o'; 600]), stream(&[b'e'; 600]), 1000)
+            .await
+            .expect("in memory");
+        assert_eq!(over, None);
+        let nothing = read_output(None, None, 0).await.expect("no streams");
+        assert_eq!(nothing.as_deref(), Some(&b""[..]));
+    }
+
+    /// Returns `true` once process `pid` is gone, or is a zombie that its new parent has not
+    /// waited for yet.
+    fn is_dead(pid: &str) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+            Err(_) => true,
+        }
+    }
+
+    async fn wait_until_dead(pid: &str) -> bool {
+        for _ in 0..200 {
+            if is_dead(pid) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn killing_a_command_kills_the_processes_it_started() {
+        // Finding H-4: only the shell was killed; its subshells went on.
+        let dir = tempfile::tempdir().expect("temporary directory");
+        for (n, limit) in [(1u64, 1 << 20), (2, 10)] {
+            let pid_file = dir.path().join(format!("pid{n}"));
+            // The subshell writes its pid, then the parent's output passes `limit` or not.
+            let command = format!(
+                "(sh -c 'echo $$ > {}; exec sleep 600') & sleep 0.2; printf '%20s' x; wait",
+                pid_file.display()
+            );
+            let (tx, mut rx) = mpsc::channel(4);
+            let mut runner = JobRunner::new(local(), tx);
+            runner.start(captured(n, &command, None, limit));
+            let mut pid = String::new();
+            for _ in 0..200 {
+                pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+                if pid.ends_with('\n') {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let pid = pid.trim().to_string();
+            assert!(!pid.is_empty(), "the subshell started");
+            if limit > 100 {
+                runner.cancel(n);
+            }
+            let message = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+                .await
+                .expect("the command ends");
+            assert!(
+                matches!(message, Some(ServiceMessage::ShellDone { id, .. }) if id == n),
+                "{message:?}"
+            );
+            assert!(wait_until_dead(&pid).await, "process {pid} still runs");
+        }
     }
 
     #[tokio::test]

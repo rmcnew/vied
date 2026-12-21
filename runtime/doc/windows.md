@@ -11,7 +11,7 @@ has a status line unless ['laststatus'](#) leaves it out for the last one.
 
 Splits the current window in two, the new one above (below with ['splitbelow'](#)), `[N]`
 lines high, and edits `file` in it. `CTRL-W s` is the same. With ['equalalways'](#), the
-windows are then made the same size. Without room: "E36: Not enough room".
+windows are then made the same size. Without room: {#E36} "E36: Not enough room".
 
 #### `:[N]vs[plit] [++opt] [file]` {#:vsplit} {#:vs} {#CTRL-W_v} {#CTRL-W_CTRL-V}
 
@@ -82,6 +82,9 @@ Closes the preview window; vied has none, so it does nothing.
 | {#CTRL-W_L} `CTRL-W L` | moves it to the far right |
 | {#CTRL-W_T} `CTRL-W T` | moves it to a new tab page |
 
+Windows that `CTRL-W r`, `CTRL-W R`, and `CTRL-W x` move keep the size of their text, as in
+Vim.
+
 ## Window size {#window-resize}
 
 | Keys or command | Meaning |
@@ -94,6 +97,13 @@ Closes the preview window; vied has none, so it does nothing.
 | {#CTRL-W_<} `CTRL-W <` | makes it `[count]` columns narrower |
 | {#CTRL-W_bar} `CTRL-W \|` | sets its width to `[count]`, as wide as possible by default |
 | {#:resize} {#:res} `:res[ize] [+-]N` | sets the height to `N` lines, or changes it by `N`; `:vertical resize` sets the width |
+
+A window gets the room it is given from the windows after it, then from those before it, down
+to one line or column each. A window that becomes current is made at least ['winheight'](#)
+lines high and ['winwidth'](#) columns wide, as far as there is room, and making the windows
+the same size leaves it that big. A window at the right edge has no separator and can be one
+column wide; a window at the bottom can be one line high when ['laststatus'](#) leaves out its
+status line.
 
 #### `:[count]winc[md] {arg}` {#:wincmd} {#:winc}
 
