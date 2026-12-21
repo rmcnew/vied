@@ -57,6 +57,49 @@ pub fn disable_modes() -> io::Result<()> {
     execute!(stdout(), DisableBracketedPaste, DisableFocusChange)
 }
 
+/// Takes the terminal over again after [`leave`], when a program it was handed to has ended or
+/// vied was continued after `CTRL-Z` (design §8.5). Unlike [`enter`], it installs no second
+/// panic hook; the caller redraws the whole screen.
+///
+/// # Errors
+///
+/// Returns the first I/O error, after attempting every step.
+pub fn resume() -> io::Result<()> {
+    let raw = crossterm::terminal::enable_raw_mode();
+    let modes = execute!(
+        stdout(),
+        crossterm::terminal::EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    );
+    raw.and(modes)
+}
+
+/// Discards the input typed while another program had the terminal, which was meant for that
+/// program. Call it with no [`InputTask`] running, in raw mode; it never waits for input.
+pub fn discard_input() {
+    while crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+        if crossterm::event::read().is_err() {
+            break;
+        }
+    }
+}
+
+/// Waits for one key, in raw mode with no [`InputTask`] running: the answer to "Press ENTER or
+/// type command to continue". Returns `None` if the terminal fails or goes away.
+pub async fn read_key() -> Option<KeyInput> {
+    let mut stream = EventStream::new();
+    while let Some(event) = stream.next().await {
+        let Ok(event) = event else {
+            return None;
+        };
+        if let Some(TerminalEvent::Key(key)) = decode_event(event) {
+            return Some(key);
+        }
+    }
+    None
+}
+
 /// Reads terminal input and forwards it to the event loop.
 ///
 /// It owns crossterm's `EventStream`, so stopping it is what releases the terminal's input

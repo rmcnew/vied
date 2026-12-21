@@ -1,0 +1,8 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+x                   
+ /c.txt     1,1 All 
+:hij/klmnopqrst/g^A 
+cursor: 19,2

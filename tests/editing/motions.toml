@@ -480,3 +480,10 @@ help = "$"
 before = "a\n|\nb"
 keys = "$"
 after = "a\n|\nb"
+
+[[case]]
+name = "j_from_a_tab_keeps_the_column_of_its_last_cell"
+help = "j"
+before = "|\tab\nabcdefghij"
+keys = "j"
+after = "\tab\nabcdefg|hij"

@@ -15,7 +15,14 @@ const NESTED: &[(&str, &str)] = &[
     ("Error", "the crate-level error itself"),
     ("PathsError", "app::AppError::Paths"),
     ("LoggingError", "app::AppError::Logging"),
+    ("ArgsError", "app::AppError::Args"),
     ("UnsafePath", "the io::Error of app::paths"),
+    ("MarkError", "core::ex::ExError::Mark"),
+    ("SetError", "core::ex::ExError::Set"),
+    ("MapError", "core::ex::ExError::Map"),
+    ("PatternError", "core::ex::ExError::Pattern"),
+    ("ReplacementError", "core::ex::ExError::Replacement"),
+    ("TagStackError", "core::ex::ExError::TagStack"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

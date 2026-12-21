@@ -137,6 +137,22 @@ keys = "ix<BS><BS><Esc>"
 after = "a|bc"
 
 [[case]]
+name = "backspace_nostop_lets_ctrl_w_pass_the_insert_start"
+help = "'backspace'"
+options = "backspace=indent,eol,nostop"
+before = "foo bar|"
+keys = "Ax<C-w><C-w><Esc>"
+after = "|"
+
+[[case]]
+name = "backspace_nostop_lets_ctrl_u_pass_the_insert_start"
+help = "'backspace'"
+options = "backspace=indent,eol,nostop"
+before = "  abc|"
+keys = "Axyz<C-u><Esc>"
+after = " | "
+
+[[case]]
 name = "ctrl_h_is_backspace"
 help = "i_CTRL-H"
 before = "ab|c"

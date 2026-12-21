@@ -12,6 +12,8 @@ use std::fmt;
 
 use contracts::requires;
 
+pub mod set;
+
 /// The type of an option's value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptionKind {
@@ -48,8 +50,10 @@ pub enum OptionScope {
     Window,
     /// Each buffer has its own value.
     Buffer,
-    /// A global value that a buffer or window may override.
-    GlobalLocal,
+    /// A global value that a buffer may override (`:help global-local`).
+    GlobalBuffer,
+    /// A global value that a window may override.
+    GlobalWindow,
 }
 
 /// The value of an option.
@@ -204,6 +208,16 @@ impl OptionDef {
     #[must_use]
     pub fn description(&self) -> &'static str {
         self.description
+    }
+
+    /// Returns the values the option takes from a fixed set, or the keys of its `key:value`
+    /// items; empty if its values are not from a fixed set.
+    #[must_use]
+    pub fn values(&self) -> &'static [&'static str] {
+        match self.rule {
+            Rule::OneOf(values) | Rule::Items(values) | Rule::KeyedItems(values) => values,
+            Rule::Any | Rule::Range(..) | Rule::Flags(_) | Rule::CharPairs => &[],
+        }
     }
 
     /// Returns the default value.
@@ -367,7 +381,7 @@ options! {
     AutoIndent { name: "autoindent", short: Some("ai"), kind: Bool, scope: Buffer,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Copy indent from the current line when starting a new line." },
-    AutoRead { name: "autoread", short: Some("ar"), kind: Bool, scope: GlobalLocal,
+    AutoRead { name: "autoread", short: Some("ar"), kind: Bool, scope: GlobalBuffer,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Reload a file changed outside vied when the buffer is unmodified." },
     Backspace { name: "backspace", short: Some("bs"), kind: StringList, scope: Global,
@@ -395,6 +409,12 @@ options! {
     EndOfLine { name: "endofline", short: Some("eol"), kind: Bool, scope: Buffer,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "The file ends with a line break." },
+    EqualAlways { name: "equalalways", short: Some("ea"), kind: Bool, scope: Global,
+        default: DefaultValue::Bool(true), rule: Rule::Any,
+        description: "Make all windows the same size after splitting or closing one." },
+    EqualPrg { name: "equalprg", short: Some("ep"), kind: String, scope: GlobalBuffer,
+        default: DefaultValue::Str(""), rule: Rule::Any,
+        description: "External program that = filters lines through; empty uses the built-in." },
     ExpandTab { name: "expandtab", short: Some("et"), kind: Bool, scope: Buffer,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Insert spaces instead of tabs." },
@@ -410,6 +430,15 @@ options! {
     FixEndOfLine { name: "fixendofline", short: Some("fixeol"), kind: Bool, scope: Buffer,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Add a final line break when writing." },
+    FormatPrg { name: "formatprg", short: Some("fp"), kind: String, scope: GlobalBuffer,
+        default: DefaultValue::Str(""), rule: Rule::Any,
+        description: "External program that gq filters lines through; empty uses the built-in." },
+    GDefault { name: "gdefault", short: Some("gd"), kind: Bool, scope: Global,
+        default: DefaultValue::Bool(false), rule: Rule::Any,
+        description: "Make :s replace every match on a line; the g flag then replaces one." },
+    HelpHeight { name: "helpheight", short: Some("hh"), kind: Number, scope: Global,
+        default: DefaultValue::Number(20), rule: Rule::Range(0, i64::MAX),
+        description: "Minimum height of a new help window; 0 sets none." },
     Hidden { name: "hidden", short: Some("hid"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Keep a buffer loaded when it is abandoned." },
@@ -431,13 +460,16 @@ options! {
     JoinSpaces { name: "joinspaces", short: Some("js"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Insert two spaces after a '.', '?' or '!' when joining lines." },
+    KeywordPrg { name: "keywordprg", short: Some("kp"), kind: String, scope: GlobalBuffer,
+        default: DefaultValue::Str("man"), rule: Rule::Any,
+        description: "Program that K runs for the word under the cursor; :cmd runs an ex command." },
     LastStatus { name: "laststatus", short: Some("ls"), kind: Number, scope: Global,
         default: DefaultValue::Number(2), rule: Rule::Range(0, 2),
         description: "When the last window has a status line." },
     List { name: "list", short: None, kind: Bool, scope: Window,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Show tabs, trailing spaces, and other characters with listchars." },
-    ListChars { name: "listchars", short: Some("lcs"), kind: StringList, scope: GlobalLocal,
+    ListChars { name: "listchars", short: Some("lcs"), kind: StringList, scope: GlobalWindow,
         default: DefaultValue::Str("tab:> ,trail:-,nbsp:+"),
         rule: Rule::KeyedItems(&["eol", "tab", "space", "multispace", "lead",
             "leadmultispace", "trail", "extends", "precedes", "conceal", "nbsp"]),
@@ -445,9 +477,15 @@ options! {
     MatchPairs { name: "matchpairs", short: Some("mps"), kind: StringList, scope: Buffer,
         default: DefaultValue::Str("(:),{:},[:]"), rule: Rule::CharPairs,
         description: "Pairs of characters that % jumps between." },
+    MaxMapDepth { name: "maxmapdepth", short: Some("mmd"), kind: Number, scope: Global,
+        default: DefaultValue::Number(1_000), rule: Rule::Range(0, i64::MAX),
+        description: "Maximum number of mappings expanded before a key is used (E223)." },
     Modeline { name: "modeline", short: Some("ml"), kind: Bool, scope: Buffer,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Read option settings from modelines (off for security)." },
+    Modifiable { name: "modifiable", short: Some("ma"), kind: Bool, scope: Buffer,
+        default: DefaultValue::Bool(true), rule: Rule::Any,
+        description: "The buffer can be changed; when off, changes fail with E21." },
     Mouse { name: "mouse", short: None, kind: FlagList, scope: Global,
         default: DefaultValue::Str("nvi"), rule: Rule::Flags("nvichar"),
         description: "Modes in which the mouse is enabled." },
@@ -470,9 +508,12 @@ options! {
     Scroll { name: "scroll", short: Some("scr"), kind: Number, scope: Window,
         default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
         description: "Lines scrolled by CTRL-D and CTRL-U; 0 means half the window." },
-    ScrollOff { name: "scrolloff", short: Some("so"), kind: Number, scope: GlobalLocal,
+    ScrollOff { name: "scrolloff", short: Some("so"), kind: Number, scope: GlobalWindow,
         default: DefaultValue::Number(5), rule: Rule::Range(0, i64::MAX),
         description: "Minimum number of lines kept above and below the cursor." },
+    Shell { name: "shell", short: Some("sh"), kind: String, scope: Global,
+        default: DefaultValue::Str("/bin/sh"), rule: Rule::Any,
+        description: "Shell that runs :! commands and filters; starts as $SHELL." },
     ShiftRound { name: "shiftround", short: Some("sr"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Round indents to a multiple of shiftwidth." },
@@ -485,11 +526,14 @@ options! {
     ShowMode { name: "showmode", short: Some("smd"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Show the mode in the last line." },
+    ShowTabLine { name: "showtabline", short: Some("stal"), kind: Number, scope: Global,
+        default: DefaultValue::Number(1), rule: Rule::Range(0, 2),
+        description: "When to show tab page labels: never, with two tab pages or more, always." },
     SideScroll { name: "sidescroll", short: Some("ss"), kind: Number, scope: Global,
         default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
         description: "Columns scrolled horizontally at a time; 0 means half the window." },
     SideScrollOff { name: "sidescrolloff", short: Some("siso"), kind: Number,
-        scope: GlobalLocal, default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
+        scope: GlobalWindow, default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
         description: "Minimum number of columns kept left and right of the cursor." },
     SignColumn { name: "signcolumn", short: Some("scl"), kind: String, scope: Window,
         default: DefaultValue::Str("auto"), rule: Rule::OneOf(&["auto", "no", "yes", "number"]),
@@ -515,6 +559,9 @@ options! {
     TextWidth { name: "textwidth", short: Some("tw"), kind: Number, scope: Buffer,
         default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
         description: "Maximum width of inserted text; 0 disables wrapping." },
+    Timeout { name: "timeout", short: Some("to"), kind: Bool, scope: Global,
+        default: DefaultValue::Bool(true), rule: Rule::Any,
+        description: "Stop waiting for a mapped key sequence after timeoutlen." },
     TimeoutLen { name: "timeoutlen", short: Some("tm"), kind: Number, scope: Global,
         default: DefaultValue::Number(1_000), rule: Rule::Range(0, i64::MAX),
         description: "Milliseconds to wait for a mapped key sequence to complete." },
@@ -524,7 +571,7 @@ options! {
     UndoFile { name: "undofile", short: Some("udf"), kind: Bool, scope: Buffer,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Save undo history to a file (not for skip-list paths)." },
-    UndoLevels { name: "undolevels", short: Some("ul"), kind: Number, scope: GlobalLocal,
+    UndoLevels { name: "undolevels", short: Some("ul"), kind: Number, scope: GlobalBuffer,
         default: DefaultValue::Number(1_000), rule: Rule::Range(-1, i64::MAX),
         description: "Maximum number of changes that can be undone." },
     UpdateCount { name: "updatecount", short: Some("uc"), kind: Number, scope: Global,
@@ -540,9 +587,18 @@ options! {
     WildMenu { name: "wildmenu", short: Some("wmnu"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Show command-line completion candidates in a menu." },
+    WinHeight { name: "winheight", short: Some("wh"), kind: Number, scope: Global,
+        default: DefaultValue::Number(1), rule: Rule::Range(1, i64::MAX),
+        description: "Minimal number of lines for the current window." },
+    WinWidth { name: "winwidth", short: Some("wiw"), kind: Number, scope: Global,
+        default: DefaultValue::Number(20), rule: Rule::Range(1, i64::MAX),
+        description: "Minimal number of columns for the current window." },
     Wrap { name: "wrap", short: None, kind: Bool, scope: Window,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Wrap long lines." },
+    WrapMargin { name: "wrapmargin", short: Some("wm"), kind: Number, scope: Buffer,
+        default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
+        description: "Wrap inserted text this many columns from the right edge when 'textwidth' is 0." },
     WrapScan { name: "wrapscan", short: Some("ws"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Searches wrap around the end of the buffer." },
@@ -591,6 +647,11 @@ impl LocalOptions {
         check_kind(id, &value)?;
         self.values.insert(id, value);
         Ok(OptionChange { id })
+    }
+
+    /// Removes the local value of `id`, so that the global value applies again.
+    pub fn remove(&mut self, id: OptionId) -> Option<OptionValue> {
+        self.values.remove(&id)
     }
 }
 
@@ -666,10 +727,8 @@ impl OptionStore {
             OptionScope::Global => None,
             OptionScope::Window => context.window.and_then(|w| w.get(id)),
             OptionScope::Buffer => context.buffer.and_then(|b| b.get(id)),
-            OptionScope::GlobalLocal => context
-                .buffer
-                .and_then(|b| b.get(id))
-                .or_else(|| context.window.and_then(|w| w.get(id))),
+            OptionScope::GlobalBuffer => context.buffer.and_then(|b| b.get(id)),
+            OptionScope::GlobalWindow => context.window.and_then(|w| w.get(id)),
         };
         local
             .or_else(|| self.global.get(&id))
@@ -771,7 +830,9 @@ mod tests {
             ("splitbelow", "off"),
             ("splitright", "off"),
             ("textwidth", "0"),
+            ("timeout", "on"),
             ("timeoutlen", "1000"),
+            ("maxmapdepth", "1000"),
             ("ttimeoutlen", "50"),
             ("undofile", "on"),
             ("undolevels", "1000"),
@@ -782,6 +843,12 @@ mod tests {
             ("wrapscan", "on"),
             ("hidden", "on"),
             ("history", "10000"),
+            ("helpheight", "20"),
+            ("modifiable", "on"),
+            ("shell", "/bin/sh"),
+            ("keywordprg", "man"),
+            ("equalprg", ""),
+            ("formatprg", ""),
         ];
         for (name, value) in expected {
             let id = OptionId::from_name(name).expect("every design option is defined");

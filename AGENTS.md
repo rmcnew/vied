@@ -100,13 +100,16 @@ shortcoming.
 
 ### 2.4 Project status
 
-The project is at an early stage. Milestones M0 (foundations) and M1 (core editing) of the
-[implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a thin
-binary; the environment abstraction, file loading, and configuration; the terminal UI and the
-event loop; and a single-window editor with Vim's modes, operator/motion grammar, registers
-(with the system clipboard), macros, marks, an undo tree, safe saves in any supported encoding,
-external-change detection, and crash recovery. Most of the features above are planned rather
-than implemented. The core technology stack is decided (see
+The project is at an early stage. Milestones M0 (foundations), M1 (core editing), and M2 (ex
+commands and layout) of the [implementation plan](plans/implementation_plan_2026-12-16.md) are
+done: the library and a thin binary; the environment abstraction, file loading, and
+configuration; the terminal UI and the event loop; an editor with Vim's modes,
+operator/motion grammar, registers (with the system clipboard), macros, marks, an undo tree,
+safe saves in any supported encoding, external-change detection, and crash recovery; and ex
+commands with ranges, Perl-syntax search and substitute, `:set`, key mappings, windows, tab
+pages, the buffer list, shell commands and filters, `:help`, and command-line history kept
+between sessions. Most of the features above beyond Vim's core are planned rather than
+implemented. The core technology stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
 first code that needs them is written.
 Consequences for agents:
@@ -128,6 +131,7 @@ Consequences for agents:
 | [`Cargo.toml`](Cargo.toml) / [`Cargo.lock`](Cargo.lock) | Crate manifest and locked dependency graph (edition 2024). `Cargo.lock` is committed. |
 | [`clippy.toml`](clippy.toml) | Clippy configuration (allows `.unwrap()` / `.expect()` in tests while banning them in production code). |
 | [`src/`](src/) | The library ([`src/lib.rs`](src/lib.rs), one module per subsystem) and the thin binary ([`src/main.rs`](src/main.rs)). Rendering snapshots live in [`src/ui/snapshots/`](src/ui/snapshots/). |
+| [`runtime/`](runtime/) | Files built into the binary: the help pages in [`runtime/doc/`](runtime/doc/), Markdown with `{#tag}` targets, which `:help` shows. |
 | [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), file-change scenarios, and end-to-end tests in a pseudo-terminal. |
 | [`proptest-regressions/`](proptest-regressions/) | Inputs that once failed a property test; `proptest` runs them again before new cases. Committed. |
 | [`benches/`](benches/) | Benchmarks (`divan`): the performance baseline in [`benches/baseline.rs`](benches/baseline.rs). |
@@ -685,8 +689,11 @@ deliberate, settled deviation from Vim.
 #### Replacement strings
 
 Replacement strings in `:s` use the syntax of fancy-regex's default `Expander` (the same
-syntax as the `regex` crate), unchanged. Pass the user's replacement string to the expander
-as written; do not translate Perl replacement syntax.
+syntax as the `regex` crate), with Perl's handling of backslashes. Find the end of a delimited
+replacement as Perl does: a `\` before the delimiter makes the delimiter part of the
+replacement (the `\` is removed), and every other `\` stays with the character after it, so
+`\\` before the delimiter does not escape it. Then make each `\\` one `\`, as Perl does, and
+pass the rest to the expander as written; do not translate other Perl replacement syntax.
 
 | Purpose | vied (fancy-regex) | Perl |
 |---------|--------------------|------|
@@ -696,7 +703,9 @@ as written; do not translate Perl replacement syntax.
 | Named group | `$name`, `${name}` | `$+{name}` |
 | Whole match | `$0`, `${0}` | `$&` |
 | Literal `$` | `$$` | `\$` |
-| Backslash escapes (`\n`, `\t`, `\\`) | none: `\` is copied literally | interpreted |
+| Literal `\` | `\\` | `\\` |
+| The delimiter | `\` before it (`\/`) | `\` before it (`\/`) |
+| Other backslash escapes (`\n`, `\t`) | none: `\` is copied literally | interpreted |
 | Numbered reference (other than `$0`) when the pattern has named groups | error (use the name; `$0` is still allowed) | allowed |
 | Reference to a nonexistent group | error (see below) | empty string |
 
@@ -707,10 +716,11 @@ as written; do not translate Perl replacement syntax.
 - **Check separately for Perl-style replacement constructs.** `Expander::default().check`
   rejects `$&`, `$+{name}`, and a bare `\$`, but only with a generic parse error, and it
   **accepts** `\$1`, which expands to a literal `\` followed by group 1 (`\` is literal in
-  `Expander::default()`). Run a dedicated pre-check on the replacement template to detect
-  Perl-style constructs (`$&`, `$+{name}`, `\$`) and point users to the right form (for
-  example, "use `$0` for the whole match" or "use `$$` for a literal `$`"); users write `$$`
-  whenever they want a literal `$`.
+  `Expander::default()`). Run a dedicated pre-check on the replacement template, as written
+  and reading `\\` as one pair, to detect Perl-style constructs (`$&`, `$+{name}`, `\$`) and
+  point users to the right form (for example, "use `$0` for the whole match" or "use `$$` for
+  a literal `$`"); users write `$$` whenever they want a literal `$`, and `\\$$` for a `\`
+  followed by a `$`.
 - **Keep these differences documented.** The table above is the source of truth. Reproduce it
   in the rustdoc of the substitute implementation and in the user-facing help for `:s`, and
   keep all copies in sync when behavior changes.

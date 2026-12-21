@@ -216,7 +216,7 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 |-------|--------|--------|-------|
 | B1 | M0.2 | `clap`, `tracing`, `tracing-subscriber`, `tracing-appender`, `etcetera`, `futures`, `bytes`, `tokio-util`, `slotmap`, `unicode-segmentation`, `unicode-width`, `crossterm` (feature `event-stream`, ratatui's version); dev: `tempfile`, `insta`, `proptest`, a pseudo-terminal crate | Approved 2026-12-16, with `portable-pty` as the pseudo-terminal crate. `etcetera` turned out not to be needed: it reads the process environment directly, so `app::paths` resolves the XDG directories from an injected lookup instead. |
 | B2 | M1.1 | `encoding_rs`, `blake3`, `serde_json`, `notify`, `arboard`, `nix`; dev: a benchmark crate | Approved 2026-12-17 with `rustix` in place of `nix` and `divan` as the benchmark crate; `arboard` is built without default features. Besides suspend, `nix` would have provided advisory locks (G8, M2.11), `openat` with `O_NOFOLLOW` (G22), and peer credentials (G23); `rustix` covers the first two. |
-| B3 | M2.10 | A shell-quoting crate, such as `shlex` | Not in design §24.2 (G11); a small, well-tested function is the alternative. |
+| B3 | M2.10 | A shell-quoting crate, such as `shlex` | Not in design §24.2 (G11); a small, well-tested function is the alternative. Approved in M2.10 with `shlex`. |
 | B4 | M3.0 | `nucleo`, `ignore`, and any grammar crate beyond design §9.2's list | Grammar crates for the design §9.2 languages are approved. |
 | B5 | M5.0 | `lsp-types`, `async-lsp` | |
 | B6 | M6.1 | `imara-diff` | |
@@ -969,6 +969,32 @@ subset; options, mappings, windows, tab pages, and buffers; shell commands and f
 system; and persistent history.
 
 **Before starting:** D28 and D36 confirmed; G18 decided; batch B3 approved before M2.10.
+
+**Status:** done on 2026-12-19. Notes on the implementation, recorded in the design where they
+change it:
+
+- B3 was approved with `shlex`, and `rustix` gained its `process` feature for `kill(2)`, which
+  CTRL-Z uses (design §24.2).
+- Help pages are Markdown with `{#tag}` targets in `runtime/doc/`, built into the binary (G18).
+  Tests require a tag for every ex command and option, and `:help vied-differences` lists the
+  documented deviations from Vim.
+- `/` and `?` share one history, as in Vim; an entry remembers its separator (design §7.3).
+- The split tree is Vim's frame tree, and the current window is kept outside its tab page's
+  map (design §8.1).
+- Filters, `:r !`, and `:w !` run through pipes with a configurable output limit,
+  `[shell] output_limit_mib` (G28). Shell commands cannot run inside `:g` or `:normal`, whose
+  commands run in one call of the core (design §7.6).
+- While a shell command or a stopped vied has the terminal (design §8.5), the event loop waits
+  for it, as Vim does; background messages queue until it returns.
+- `state.json` holds the command-line and search histories, locked, merged, and replaced
+  atomically on exit; newer and corrupt files are handled as design §18 describes.
+- Every editing case that Vim can run agrees with Vim except one, listed in
+  `tests/editing/vim_deviations.toml`: `\n` does not match after the last line, because the
+  buffer text has no line break there.
+- Still open: `:append`, `:w >>`, `:e +{command}`, `:hide {command}`, `<buffer>`, `<expr>`,
+  and `<script>` mappings, `:lmap`, abbreviations, Select mode, and `{Visual}K` are not
+  supported; the command line is one screen line; options marked *Reserved* in
+  `:help option-list` change nothing yet. These are listed in `:help vied-differences`.
 
 | Phase | Title | Size | Requires |
 |-------|-------|------|----------|

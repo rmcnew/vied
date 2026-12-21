@@ -137,6 +137,30 @@ mod render {
         });
     }
 
+    /// 'hlsearch' with a match in every cell: up to a million matches are found per frame,
+    /// and each cell looks its own up (finding H-6: a scan per cell froze the screen).
+    #[divan::bench(args = [(80, 24), (200, 60)], sample_count = 10)]
+    fn full_screen_of_search_matches(bencher: Bencher, (width, height): (u16, u16)) {
+        let line = "x".repeat(20_000);
+        let text = vec![line.as_str(); 100].join("\n");
+        let mut editor = editor_with(&text, width, height);
+        let keys = fixture(
+            vied::core::keymap::parse_keys(
+                "/x<CR>",
+                vied::core::keymap::NotationContext::default(),
+            ),
+            "keys",
+        );
+        for key in keys {
+            let _ = editor.handle(Event::Terminal(vied::core::event::TerminalEvent::Key(key)));
+        }
+        let mut terminal = fixture(Terminal::new(TestBackend::new(width, height)), "terminal");
+        bencher.bench_local(|| {
+            let _ = terminal.clear();
+            let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+        });
+    }
+
     #[divan::bench]
     fn one_keystroke_through_the_core(bencher: Bencher) {
         // `j` then `k` on a 1,000,000-line buffer: the core's share of NFR-1.
@@ -152,6 +176,68 @@ mod render {
                 );
             }
         });
+    }
+}
+
+/// Ex commands over a whole buffer (plan M2.5, design §7.5, D41): each should take time
+/// linear in the buffer's size, so the 100,000-line case should cost about ten times the
+/// 10,000-line one.
+mod ex {
+    use super::*;
+    use vied::core::event::TerminalEvent;
+    use vied::core::keymap::{NotationContext, parse_keys};
+
+    /// `n` lines as [`lines`] makes them, every tenth one with trailing blanks.
+    fn lines_with_blanks(n: usize) -> String {
+        (0..n)
+            .map(|i| {
+                let blanks = if i % 10 == 0 { " \t " } else { "" };
+                format!("{i:>7}: the quick brown fox jumps over the lazy dog{blanks}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Types `notation` into a fresh editor showing `text`, once per iteration.
+    fn type_keys(bencher: Bencher, text: &str, notation: &str) {
+        let keys = fixture(parse_keys(notation, NotationContext::default()), "keys");
+        bencher
+            .with_inputs(|| editor_with(text, 80, 24))
+            .bench_local_values(|mut editor| {
+                for key in &keys {
+                    let _ = black_box(editor.handle(Event::Terminal(TerminalEvent::Key(*key))));
+                }
+                editor
+            });
+    }
+
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn global_substitute(bencher: Bencher, n: usize) {
+        type_keys(bencher, &lines(n), ":g/fox/s/quick/slow/<CR>");
+    }
+
+    /// A pattern that can match line breaks, so every search may look past its line.
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn trailing_blanks(bencher: Bencher, n: usize) {
+        type_keys(bencher, &lines_with_blanks(n), ":%s/\\s+$//<CR>");
+    }
+
+    /// A negated class matches line breaks too: from every line, a search for `[^#]*#` could
+    /// run to the end of the buffer, which has no `#`.
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn pathological_pattern(bencher: Bencher, n: usize) {
+        type_keys(bencher, &lines(n), ":%s/[^#]*#//<CR>");
+    }
+
+    /// A macro that runs `:s` on one line and moves down, repeated over the buffer.
+    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    fn macro_substitute_per_line(bencher: Bencher, n: usize) {
+        let count = n.saturating_sub(2);
+        type_keys(
+            bencher,
+            &lines(n),
+            &format!("qa:s/quick/slow/<CR>jq{count}@a"),
+        );
     }
 }
 

@@ -1,0 +1,375 @@
+# Key mappings (plan M2.8; :help map.txt). Each case defines its mappings with the commands
+# typed first, then types the keys. The harness feeds the keys to Vim as typed, with mappings,
+# and a mapping that still waits for keys when they run out is decided without them, in Vim
+# and in vied (where the 'timeoutlen' timer fires).
+
+[[case]]
+name = "map_is_recursive"
+help = ":map"
+before = "|abc"
+keys = ":nmap l x<CR>:nmap X l<CR>X"
+after = "|bc"
+
+[[case]]
+name = "noremap_is_not_recursive"
+help = ":noremap"
+before = "|abc"
+keys = ":nmap l x<CR>:nnoremap X l<CR>X"
+after = "a|bc"
+
+[[case]]
+name = "a_recursive_mapping_that_starts_with_its_keys_does_not_map_them_again"
+help = "recursive_mapping"
+before = "|abc"
+keys = ":nmap l lx<CR>l"
+after = "a|c"
+
+[[case]]
+name = "the_rest_of_a_recursive_mapping_that_starts_with_its_keys_is_mapped"
+help = "recursive_mapping"
+before = "|abcd"
+keys = ":nmap x xl<CR>:nmap l ~<CR>x"
+after = "B|cd"
+
+[[case]]
+name = "mappings_that_call_each_other_stop_with_e223"
+help = "'maxmapdepth'"
+before = "|abc"
+keys = ":nmap a b<CR>:nmap b a<CR>a"
+after = "|abc"
+message = "E223: Recursive mapping"
+
+[[case]]
+name = "maxmapdepth_limits_mappings_in_a_row"
+help = "'maxmapdepth'"
+options = "maxmapdepth=2"
+before = "|abc"
+keys = ":nmap Q R<CR>:nmap R x<CR>Q"
+after = "|abc"
+message = "E223: Recursive mapping"
+
+[[case]]
+name = "maxmapdepth_counts_only_mappings_in_a_row"
+help = "'maxmapdepth'"
+options = "maxmapdepth=2"
+before = "|abc"
+keys = ":nmap R x<CR>RR"
+after = "|c"
+
+[[case]]
+name = "a_longer_mapping_applies_when_its_keys_are_typed"
+help = "map-typing"
+before = "|abc def"
+keys = ":nnoremap a x<CR>:nnoremap ab dw<CR>ab"
+after = "|def"
+
+[[case]]
+name = "the_shorter_mapping_applies_when_the_next_key_does_not_continue"
+help = "map-typing"
+before = "|abc def"
+keys = ":nnoremap a x<CR>:nnoremap ab dw<CR>al"
+after = "b|c def"
+
+[[case]]
+name = "a_mapping_waiting_for_more_keys_applies_when_none_come"
+help = "map-typing"
+before = "|abc def"
+keys = ":nnoremap a x<CR>:nnoremap ab dw<CR>a"
+after = "|bc def"
+
+[[case]]
+name = "keys_that_only_start_a_mapping_are_used_as_they_are"
+help = "map-typing"
+before = "a\n|b"
+keys = ":nnoremap gx x<CR>gg"
+after = "|a\nb"
+
+[[case]]
+name = "nowait_applies_without_waiting_for_longer_mappings"
+help = "map-nowait"
+before = "|abc def"
+keys = ":nnoremap ,, dw<CR>:nnoremap <lt>nowait> , x<CR>,,"
+after = "|c def"
+# feedkeys() puts both commas in Vim's typeahead at once, and keys already typed decide
+# (`,,` deletes the word). Typed one at a time in a pseudo-terminal, Vim 9.1.2141 gives
+# this result.
+vim = false
+
+[[case]]
+name = "without_nowait_the_longer_mapping_wins"
+help = "map-nowait"
+before = "|abc def"
+keys = ":nnoremap ,, dw<CR>:nnoremap , x<CR>,,"
+after = "|def"
+
+[[case]]
+name = "a_zero_in_a_count_is_not_mapped"
+help = "map-overview"
+before = "|abcdefghijkl"
+keys = ":nnoremap 0 x<CR>10l"
+after = "abcdefghij|kl"
+
+[[case]]
+name = "a_zero_that_starts_a_command_is_mapped"
+help = "map-overview"
+before = "ab|c"
+keys = ":nnoremap 0 x<CR>0"
+after = "a|b"
+
+[[case]]
+name = "a_count_typed_before_a_mapping_joins_its_count"
+help = "map-overview"
+before = "|abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+keys = ":nmap Q 2x<CR>3Q"
+after = "|ghijklmnopqrstuvwxyz"
+
+[[case]]
+name = "the_character_after_f_is_not_mapped"
+help = "map-overview"
+before = "|xyzabc"
+keys = ":nnoremap a x<CR>fa"
+after = "xyz|abc"
+
+[[case]]
+name = "the_register_after_quote_is_not_mapped"
+help = "map-overview"
+before = "|abc"
+keys = ":nnoremap a x<CR>\"ayl"
+after = "|abc"
+registers = { a = "a" }
+
+[[case]]
+name = "omap_maps_the_motion_of_an_operator"
+help = ":omap"
+before = "ab|cdef"
+keys = ":onoremap x $<CR>dx"
+after = "a|b"
+
+[[case]]
+name = "omap_keys_can_start_a_text_object"
+help = ":omap"
+before = "one t|wo three"
+keys = ":onoremap ix iw<CR>dix"
+after = "one | three"
+
+[[case]]
+name = "xmap_maps_keys_in_visual_mode"
+help = ":xmap"
+before = "|abcd"
+keys = ":xnoremap q d<CR>vlq"
+after = "|cd"
+
+[[case]]
+name = "nmap_does_not_apply_in_visual_mode"
+help = ":nmap"
+before = "|abcd"
+keys = ":nnoremap l x<CR>vly"
+after = "|abcd"
+registers = { '"' = "ab" }
+
+[[case]]
+name = "imap_ends_insert_mode_with_jk"
+help = ":imap"
+before = "|abc"
+keys = ":inoremap jk <lt>Esc><CR>ixyjk"
+after = "x|yabc"
+
+[[case]]
+name = "imap_keys_that_do_not_continue_are_inserted"
+help = ":imap"
+before = "|abc"
+keys = ":inoremap jk <lt>Esc><CR>ijx<Esc>"
+after = "j|xabc"
+
+[[case]]
+name = "the_key_after_ctrl_v_in_insert_mode_is_not_mapped"
+help = "i_CTRL-V"
+before = "|x"
+keys = ":inoremap a b<CR>i<C-v>aa<Esc>"
+after = "a|bx"
+
+[[case]]
+name = "imap_applies_in_replace_mode"
+help = ":imap"
+before = "|abc"
+keys = ":inoremap q Z<CR>Rq<Esc>"
+after = "|Zbc"
+
+[[case]]
+name = "cmap_maps_keys_on_the_command_line"
+help = ":cmap"
+before = "|aaa"
+keys = ":cnoremap QQ s/a/b/<CR>:QQ<CR>"
+after = "|baa"
+
+[[case]]
+name = "cmap_applies_at_the_search_prompt"
+help = ":cmap"
+before = "|abc xyz"
+keys = ":cnoremap QQ xyz<CR>/QQ<CR>"
+after = "abc |xyz"
+
+[[case]]
+name = "map_bang_applies_in_insert_and_command_line_modes"
+help = ":map!"
+before = "|aaa"
+keys = ":noremap! ;; b<CR>:s/a/;;/<CR>A;;<Esc>"
+after = "baa|b"
+
+[[case]]
+name = "the_key_after_ctrl_r_is_not_mapped"
+help = "c_CTRL-R"
+before = "|abc"
+keys = ":cnoremap a b<CR>\"ayl:s/<C-r>a/X/<CR>"
+after = "|Xbc"
+
+[[case]]
+name = "an_esc_from_a_mapping_runs_the_command_line"
+help = "c_<Esc>"
+before = "|aa"
+keys = ":nnoremap Q :s/a/b/<lt>Esc><CR>Q"
+after = "|ba"
+
+[[case]]
+name = "a_bar_in_a_mapping_is_written_bar"
+help = "map_bar"
+before = "|ac"
+keys = ":nnoremap Q :s/a/b/<lt>Bar>s/c/d/<lt>CR><CR>Q"
+after = "|bd"
+
+[[case]]
+name = "a_backslash_bar_in_a_mapping_is_a_bar"
+help = "map_bar"
+before = "|ac"
+keys = ":nnoremap Q :s/a/b/\\|s/c/d/<lt>CR><CR>Q"
+after = "|bd"
+
+[[case]]
+name = "leader_stands_for_backslash"
+help = "<Leader>"
+before = "|abc def"
+keys = ":nnoremap <lt>Leader>d dw<CR>\\d"
+after = "|def"
+
+[[case]]
+name = "control_keys_are_mapped"
+help = ":map-special-keys"
+before = "|abc"
+keys = ":nnoremap <lt>C-k> x<CR><C-k>"
+after = "|bc"
+
+[[case]]
+name = "ctrl_i_is_tab_in_a_mapping"
+help = ":map-special-keys"
+before = "|abc"
+keys = ":inoremap <lt>C-i> X<CR>i<Tab><Esc>"
+after = "|Xabc"
+
+[[case]]
+name = "nop_maps_a_key_to_nothing"
+help = "<Nop>"
+before = "|abc"
+keys = ":nnoremap l <lt>Nop><CR>lx"
+after = "|bc"
+
+[[case]]
+name = "unmap_removes_a_mapping"
+help = ":unmap"
+before = "|abc"
+keys = ":nmap l x<CR>:nunmap l<CR>l"
+after = "a|bc"
+
+[[case]]
+name = "unmap_in_one_mode_keeps_the_others"
+help = ":unmap"
+before = "|abc"
+keys = ":map l x<CR>:ounmap l<CR>dll"
+after = "|c"
+
+[[case]]
+name = "unmap_finds_a_mapping_by_what_it_maps_to"
+help = ":unmap"
+before = "a|bc"
+keys = ":nmap X l<CR>:nunmap l<CR>X"
+after = "|bc"
+
+[[case]]
+name = "unmap_of_an_unknown_mapping_fails_with_e31"
+help = ":unmap"
+before = "|abc"
+keys = ":nunmap zz<CR>"
+after = "|abc"
+message = "E31: No such mapping"
+
+[[case]]
+name = "mapclear_removes_the_mappings_of_its_modes"
+help = ":mapclear"
+before = "|abc"
+keys = ":nmap l x<CR>:imap q Z<CR>:nmapclear<CR>liq<Esc>"
+after = "a|Zbc"
+
+[[case]]
+name = "unique_refuses_a_mapped_key_with_e227"
+help = ":map-<unique>"
+before = "|abc"
+keys = ":nnoremap l x<CR>:nnoremap <lt>unique> l X<CR>"
+after = "|abc"
+message = "E227: Mapping already exists for l"
+
+[[case]]
+name = "redefining_a_mapping_replaces_it"
+help = ":map"
+before = "|abc"
+keys = ":nnoremap l x<CR>:nnoremap l ~<CR>l"
+after = "A|bc"
+
+[[case]]
+name = "normal_uses_mappings"
+help = ":normal"
+before = "|abc"
+keys = ":nnoremap l x<CR>:normal l<CR>"
+after = "|bc"
+
+[[case]]
+name = "normal_bang_ignores_mappings"
+help = ":normal"
+before = "|abc"
+keys = ":nnoremap l x<CR>:normal! l<CR>"
+after = "a|bc"
+
+[[case]]
+name = "normal_decides_a_waiting_mapping_when_its_keys_run_out"
+help = ":normal"
+before = "|abc def"
+keys = ":nnoremap a x<CR>:nnoremap ab dw<CR>:normal a<CR>"
+after = "|bc def"
+
+[[case]]
+name = "a_macro_records_the_keys_typed_before_mapping"
+help = "q"
+before = "|abcd"
+keys = ":nnoremap Q x<CR>qaQq@a"
+after = "|cd"
+registers = { a = "Q" }
+
+[[case]]
+name = "a_macro_runs_with_mappings"
+help = "@"
+before = "|QQabcd"
+keys = ":nnoremap Q x<CR>\"ay2l2x@a"
+after = "|cd"
+
+[[case]]
+name = "a_mapped_q_stops_recording_and_is_left_out"
+help = "q"
+before = "|abcd"
+keys = ":nnoremap , q<CR>qal,"
+after = "a|bcd"
+registers = { a = "l" }
+
+[[case]]
+name = "dot_repeats_the_change_a_mapping_made"
+help = "."
+before = "|abcd"
+keys = ":nnoremap Q x<CR>Q."
+after = "|cd"

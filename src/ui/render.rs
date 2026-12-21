@@ -11,28 +11,58 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position as ScreenPos, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
-use super::sanitize::{sanitize_tail, sanitize_to_width, wrap_to_width};
-use crate::core::buffer::LoadState;
+use super::sanitize::{sanitize, sanitize_tail, sanitize_to_width, wrap_to_width};
+use crate::core::buffer::{BufferKind, LoadState};
 use crate::core::edit::{Mode, VisualKind};
-use crate::core::editor::{Editor, MessageKind, Prompt, Selection};
+use crate::core::editor::{Editor, MessageKind, Output, Prompt, ScreenWindow, Selection, TabLabel};
 use crate::core::options::OptionId;
+use crate::core::search::LineMatches;
 use crate::core::text::{
-    ByteCol, CellContent, DisplayCell, DisplayCol, LineCells, LineIdx, Position, display_col_of,
-    line_width, tab_width,
+    ByteCol, CellContent, DisplayCell, DisplayCol, LineCells, LineIdx, Position, Text,
+    display_col_of, line_width, tab_width,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Style of visible forms of non-printable characters (Vim's `SpecialKey`).
 const SPECIAL: Style = Style::new().fg(Color::Blue);
 /// Style of the `~` lines after the end of the buffer (Vim's `EndOfBuffer`).
 const END_OF_BUFFER: Style = Style::new().fg(Color::Blue);
-/// Style of the status line (Vim's `StatusLine`).
-const STATUS_LINE: Style = Style::new().add_modifier(Modifier::REVERSED);
+/// Style of the current window's status line (Vim's `StatusLine`).
+const STATUS_LINE: Style = Style::new()
+    .add_modifier(Modifier::REVERSED)
+    .add_modifier(Modifier::BOLD);
+/// Style of the other windows' status lines (Vim's `StatusLineNC`).
+const STATUS_LINE_NC: Style = Style::new().add_modifier(Modifier::REVERSED);
+/// Style of the separator between windows side by side (Vim's `VertSplit`).
+const VERT_SPLIT: Style = Style::new().add_modifier(Modifier::REVERSED);
+/// Style of the labels of the other tab pages (Vim's `TabLine`).
+const TAB_LINE: Style = Style::new()
+    .fg(Color::Black)
+    .bg(Color::Gray)
+    .add_modifier(Modifier::UNDERLINED);
+/// Style of the current tab page's label (Vim's `TabLineSel`).
+const TAB_LINE_SEL: Style = Style::new().add_modifier(Modifier::BOLD);
+/// Style of the rest of the tab line (Vim's `TabLineFill`).
+const TAB_LINE_FILL: Style = Style::new().add_modifier(Modifier::REVERSED);
+/// Style of the window count in a tab label (Vim's `Title`).
+const TITLE: Style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
 /// Style of error messages (Vim's `ErrorMsg`).
 const ERROR: Style = Style::new().fg(Color::White).bg(Color::Red);
 /// Style added to the Visual selection (Vim's `Visual`).
 const VISUAL: Style = Style::new().add_modifier(Modifier::REVERSED);
+/// Style of matches of the last search pattern with 'hlsearch' (Vim's `Search`).
+const SEARCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
+/// Style of the match an incremental search shows (Vim's `IncSearch`).
+const INC_SEARCH: Style = Style::new().add_modifier(Modifier::REVERSED);
+/// Lines searched for 'hlsearch' matches above and below the window, so that matches that
+/// start there and reach into it are found (design §7.4).
+const HLSEARCH_MARGIN: usize = 50;
+/// The most text searched for 'hlsearch' matches in one frame.
+const HLSEARCH_MAX_BYTES: usize = 1024 * 1024;
 /// Style of warnings and questions (Vim's `WarningMsg`).
 const WARNING: Style = Style::new().fg(Color::Red);
+/// Style of the more-prompt and the hit-enter prompt (Vim's `MoreMsg` and `Question`).
+const MORE_MSG: Style = Style::new().fg(Color::Green).add_modifier(Modifier::BOLD);
 /// Style of the mode message (Vim's `ModeMsg`).
 const MODE_MSG: Style = Style::new().add_modifier(Modifier::BOLD);
 /// Style of the completion popup (Vim's `Pmenu`).
@@ -53,46 +83,146 @@ struct WindowView {
     bottom_line: Option<usize>,
 }
 
-/// Draws the editor into a frame.
+/// Draws the editor into a frame: the tab line, each window of the current tab page with its
+/// separator and status line, and the command line.
 pub fn draw(frame: &mut Frame<'_>, editor: &Editor) {
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let has_status = editor.has_status_line() && area.height >= 3;
     let command_row = area.bottom() - 1;
-    let text_rows = area.height - 1 - u16::from(has_status);
     let buf = frame.buffer_mut();
-    let view = draw_window(
-        buf,
-        Rect::new(area.x, area.y, area.width, text_rows),
-        editor,
-    );
-    if has_status {
-        draw_status_line(
-            buf,
-            Rect::new(area.x, command_row - 1, area.width, 1),
-            editor,
-            &view,
-        );
+    if let Some(labels) = editor.tab_labels() {
+        draw_tab_line(buf, Rect::new(area.x, area.y, area.width, 1), &labels);
+    }
+    let mut view = WindowView::default();
+    let mut text_bottom = command_row;
+    for window in editor.screen_windows() {
+        let a = window.area;
+        let rect = screen_rect(area, a.x, a.y, a.width, a.height);
+        let drawn = draw_window(buf, rect, editor, &window);
+        if a.separator {
+            let x = screen_rect(area, a.x + a.width, a.y, 1, a.height);
+            for y in x.top()..x.bottom() {
+                put(buf, x.x, y, "|", VERT_SPLIT);
+            }
+        }
+        if a.status_line {
+            let status = screen_rect(area, a.x, a.y + a.height, a.width, 1);
+            draw_status_line(buf, status, editor, &window, &drawn);
+            if a.separator {
+                let corner = screen_rect(area, a.x + a.width, a.y + a.height, 1, 1);
+                if a.status_connected {
+                    put(buf, corner.x, corner.y, " ", status_style(window.current));
+                } else {
+                    put(buf, corner.x, corner.y, "|", VERT_SPLIT);
+                }
+            }
+        }
+        if window.current {
+            view = drawn;
+            text_bottom = rect.bottom();
+        }
     }
     let command_cursor =
         draw_command_line(buf, Rect::new(area.x, command_row, area.width, 1), editor);
+    draw_command_menu(buf, area, editor);
     let cursor = match editor.mode() {
+        _ if editor.substitute_question().is_some() => Some(command_cursor),
         Mode::CommandLine => Some(command_cursor),
         Mode::Normal | Mode::Insert | Mode::Replace | Mode::Visual(_) | Mode::InsertNormal => {
             view.cursor
         }
     };
     if let Some(cursor) = view.cursor {
+        let text_rows = text_bottom.saturating_sub(area.y);
         draw_completion(frame.buffer_mut(), area, text_rows, editor, cursor);
     }
+    let cursor = match editor.output() {
+        Some(output) => draw_output(frame.buffer_mut(), area, output, editor.output_rows()),
+        None => cursor,
+    };
     let cursor = match editor.prompt() {
         Some(prompt) => draw_prompt(frame.buffer_mut(), area, prompt),
         None => cursor,
     };
     if let Some(cursor) = cursor {
         frame.set_cursor_position(cursor);
+    }
+}
+
+/// The part of `area` at column `x` and row `y` of it, `width` by `height` cells, cut to fit.
+fn screen_rect(area: Rect, x: usize, y: usize, width: usize, height: usize) -> Rect {
+    let x = area.x.saturating_add(u16::try_from(x).unwrap_or(u16::MAX));
+    let y = area.y.saturating_add(u16::try_from(y).unwrap_or(u16::MAX));
+    let width = u16::try_from(width).unwrap_or(u16::MAX);
+    let height = u16::try_from(height).unwrap_or(u16::MAX);
+    Rect::new(x, y, width, height).intersection(area)
+}
+
+/// The style of a window's status line: `StatusLine` for the current window, `StatusLineNC`
+/// for the others.
+fn status_style(current: bool) -> Style {
+    if current { STATUS_LINE } else { STATUS_LINE_NC }
+}
+
+/// Draws the tab line as Vim's default one (`draw_tabline()`): a label per tab page, each at
+/// most an equal share of the width, then `X` at the right edge.
+fn draw_tab_line(buf: &mut Buffer, rect: Rect, labels: &[TabLabel]) {
+    let columns = usize::from(rect.width);
+    let count = labels.len().max(1);
+    let tab_width = ((columns.saturating_sub(1) + count / 2) / count).max(6);
+    let mut x = 0usize;
+    for label in labels {
+        if x + 4 >= columns {
+            break;
+        }
+        let start = x;
+        let style = if label.current {
+            TAB_LINE_SEL
+        } else {
+            TAB_LINE
+        };
+        let mut cell = |x: &mut usize, text: &str, style: Style| {
+            if let Some(sx) = col(rect, *x) {
+                put_str(buf, sx, rect.y, text, style);
+            }
+            *x += unicode_width::UnicodeWidthStr::width(text);
+        };
+        cell(&mut x, " ", style);
+        if label.windows > 1 || label.modified {
+            if label.windows > 1 {
+                let windows = label.windows.to_string();
+                if x + windows.len() >= columns.saturating_sub(3) {
+                    break;
+                }
+                cell(&mut x, &windows, style.patch(TITLE));
+            }
+            if label.modified {
+                cell(&mut x, "+", style);
+            }
+            cell(&mut x, " ", style);
+        }
+        let room = (start + tab_width).saturating_sub(x + 1);
+        let room = room.min(columns.saturating_sub(x + 1));
+        if room > 0 {
+            // A name too long for its share keeps its end, as in Vim.
+            let name = sanitize_tail(&label.name, room);
+            cell(&mut x, &name, style);
+        }
+        cell(&mut x, " ", style);
+    }
+    // The rest of the line is filled after the labels, as Vim's draw_tabline() does, so that
+    // the labels do not take on the fill's style.
+    for fill_x in x..columns {
+        if let Some(sx) = col(rect, fill_x) {
+            put(buf, sx, rect.y, " ", TAB_LINE_FILL);
+        }
+    }
+    if labels.len() > 1
+        && let Some(sx) = col(rect, columns.saturating_sub(1))
+    {
+        put(buf, sx, rect.y, "X", TAB_LINE);
     }
 }
 
@@ -104,12 +234,127 @@ fn put(buf: &mut Buffer, x: u16, y: u16, symbol: &str, style: Style) {
 
 /// Adds the Visual highlight to `width` cells starting at (`x`, `y`).
 fn highlight(buf: &mut Buffer, rect: Rect, x: usize, y: u16, width: usize) {
+    paint(buf, rect, x, y, width, VISUAL);
+}
+
+/// Adds `style` to `width` cells starting at (`x`, `y`).
+fn paint(buf: &mut Buffer, rect: Rect, x: usize, y: u16, width: usize, style: Style) {
     for i in 0..width.max(1) {
         if let Some(sx) = col(rect, x + i)
             && let Some(cell) = buf.cell_mut((sx, y))
         {
-            cell.set_style(VISUAL);
+            cell.set_style(style);
         }
+    }
+}
+
+/// The matches 'hlsearch' highlights on the lines of a window: byte ranges per line.
+#[derive(Debug, Default)]
+struct SearchMatches {
+    /// (line, start, end), in order.
+    ranges: Vec<(LineIdx, usize, usize)>,
+    /// The match an incremental search shows.
+    preview: Option<(Position, Position)>,
+}
+
+impl SearchMatches {
+    /// Finds the matches on `rows` lines from `top`, searching a slice of the text made of
+    /// those lines and a margin around them (design §7.4).
+    fn find(editor: &Editor, text: &Text, top: LineIdx, rows: usize, current: bool) -> Self {
+        // An incremental search shows its match in the current window only.
+        let preview = editor.search_preview().filter(|_| current);
+        let Some(pattern) = editor.search_highlight() else {
+            return Self {
+                ranges: Vec::new(),
+                preview,
+            };
+        };
+        let first = top.get().saturating_sub(HLSEARCH_MARGIN);
+        let last = top
+            .get()
+            .saturating_add(rows)
+            .saturating_add(HLSEARCH_MARGIN)
+            .min(text.last_line().get());
+        let mut slice = String::new();
+        let mut line_starts = Vec::new();
+        for line in first..=last {
+            if slice.len() > HLSEARCH_MAX_BYTES {
+                break;
+            }
+            if line > first {
+                slice.push('\n');
+            }
+            line_starts.push(slice.len());
+            if let Some(content) = text.line(LineIdx::new(line)) {
+                for chunk in content.chunks() {
+                    slice.push_str(chunk);
+                }
+            }
+        }
+        // Matches come in order: one that starts below the window's last line, and every
+        // later one, is not shown. The text below stays in the slice for matches that start
+        // in the window and end below it.
+        let below = top
+            .get()
+            .saturating_add(rows)
+            .checked_sub(first)
+            .and_then(|i| line_starts.get(i))
+            .copied()
+            .unwrap_or(usize::MAX);
+        let mut ranges = Vec::new();
+        for found in LineMatches::new(pattern, &slice, 0) {
+            // A failed search (the backtrack limit) leaves the rest unhighlighted.
+            let Ok(found) = found else { break };
+            if found.start >= below {
+                break;
+            }
+            if found.is_empty() {
+                continue;
+            }
+            // A match may span lines: split it at each line break.
+            let mut index = line_starts.partition_point(|&s| s <= found.start) - 1;
+            let mut start = found.start;
+            while start < found.end {
+                let line_start = line_starts.get(index).copied().unwrap_or(0);
+                let line_end = line_starts
+                    .get(index + 1)
+                    .map_or(slice.len(), |next| next - 1);
+                let end = found.end.min(line_end);
+                if end > start {
+                    ranges.push((
+                        LineIdx::new(first + index),
+                        start - line_start,
+                        end - line_start,
+                    ));
+                }
+                index += 1;
+                start = line_end + 1;
+            }
+        }
+        Self { ranges, preview }
+    }
+
+    /// Returns the style of the cell at `byte` of `line`, if it is in a match.
+    fn style(&self, line: LineIdx, byte: ByteCol) -> Option<Style> {
+        let here = Position::new(line, byte);
+        if self
+            .preview
+            .is_some_and(|(start, end)| start <= here && here < end)
+        {
+            return Some(INC_SEARCH);
+        }
+        // The ranges are in order and do not overlap: the one that may hold the cell is the
+        // last that starts at or before it. Up to a million of them are drawn per frame, so a
+        // scan per cell would freeze the screen (finding H-6).
+        let byte = byte.get();
+        let after = self
+            .ranges
+            .partition_point(|&(l, start, _)| (l, start) <= (line, byte));
+        after
+            .checked_sub(1)
+            .and_then(|i| self.ranges.get(i))
+            .is_some_and(|&(l, _, end)| l == line && byte < end)
+            .then_some(SEARCH)
     }
 }
 
@@ -161,17 +406,22 @@ fn draw_grapheme(buf: &mut Buffer, x: u16, y: u16, grapheme: &str, width: usize,
     }
 }
 
-fn draw_window(buf: &mut Buffer, rect: Rect, editor: &Editor) -> WindowView {
+fn draw_window(
+    buf: &mut Buffer,
+    rect: Rect,
+    editor: &Editor,
+    shown: &ScreenWindow<'_>,
+) -> WindowView {
     let mut view = WindowView::default();
-    if rect.height == 0 {
+    if rect.height == 0 || rect.width == 0 {
         return view;
     }
     fill(buf, rect, Style::default());
-    let Some(buffer) = editor.current_buffer() else {
+    let window = shown.window;
+    let Some(buffer) = editor.buffer(window.buffer()) else {
         return view;
     };
-    let window = editor.window();
-    let context = editor.option_context();
+    let context = editor.window_option_context(window);
     let options = editor.options();
     let tabstop = usize::try_from(options.number(OptionId::TabStop, context)).unwrap_or(8);
     let wrap = options.flag(OptionId::Wrap, context);
@@ -180,9 +430,11 @@ fn draw_window(buf: &mut Buffer, rect: Rect, editor: &Editor) -> WindowView {
     let width = usize::from(rect.width);
     let mut y = rect.y;
     let mut line = window.top_line();
-    let selection = editor.selection();
+    let matches = SearchMatches::find(editor, text, line, usize::from(rect.height), shown.current);
+    // The selection and Insert mode belong to the current window.
+    let selection = editor.selection().filter(|_| shown.current);
     // In Insert mode the cursor sits on the first column of a tab, and may be past the end.
-    let insert = editor.mode().is_insert();
+    let insert = shown.current && editor.mode().is_insert();
     // Whether display column `at` of `cell` is selected. A block selects the columns of a
     // tab or a visible form that it covers, and a character by its first column, as Vim's
     // win_line() does.
@@ -241,6 +493,9 @@ fn draw_window(buf: &mut Buffer, rect: Rect, editor: &Editor) -> WindowView {
                             if is_cursor {
                                 view.cursor = Some(ScreenPos::new(sx, y));
                             }
+                            if let Some(style) = matches.style(line, cell.byte) {
+                                paint(buf, rect, x, y, w, style);
+                            }
                             if selected(line, &cell, cell.col.get()) {
                                 highlight(buf, rect, x, y, w);
                             }
@@ -259,6 +514,9 @@ fn draw_window(buf: &mut Buffer, rect: Rect, editor: &Editor) -> WindowView {
                             }
                             if let Some(sx) = col(rect, x) {
                                 draw_piece(buf, sx, y, &cell, index);
+                                if let Some(style) = matches.style(line, cell.byte) {
+                                    paint(buf, rect, x, y, 1, style);
+                                }
                                 if selected(line, &cell, cell.col.get() + index) {
                                     highlight(buf, rect, x, y, 1);
                                 }
@@ -354,6 +612,9 @@ fn draw_window(buf: &mut Buffer, rect: Rect, editor: &Editor) -> WindowView {
                     }
                 }
                 for c in first..last {
+                    if let Some(style) = matches.style(line, cell.byte) {
+                        paint(buf, rect, c - left, y, 1, style);
+                    }
                     if selected(line, &cell, c) {
                         highlight(buf, rect, c - left, y, 1);
                     }
@@ -386,16 +647,29 @@ fn draw_window(buf: &mut Buffer, rect: Rect, editor: &Editor) -> WindowView {
     view
 }
 
-fn draw_status_line(buf: &mut Buffer, rect: Rect, editor: &Editor, view: &WindowView) {
-    fill(buf, rect, STATUS_LINE);
-    let Some(buffer) = editor.current_buffer() else {
+fn draw_status_line(
+    buf: &mut Buffer,
+    rect: Rect,
+    editor: &Editor,
+    shown: &ScreenWindow<'_>,
+    view: &WindowView,
+) {
+    let style = status_style(shown.current);
+    fill(buf, rect, style);
+    let window = shown.window;
+    let Some(buffer) = editor.buffer(window.buffer()) else {
         return;
     };
-    let window = editor.window();
     let text = buffer.text();
     let cursor = window.cursor();
-    let mut name = format!(" {}", buffer.display_name());
-    if buffer.file().read_only {
+    let mut name = format!(" {}", editor.buffer_name(buffer));
+    if buffer.is_modified() {
+        name.push_str(" [+]");
+    }
+    if buffer.kind() == BufferKind::Help {
+        name.push_str(" [Help]");
+    }
+    if buffer.file().read_only || buffer.kind() == BufferKind::Help {
         name.push_str(" [RO]");
     }
     if buffer.load_state() == LoadState::New {
@@ -410,7 +684,7 @@ fn draw_status_line(buf: &mut Buffer, rect: Rect, editor: &Editor, view: &Window
     let tabstop = usize::try_from(
         editor
             .options()
-            .number(OptionId::TabStop, editor.option_context()),
+            .number(OptionId::TabStop, editor.window_option_context(window)),
     )
     .unwrap_or(8);
     let column = if line_len == 0 {
@@ -419,7 +693,7 @@ fn draw_status_line(buf: &mut Buffer, rect: Rect, editor: &Editor, view: &Window
         let byte = cursor.col.get() + 1;
         // The cursor's screen column: in Normal mode the last column of a tab, in Insert
         // mode its first.
-        let insert = editor.mode().is_insert();
+        let insert = shown.current && editor.mode().is_insert();
         let virtual_col = text.line(cursor.line).map_or(byte, |slice| {
             let start = display_col_of(slice, cursor.col, tabstop);
             let tab = slice.get_byte(cursor.col.get()) == Some(b'\t');
@@ -459,22 +733,43 @@ fn draw_status_line(buf: &mut Buffer, rect: Rect, editor: &Editor, view: &Window
         format!("{ruler} {position} ")
     };
     let right_width = right.len().min(width);
-    let left = sanitize_to_width(&name, width.saturating_sub(right_width + 1));
-    put_str(buf, rect.x, rect.y, &left, STATUS_LINE);
+    let room = width.saturating_sub(right_width + 1);
+    // A name too long for the room loses its start, marked with `<`, as in Vim.
+    let all = sanitize_to_width(&name, usize::MAX);
+    let left = if unicode_width::UnicodeWidthStr::width(all.as_str()) <= room {
+        all
+    } else if room == 0 {
+        String::new()
+    } else {
+        format!("<{}", sanitize_tail(&name, room - 1))
+    };
+    put_str(buf, rect.x, rect.y, &left, style);
     if let Some(x) = col(rect, width - right_width) {
-        put_str(buf, x, rect.y, &right, STATUS_LINE);
+        put_str(buf, x, rect.y, &right, style);
     }
 }
 
-/// Draws the command line and returns where its cursor goes in Command-line mode.
+/// Draws the command line and returns where its cursor goes in Command-line mode and while
+/// `:s` asks for confirmation.
 fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor) -> ScreenPos {
     fill(buf, rect, Style::default());
     let width = usize::from(rect.width);
+    if let Some(question) = editor.substitute_question() {
+        // Vim shows the question in its `Question` highlight, with the cursor after it.
+        let shown = sanitize_tail(&question, width.saturating_sub(1));
+        put_str(buf, rect.x, rect.y, &shown, MORE_MSG);
+        let used = unicode_width::UnicodeWidthStr::width(shown.as_str());
+        return ScreenPos::new(
+            rect.x + u16::try_from(used).unwrap_or(0).min(rect.width - 1),
+            rect.y,
+        );
+    }
     if editor.mode() == Mode::CommandLine {
-        let shown = sanitize_tail(editor.command_line(), width.saturating_sub(2));
-        put_str(buf, rect.x, rect.y, ":", Style::default());
-        put_str(buf, rect.x + 1, rect.y, &shown, Style::default());
-        let used = 1 + unicode_width::UnicodeWidthStr::width(shown.as_str());
+        let view = command_line_view(editor, width.saturating_sub(1));
+        let prompt = editor.command_line_prompt().to_string();
+        put_str(buf, rect.x, rect.y, &prompt, Style::default());
+        put_str(buf, rect.x + 1, rect.y, &view.shown, Style::default());
+        let used = 1 + view.cursor;
         return ScreenPos::new(
             rect.x + u16::try_from(used).unwrap_or(0).min(rect.width - 1),
             rect.y,
@@ -502,6 +797,7 @@ fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor) -> ScreenPos
     if let Some(message) = editor.message() {
         let style = match message.kind() {
             MessageKind::Error => ERROR,
+            MessageKind::Warning => WARNING,
             MessageKind::Info => Style::default(),
         };
         // The showcmd area is kept free only while a command is being typed.
@@ -510,14 +806,170 @@ fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor) -> ScreenPos
         } else {
             usize::from(showcmd_x).saturating_sub(1)
         };
+        // `[n/m]` after a search, at the right as in Vim (`:help shortmess` `S`).
+        let count = editor.search_count().filter(|count| count.len() + 2 < room);
+        let room = count.map_or(room, |count| room - count.len() - 1);
         let shown = sanitize_to_width(message.text(), room);
         put_str(buf, rect.x, rect.y, &shown, style);
+        if let Some(count) = count
+            && let Ok(x) = u16::try_from(room + 1)
+        {
+            put_str(buf, rect.x + x, rect.y, count, Style::default());
+        }
     }
     if !pending.is_empty() && showcmd_x > 0 {
-        let shown = sanitize_to_width(pending, usize::from(SHOWCMD_WIDTH - 1));
+        let shown = sanitize_to_width(&pending, usize::from(SHOWCMD_WIDTH - 1));
         put_str(buf, rect.x + showcmd_x, rect.y, &shown, Style::default());
     }
     ScreenPos::new(rect.x, rect.y)
+}
+
+/// The part of the command line shown, and where its cursor is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommandLineView {
+    /// The sanitized text shown.
+    shown: String,
+    /// The cursor's column in `shown`.
+    cursor: usize,
+    /// The columns of the sanitized command line scrolled off at the left.
+    skipped: usize,
+}
+
+/// Fits the command line into `room` columns with its cursor in view: from its start while
+/// the cursor fits, otherwise scrolled so that the cursor is in the last column. A wide
+/// character cut at the left edge is shown as blanks.
+fn command_line_view(editor: &Editor, room: usize) -> CommandLineView {
+    let text = editor.command_line();
+    let before = text.get(..editor.command_line_cursor()).unwrap_or(text);
+    let cursor = unicode_width::UnicodeWidthStr::width(sanitize(before).as_ref());
+    let skipped = (cursor + 1).saturating_sub(room);
+    let mut shown = String::new();
+    let (mut col, mut used) = (0, 0);
+    for grapheme in sanitize(text).graphemes(true) {
+        let w = unicode_width::UnicodeWidthStr::width(grapheme);
+        if col < skipped {
+            col += w;
+            if col > skipped {
+                shown.push_str(&" ".repeat(col - skipped));
+                used += col - skipped;
+            }
+            continue;
+        }
+        if used + w > room {
+            break;
+        }
+        shown.push_str(grapheme);
+        used += w;
+        col += w;
+    }
+    CommandLineView {
+        shown,
+        cursor: cursor - skipped,
+        skipped,
+    }
+}
+
+/// Draws the command-line completion menu ('wildmenu') above the command line, lined up
+/// with the start of the completed text, as Vim's popup menu for the command line is.
+fn draw_command_menu(buf: &mut Buffer, area: Rect, editor: &Editor) {
+    let Some(menu) = editor.command_line_menu() else {
+        return;
+    };
+    let command_row = area.bottom() - 1;
+    let rows = menu
+        .items
+        .len()
+        .min(usize::from(command_row.saturating_sub(area.y)));
+    if rows == 0 {
+        return;
+    }
+    let width = menu_width(menu.items, area.width);
+    let view = command_line_view(editor, usize::from(area.width).saturating_sub(1));
+    let text = editor.command_line();
+    let start = unicode_width::UnicodeWidthStr::width(
+        sanitize(text.get(..menu.start).unwrap_or(text)).as_ref(),
+    )
+    .saturating_sub(view.skipped);
+    let x = area
+        .x
+        .saturating_add(1)
+        .saturating_add(u16::try_from(start).unwrap_or(u16::MAX))
+        .min(area.right().saturating_sub(width));
+    let y = command_row - u16::try_from(rows).unwrap_or(0);
+    draw_menu_items(buf, area, (x, y), (width, rows), menu.items, menu.selected);
+}
+
+/// The width of a popup menu: one column after the longest item, at least Vim's default
+/// 'pumwidth', and at most `limit`.
+fn menu_width(items: &[String], limit: u16) -> u16 {
+    let item_width = items
+        .iter()
+        .map(|item| unicode_width::UnicodeWidthStr::width(sanitize(item).as_ref()))
+        .max()
+        .unwrap_or(1);
+    u16::try_from((item_width + 1).max(PMENU_MIN_WIDTH))
+        .unwrap_or(u16::MAX)
+        .min(limit)
+}
+
+/// Draws `rows` items of a popup menu at `(x, y)`, `width` columns wide, scrolled so that the
+/// selected item is shown, with a blank cell to their left when there is room for it.
+fn draw_menu_items(
+    buf: &mut Buffer,
+    area: Rect,
+    (x, y): (u16, u16),
+    (width, rows): (u16, usize),
+    items: &[String],
+    selected: Option<usize>,
+) {
+    let first = selected.map_or(0, |s| s.saturating_sub(rows - 1));
+    for (row, item) in items.iter().skip(first).take(rows).enumerate() {
+        let style = if selected == Some(first + row) {
+            PMENU_SEL
+        } else {
+            PMENU
+        };
+        let ry = y + u16::try_from(row).unwrap_or(0);
+        let pad = u16::from(x > area.x);
+        fill(buf, Rect::new(x - pad, ry, width + pad, 1), style);
+        let shown = sanitize_to_width(item, usize::from(width));
+        put_str(buf, x, ry, &shown, style);
+    }
+}
+
+/// Draws the output of a listing command over the bottom of the screen, with a line that
+/// says how to go on: Vim's more-prompt while lines remain below, else its hit-enter prompt
+/// (design §8.3). Returns the cursor position, at the end of that line.
+fn draw_output(buf: &mut Buffer, area: Rect, output: &Output, rows: usize) -> Option<ScreenPos> {
+    let width = usize::from(area.width);
+    let lines = output.visible(rows);
+    let prompt = if output.at_end(rows) {
+        "Press ENTER or type command to continue"
+    } else {
+        "-- More -- (j/k scroll, q quits)"
+    };
+    let count = u16::try_from(lines.len() + 1).ok()?.min(area.height);
+    let top = area.bottom().checked_sub(count)?;
+    fill(
+        buf,
+        Rect::new(area.x, top, area.width, count),
+        Style::default(),
+    );
+    let shown = lines.get(lines.len().saturating_sub(usize::from(count) - 1)..)?;
+    for (y, line) in (top..).zip(shown) {
+        put_str(
+            buf,
+            area.x,
+            y,
+            &sanitize_to_width(line, width),
+            Style::default(),
+        );
+    }
+    let prompt = sanitize_to_width(prompt, width);
+    put_str(buf, area.x, area.bottom() - 1, &prompt, MORE_MSG);
+    let used = unicode_width::UnicodeWidthStr::width(prompt.as_str());
+    let x = u16::try_from(used).unwrap_or(u16::MAX).min(area.width - 1);
+    Some(ScreenPos::new(area.x + x, area.bottom() - 1))
 }
 
 /// Draws a question over the bottom of the screen, as Vim's confirm() does in a terminal:
@@ -581,16 +1033,7 @@ fn draw_completion(
     if rows == 0 {
         return;
     }
-    let item_width = menu
-        .items
-        .iter()
-        .map(|item| unicode_width::UnicodeWidthStr::width(item.as_str()))
-        .max()
-        .unwrap_or(1);
-    // One column after the longest item, and at least Vim's default 'pumwidth'.
-    let width = u16::try_from((item_width + 1).max(PMENU_MIN_WIDTH))
-        .unwrap_or(u16::MAX)
-        .min(area.width);
+    let width = menu_width(menu.items, area.width);
     // The column of the completed word, moved left if the popup would not fit.
     let typed = {
         let cursor_pos = editor.window().cursor();
@@ -614,20 +1057,7 @@ fn draw_completion(
         .saturating_sub(u16::try_from(typed).unwrap_or(u16::MAX))
         .max(area.x)
         .min(area.right().saturating_sub(width));
-    let first = menu.selected.map_or(0, |s| s.saturating_sub(rows - 1));
-    for (row, item) in menu.items.iter().skip(first).take(rows).enumerate() {
-        let style = if menu.selected == Some(first + row) {
-            PMENU_SEL
-        } else {
-            PMENU
-        };
-        let ry = y + u16::try_from(row).unwrap_or(0);
-        // A blank cell to the left of the items, when there is room for it.
-        let pad = u16::from(x > area.x);
-        fill(buf, Rect::new(x - pad, ry, width + pad, 1), style);
-        let shown = sanitize_to_width(item, usize::from(width));
-        put_str(buf, x, ry, &shown, style);
-    }
+    draw_menu_items(buf, area, (x, y), (width, rows), menu.items, menu.selected);
 }
 
 #[cfg(test)]
@@ -690,6 +1120,23 @@ mod tests {
         }
     }
 
+    /// Types `notation`, running each search job the editor asks for as the background
+    /// worker would and giving it the result.
+    fn keys_with_searches(editor: &mut Editor, notation: &str) {
+        for key in parse_keys(notation, NotationContext::default()).expect("valid notation") {
+            let mut effects = editor.handle(Event::Terminal(TerminalEvent::Key(key)));
+            while let Some(effect) = effects.pop() {
+                if let Effect::Search(job) = effect
+                    && let Some(outcome) = crate::core::search::run_job(&job, &|| false)
+                {
+                    let id = job.id;
+                    let message = ServiceMessage::SearchDone { id, outcome };
+                    effects.extend(editor.handle(Event::Service(message)));
+                }
+            }
+        }
+    }
+
     /// Renders the editor and returns the screen as text, with the cursor marked by `█` in a
     /// line below the screen.
     fn screen(editor: &Editor) -> String {
@@ -736,6 +1183,26 @@ mod tests {
         let text = "safe\n\u{1b}[2J\u{1b}]0;pwned\u{7}\nC1:\u{9b}31m bidi:\u{202e}gnp.exe";
         let editor = editor(text, "/tmp/x.txt", 40, 6, &[]);
         insta::assert_snapshot!(screen(&editor));
+    }
+
+    /// The help window is above the file, and its status line says it holds help. (No
+    /// snapshot: the help text changes with the documentation.)
+    #[test]
+    fn a_help_window_is_marked_in_its_status_line() {
+        let mut editor = editor("text", "/f.txt", 80, 30, &[]);
+        keys(&mut editor, ":help<CR>");
+        let screen = screen(&editor);
+        let lines: Vec<&str> = screen.lines().collect();
+        let help_status = lines
+            .iter()
+            .position(|l| l.contains("help.md [Help] [RO]"))
+            .expect("a help status line");
+        let file_status = lines
+            .iter()
+            .position(|l| l.contains("f.txt"))
+            .expect("the file's status line");
+        assert!(help_status < file_status);
+        assert!(lines.first().is_some_and(|l| l.contains("*help*")));
     }
 
     #[test]
@@ -855,6 +1322,25 @@ mod tests {
     }
 
     #[test]
+    fn a_long_command_line_scrolls_to_keep_its_cursor_in_view() {
+        let mut editor = editor("x", "/c.txt", 20, 3, &[]);
+        keys(&mut editor, ":s/abcdefghij/klmnopqrst/g");
+        insta::assert_snapshot!("long_command_line_end", screen(&editor));
+        keys(&mut editor, "<Home><Right><Right>");
+        insta::assert_snapshot!("long_command_line_start", screen(&editor));
+        // A control character takes two columns, before the cursor as after it.
+        keys(&mut editor, "<End><C-v><C-a>");
+        insta::assert_snapshot!("long_command_line_control", screen(&editor));
+    }
+
+    #[test]
+    fn command_line_completion_shows_a_menu_above_the_command_line() {
+        let mut editor = editor("x", "/c.txt", 30, 8, &[]);
+        keys(&mut editor, ":tabn<Tab><Tab>");
+        insta::assert_snapshot!(screen(&editor));
+    }
+
+    #[test]
     fn no_widget_lets_hostile_text_through() {
         // Every C0 and C1 control, DEL, escape sequences, and bidirectional controls, in the
         // buffer, in the file name, in a message, and on the command line.
@@ -883,8 +1369,9 @@ mod tests {
         check(&editor); // the E492 message repeats the hostile command
     }
 
-    /// The screen as text, followed by a map of the cells that carry the Visual highlight
-    /// (`#`) and of the completion popup (`P`, `S` for the selected item).
+    /// The screen as text, followed by a map of the cells that carry the Visual or the
+    /// incremental-search highlight (`#`), of 'hlsearch' matches (`Y`), and of the
+    /// completion popup (`P`, `S` for the selected item).
     fn styled_screen(editor: &Editor) -> String {
         let (width, height) = editor.screen_size();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
@@ -899,6 +1386,7 @@ mod tests {
                     .map(|x| match buffer.cell((x, y)) {
                         Some(c) if c.bg == Color::Gray => 'S',
                         Some(c) if c.bg == Color::Magenta => 'P',
+                        Some(c) if c.bg == Color::Yellow => 'Y',
                         Some(c) if c.modifier.contains(Modifier::REVERSED) => '#',
                         _ => '.',
                     })
@@ -906,6 +1394,36 @@ mod tests {
             })
             .collect();
         format!("{}\n{}", screen(editor), map.join("\n"))
+    }
+
+    #[test]
+    fn stacked_windows_each_have_a_status_line() {
+        let mut editor = editor("one\ntwo\nthree", "/s.txt", 30, 10, &[]);
+        keys(&mut editor, ":sp<CR>jx");
+        insta::assert_snapshot!(styled_screen(&editor));
+    }
+
+    #[test]
+    fn windows_side_by_side_are_parted_by_a_separator_column() {
+        let mut editor = editor("one\ntwo", "/v.txt", 30, 6, &[]);
+        keys(&mut editor, "<C-w>v");
+        insta::assert_snapshot!(styled_screen(&editor));
+    }
+
+    #[test]
+    fn a_status_line_meets_the_one_to_its_right_only_at_the_bottom_of_a_column() {
+        // Vim's stl_connected(): the corner below a separator belongs to the status line of
+        // the window left of it if that window is the last of its column.
+        let mut editor = editor("one\ntwo", "/c.txt", 30, 9, &[]);
+        keys(&mut editor, "<C-w>v<C-w>s");
+        insta::assert_snapshot!(styled_screen(&editor));
+    }
+
+    #[test]
+    fn the_tab_line_labels_each_tab_page() {
+        let mut editor = editor("one", "/t.txt", 40, 7, &[]);
+        keys(&mut editor, ":tabnew<CR>:sp<CR>ix<Esc>:tabnew<CR>gt");
+        insta::assert_snapshot!(styled_screen(&editor));
     }
 
     #[test]
@@ -974,6 +1492,85 @@ mod tests {
         let frame = terminal.draw(|frame| draw(frame, &editor)).expect("draw");
         assert_eq!(frame.buffer.cell((0, 2)).map(|c| c.fg), Some(Color::Red));
         assert_eq!(frame.buffer.cell((0, 6)).map(|c| c.fg), Some(Color::Reset));
+    }
+
+    #[test]
+    fn listing_output_covers_the_bottom_of_the_screen() {
+        let mut editor = editor("1\n2\n3\n4\n5\n6\n7\n8", "/p.txt", 30, 6, &[]);
+        keys(&mut editor, ":%p<CR>");
+        insta::assert_snapshot!(screen(&editor));
+        keys(&mut editor, "G");
+        insta::assert_snapshot!("listing_output_at_the_end", screen(&editor));
+        keys(&mut editor, "q");
+        assert!(editor.output().is_none());
+    }
+
+    #[test]
+    fn hlsearch_highlights_matches_across_lines_and_the_count_is_shown() {
+        let text = "ab x ab\nnone\nxab\nab\ncd ab";
+        let mut editor = editor(text, "/s.txt", 30, 7, &[]);
+        keys_with_searches(&mut editor, "/ab<CR>");
+        insta::assert_snapshot!(styled_screen(&editor));
+        keys_with_searches(&mut editor, "/b\\n.*<CR>");
+        insta::assert_snapshot!("hlsearch_match_spanning_lines", styled_screen(&editor));
+        keys(&mut editor, ":noh<CR>");
+        assert!(!styled_screen(&editor).contains('Y'));
+    }
+
+    #[test]
+    fn a_cell_is_in_a_match_exactly_when_a_range_of_its_line_holds_it() {
+        // Finding H-6: the lookup is a binary search; it must agree with a scan.
+        let line = LineIdx::new;
+        let matches = SearchMatches {
+            ranges: vec![
+                (line(0), 2, 4),
+                (line(0), 4, 5),
+                (line(0), 9, 12),
+                (line(2), 0, 1),
+                (line(5), 3, 1000),
+            ],
+            preview: None,
+        };
+        for l in 0..7 {
+            for byte in 0..1100 {
+                let scan = matches
+                    .ranges
+                    .iter()
+                    .any(|&(rl, start, end)| rl == line(l) && start <= byte && byte < end);
+                assert_eq!(
+                    matches.style(line(l), ByteCol::new(byte)).is_some(),
+                    scan,
+                    "line {l}, byte {byte}"
+                );
+            }
+        }
+        let none = SearchMatches::default();
+        assert!(none.style(line(0), ByteCol::new(0)).is_none());
+    }
+
+    #[test]
+    fn incsearch_shows_the_match_it_would_go_to_and_the_typed_matches() {
+        let mut editor = editor("one two\nthree two\ntwo", "/s.txt", 30, 6, &[]);
+        keys_with_searches(&mut editor, "/tw");
+        insta::assert_snapshot!(styled_screen(&editor));
+        keys(&mut editor, "<Esc>");
+        let screen = styled_screen(&editor);
+        // The three buffer lines of the style map carry no highlight any more.
+        let mut map = screen.lines().skip(7).take(3);
+        assert!(map.all(|line| line.chars().all(|c| c == '.')));
+    }
+
+    #[test]
+    fn substitute_confirm_highlights_the_match_and_asks_on_the_command_line() {
+        let mut editor = editor("a cat\nthe cat sat", "/s.txt", 40, 5, &[]);
+        keys(&mut editor, ":%s/cat/dog/c<CR>");
+        insta::assert_snapshot!(styled_screen(&editor));
+        let (width, height) = editor.screen_size();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
+        let frame = terminal.draw(|frame| draw(frame, &editor)).expect("draw");
+        assert_eq!(frame.buffer.cell((0, 4)).map(|c| c.fg), Some(Color::Green));
+        keys(&mut editor, "y");
+        insta::assert_snapshot!("substitute_confirm_second_match", styled_screen(&editor));
     }
 
     #[test]

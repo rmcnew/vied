@@ -5,9 +5,11 @@ pub mod clock;
 pub mod crash;
 pub mod dispatch;
 pub mod event_loop;
+pub mod jobs;
 pub mod logging;
 pub mod paths;
 pub mod registry;
+pub mod search;
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -20,7 +22,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-pub use args::Args;
+pub use args::{Args, ArgsError};
 
 use self::dispatch::Dispatcher;
 use self::event_loop::LoopChannels;
@@ -30,11 +32,11 @@ use self::registry::EnvRegistry;
 use crate::clipboard::{self, SystemClipboard};
 use crate::config::{self, Config};
 use crate::core::editor::{ClipboardAccess, Editor, EditorConfig};
-use crate::core::event::{ExitStatus, ShutdownReason};
+use crate::core::event::{ExitStatus, ServiceMessage, ShutdownReason};
 use crate::core::location::{EnvPath, Location, PathError};
 use crate::env::{EnvHandle, LocalEnv};
 use crate::files::{self, FileRequest};
-use crate::persist::{self, PersistConfig, RecoveryRegistry, SkipList};
+use crate::persist::{self, PersistConfig, RecoveryRegistry, SkipList, StateStore};
 use crate::ui;
 
 /// Capacity of the queue of file requests.
@@ -47,6 +49,9 @@ const INPUT_QUEUE: usize = 1024;
 const TASK_SHUTDOWN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for the journal writer to flush or remove recovery data.
 const PERSIST_SHUTDOWN: Duration = Duration::from_secs(3);
+/// How long shutdown waits for the state file to be written: a little longer than the
+/// bounded wait for another instance's lock.
+const STATE_SHUTDOWN: Duration = Duration::from_secs(3);
 
 /// An error that stops vied from starting.
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +71,9 @@ pub enum AppError {
     /// A file name given on the command line is not a valid path.
     #[error(transparent)]
     Path(#[from] PathError),
+    /// The command-line arguments are not usable.
+    #[error(transparent)]
+    Args(#[from] args::ArgsError),
 }
 
 /// Simplifies an absolute file name as Vim does (`:help simplify()`): removes `.` components,
@@ -98,7 +106,7 @@ async fn is_real_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir())
 }
 
-async fn file_locations(files: &[PathBuf]) -> Result<Vec<Location>, AppError> {
+async fn file_locations(files: &[&Path]) -> Result<Vec<Location>, AppError> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -111,18 +119,23 @@ async fn file_locations(files: &[PathBuf]) -> Result<Vec<Location>, AppError> {
     Ok(locations)
 }
 
+/// Handles the signals that stop vied, and SIGINT. While a program has the terminal
+/// (`handed_over`), SIGQUIT is ignored: `CTRL-\\` typed for that program reaches vied too, as
+/// Vim ignores it then. Otherwise it stops vied like SIGTERM.
 fn spawn_signals(
     tx: mpsc::Sender<ShutdownReason>,
     interrupt: Arc<AtomicBool>,
+    handed_over: Arc<AtomicBool>,
     registry: RecoveryRegistry,
     cancel: CancellationToken,
 ) -> JoinHandle<()> {
     use tokio::signal::unix::{SignalKind, signal};
     tokio::spawn(async move {
-        let (Ok(mut term), Ok(mut hup), Ok(mut int)) = (
+        let (Ok(mut term), Ok(mut hup), Ok(mut int), Ok(mut quit)) = (
             signal(SignalKind::terminate()),
             signal(SignalKind::hangup()),
             signal(SignalKind::interrupt()),
+            signal(SignalKind::quit()),
         ) else {
             tracing::warn!("could not install signal handlers");
             return;
@@ -137,6 +150,12 @@ fn spawn_signals(
                     // In raw mode CTRL-C is a key; an external SIGINT interrupts like it.
                     interrupt.store(true, Ordering::SeqCst);
                     continue;
+                }
+                Some(()) = quit.recv() => {
+                    if handed_over.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    ShutdownReason::Terminate
                 }
             };
             // Final snapshots first, independently of the event loop, which may be busy; the
@@ -169,8 +188,11 @@ async fn stop_task(name: &str, handle: JoinHandle<()>) {
 /// # Errors
 ///
 /// Returns an error if vied cannot start: its directories, logging, or the terminal cannot be
-/// set up, or a file name is invalid.
+/// set up, a file name is invalid, or the `+{command}` arguments are more than ten or not
+/// valid UTF-8.
 pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
+    let commands = args.commands().map_err(AppError::from)?;
+    let arrangement = args.arrangement();
     let env = ProcessEnv;
     let dirs = paths::resolve(&env).map_err(AppError::from)?;
     // The state directory holds logs and crash reports, which can quote file names and text.
@@ -188,7 +210,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "vied starting");
     let recovery = RecoveryRegistry::new();
     crash::install(dirs.crash_dir(), logging.recent(), recovery.clone());
-    if args.recover && args.files.is_empty() {
+    if args.recover && args.paths().next().is_none() {
         print_recovery_list(&dirs).await;
         return Ok(ExitCode::SUCCESS);
     }
@@ -213,6 +235,8 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     {
         logging.set_level(level);
     }
+    let mut config = config;
+    set_shell_default(&mut config, &env);
     let mut startup_errors: Vec<String> = Vec::new();
     for error in &config_errors {
         tracing::warn!(%error, "configuration error");
@@ -222,7 +246,8 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         tracing::warn!("{warning}");
         startup_errors.push(warning);
     }
-    let locations = file_locations(&args.files).await?;
+    let paths: Vec<&Path> = args.paths().collect();
+    let locations = file_locations(&paths).await?;
     let test_hooks = cfg!(feature = "test-util")
         && env
             .var_os("VIED_TEST_HOOKS")
@@ -255,6 +280,14 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         read_only: args.read_only,
         binary: args.binary,
         recover: args.recover,
+        config_file: EnvPath::from_local(&dirs.config_file()).ok(),
+        search_cache_limit: usize::try_from(config.search_cache_limit).unwrap_or(usize::MAX),
+        search_lookahead: usize::try_from(config.search_lookahead).unwrap_or(usize::MAX),
+        start_time: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        mappings: config.mappings,
+        shell_output_limit: usize::try_from(config.shell_output_limit).unwrap_or(usize::MAX),
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
     let service_config = files::ServiceConfig {
@@ -279,16 +312,24 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         max_read: config.max_file_size.saturating_mul(4),
         ..PersistConfig::default()
     };
+    // `--clean` neither reads nor writes the state of other sessions, as Vim's `-i NONE`.
+    let state = (!args.clean).then(|| StateStore::new(&dirs.state));
     let services = Services {
         envs: registry,
         files: service_config,
         persist: persist_config,
         recovery,
+        state,
+    };
+    let startup = Startup {
+        locations,
+        commands,
+        arrangement,
     };
     let status = run_editor(
         &mut terminal,
         editor_config,
-        locations,
+        startup,
         &startup_errors,
         services,
     )
@@ -300,6 +341,28 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     tracing::info!(status = status.0, "vied exiting");
     drop(logging);
     Ok(ExitCode::from(status.0))
+}
+
+/// 'shell' starts as `$SHELL`, unless the configuration sets it (design §7.6); without
+/// `$SHELL` it stays `/bin/sh`.
+fn set_shell_default(config: &mut Config, env: &impl EnvLookup) {
+    use crate::core::options::{OptionId, OptionValue};
+    if config
+        .editor_options
+        .iter()
+        .any(|(id, _)| *id == OptionId::Shell)
+    {
+        return;
+    }
+    if let Some(shell) = env
+        .var_os("SHELL")
+        .and_then(|shell| shell.into_string().ok())
+        .filter(|shell| !shell.is_empty())
+    {
+        let _ = config
+            .options
+            .set_global(OptionId::Shell, OptionValue::String(shell));
+    }
 }
 
 /// Creates a private directory for the file service, or logs why it cannot.
@@ -455,20 +518,36 @@ struct Services {
     files: files::ServiceConfig,
     persist: PersistConfig,
     recovery: RecoveryRegistry,
+    /// The state file, unless `--clean` was given.
+    state: Option<StateStore>,
+}
+
+/// What the editor shows first: the files of the command line, how to arrange them, and the
+/// `+{command}` arguments.
+struct Startup {
+    locations: Vec<Location>,
+    commands: Vec<String>,
+    arrangement: Option<(crate::core::editor::Arrangement, Option<usize>)>,
 }
 
 async fn run_editor(
     terminal: &mut ratatui::DefaultTerminal,
     mut config: EditorConfig,
-    locations: Vec<Location>,
+    startup: Startup,
     startup_errors: &[String],
     services: Services,
 ) -> ExitStatus {
+    let Startup {
+        locations,
+        commands,
+        arrangement,
+    } = startup;
     let Services {
         envs: registry,
         files: service_config,
         persist: persist_config,
         recovery,
+        state,
     } = services;
     let cancel = CancellationToken::new();
     let interrupt = Arc::new(AtomicBool::new(false));
@@ -505,21 +584,45 @@ async fn run_editor(
             "vied: crash recovery is off: the journal writer could not be started".to_string(),
         ]);
     }
-    let startup = editor.open(locations);
+    let mut startup = editor.open(locations);
+    if let Some((arrangement, count)) = arrangement {
+        startup.extend(editor.arrange(arrangement, count));
+    }
+    startup.extend(editor.run_startup_commands(commands));
 
+    let state_load = state
+        .clone()
+        .map(|store| spawn_state_load(store, service_tx.clone(), cancel.child_token()));
+    let (search_worker, search_task) = search::SearchWorker::spawn(service_tx.clone());
+    let jobs = jobs::JobRunner::new(registry.clone(), service_tx.clone());
     let file_service = tokio::spawn(files::run_service(
         file_rx,
         service_tx,
-        Arc::new(registry),
+        Arc::new(registry.clone()),
         service_config,
         cancel.child_token(),
     ));
-    let input = ui::terminal::InputTask::spawn(input_tx, Arc::clone(&interrupt));
-    let signals = spawn_signals(signal_tx, interrupt, recovery.clone(), cancel.child_token());
+    let handed_over = Arc::new(AtomicBool::new(false));
+    let mut screen = jobs::TerminalScreen::new(
+        terminal,
+        input_tx,
+        Arc::clone(&interrupt),
+        registry,
+        Arc::clone(&handed_over),
+    );
+    let signals = spawn_signals(
+        signal_tx,
+        interrupt,
+        handed_over,
+        recovery.clone(),
+        cancel.child_token(),
+    );
 
     let (clipboard_tx, clipboard_thread) = clipboard_service.unzip();
     let (persist_tx, persist_done) = persist.unzip();
-    let mut dispatcher = Dispatcher::new(file_tx);
+    let mut dispatcher = Dispatcher::new(file_tx)
+        .with_search(search_worker)
+        .with_jobs(jobs);
     if let Some(sender) = clipboard_tx {
         dispatcher = dispatcher.with_clipboard(sender);
     }
@@ -531,9 +634,13 @@ async fn run_editor(
         services: service_rx,
         signals: signal_rx,
     };
-    let status = event_loop::run(&mut editor, terminal, &mut dispatcher, channels, startup).await;
+    let status =
+        event_loop::run(&mut editor, &mut screen, &mut dispatcher, channels, startup).await;
 
     cancel.cancel();
+    if let Some(store) = state {
+        save_state(store, &editor).await;
+    }
     // A clean exit removes this session's recovery data; any other keeps it for recovery.
     dispatcher.stop_persist(status == ExitStatus::SUCCESS);
     // Closing the request channel ends the clipboard thread, which is not waited for: a
@@ -551,10 +658,66 @@ async fn run_editor(
         tracing::info!(?outcome, "final recovery snapshots after an unclean exit");
     }
     drop(clipboard_thread);
-    input.stop().await;
+    screen.stop().await;
     stop_task("file service", file_service).await;
     stop_task("signals", signals).await;
+    // Dropping the dispatcher dropped the worker's slot, which ends it.
+    stop_task("search worker", search_task).await;
+    if let Some(task) = state_load {
+        stop_task("state load", task).await;
+    }
     status
+}
+
+/// Reads the state of earlier sessions in the background, so that it never delays the first
+/// frame, and hands it to the editor (plan M2.11).
+fn spawn_state_load(
+    store: StateStore,
+    services: mpsc::Sender<ServiceMessage>,
+    cancel: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        // The editor keeps at most 'history' entries of what it is given.
+        let read = tokio::task::spawn_blocking(move || store.load(usize::MAX));
+        let loaded = tokio::select! {
+            () = cancel.cancelled() => return,
+            loaded = read => loaded,
+        };
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::warn!(%error, "reading the state file failed");
+                return;
+            }
+        };
+        if let Some(notice) = &loaded.notice {
+            tracing::warn!(error = %notice, "the state file was not used as it was");
+        }
+        if loaded.state.is_empty() && loaded.notice.is_none() {
+            return;
+        }
+        let message = ServiceMessage::StateLoaded {
+            state: Box::new(loaded.state),
+            notice: loaded.notice.map(|notice| format!("vied: {notice}")),
+        };
+        tokio::select! {
+            () = cancel.cancelled() => {}
+            _ = services.send(message) => {}
+        }
+    })
+}
+
+/// Merges this session's state into the state file at exit, waiting a bounded time.
+async fn save_state(store: StateStore, editor: &Editor) {
+    let state = editor.saved_state();
+    let limit = editor.history_limit();
+    let write = tokio::task::spawn_blocking(move || store.save(&state, limit));
+    match tokio::time::timeout(STATE_SHUTDOWN, write).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => tracing::warn!(%error, "the state file was not written"),
+        Ok(Err(error)) => tracing::warn!(%error, "writing the state file failed"),
+        Err(_) => tracing::warn!("the state file was not written in time"),
+    }
 }
 
 #[cfg(test)]
@@ -592,6 +755,30 @@ mod tests {
         let none = recovery_report(&[(tmp.path().join("x"), Ok(Vec::new()))], modified);
         assert_eq!(none, "No recovery data found.\n");
         Ok(())
+    }
+
+    #[test]
+    fn shell_starts_as_dollar_shell_unless_the_configuration_sets_it() {
+        use crate::core::options::{OptionContext, OptionId, OptionValue};
+        let shell = |config: &Config| {
+            config
+                .options
+                .get(OptionId::Shell, OptionContext::default())
+        };
+        let with_shell =
+            |name: &str| (name == "SHELL").then(|| std::ffi::OsString::from("/usr/bin/fish"));
+        let mut config = Config::default();
+        set_shell_default(&mut config, &with_shell);
+        assert_eq!(shell(&config), OptionValue::String("/usr/bin/fish".into()));
+
+        let mut config = Config::default();
+        set_shell_default(&mut config, &|_: &str| None);
+        assert_eq!(shell(&config), OptionValue::String("/bin/sh".into()));
+
+        let (mut config, errors) = config::parse("[editor]\nshell = \"/bin/zsh\"\n", "c");
+        assert!(errors.is_empty(), "{errors:?}");
+        set_shell_default(&mut config, &with_shell);
+        assert_eq!(shell(&config), OptionValue::String("/bin/zsh".into()));
     }
 
     #[tokio::test]

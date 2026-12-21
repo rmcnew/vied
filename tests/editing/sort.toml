@@ -1,0 +1,151 @@
+# :sort (plan M2.5; :help :sort).
+
+[[case]]
+name = "sort_sorts_the_whole_buffer"
+help = ":sort"
+before = "c\n|  b\na"
+keys = ":sort<CR>"
+after = "  |b\na\nc"
+
+[[case]]
+name = "sort_bang_reverses"
+help = ":sort"
+before = "|b\nc\na"
+keys = ":sort!<CR>"
+after = "|c\nb\na"
+
+[[case]]
+name = "sort_with_a_range"
+help = ":sort"
+before = "z\n|c\nb\na\nA"
+keys = ":2,4sort<CR>"
+after = "z\n|a\nb\nc\nA"
+
+[[case]]
+name = "sort_is_by_byte_value"
+help = ":sort"
+before = "|b\nB\na\nA\n_"
+keys = ":sort<CR>"
+after = "|A\nB\n_\na\nb"
+
+[[case]]
+name = "sort_i_ignores_case"
+help = ":sort"
+before = "|b\nB\na\nA"
+keys = ":sort i<CR>"
+after = "|a\nA\nb\nB"
+
+[[case]]
+name = "sort_n_by_the_first_number"
+help = ":sort"
+before = "|x10\ny2\nz\nw-3"
+keys = ":sort n<CR>"
+after = "|z\nw-3\ny2\nx10"
+
+[[case]]
+name = "sort_x_by_hexadecimal_numbers"
+help = ":sort"
+before = "|0x1F\n0xA\n3"
+keys = ":sort x<CR>"
+after = "|3\n0xA\n0x1F"
+
+[[case]]
+name = "sort_f_by_floating_point_numbers"
+help = ":sort"
+before = "|1.5\n-2e1\n0.25"
+keys = ":sort f<CR>"
+after = "|-2e1\n0.25\n1.5"
+
+[[case]]
+name = "sort_b_by_binary_numbers"
+help = ":sort"
+before = "|0b101\n0b11\n0b1000"
+keys = ":sort b<CR>"
+after = "|0b11\n0b101\n0b1000"
+
+[[case]]
+name = "sort_o_by_octal_numbers"
+help = ":sort"
+before = "|17\n7\n10"
+keys = ":sort o<CR>"
+after = "|7\n10\n17"
+
+[[case]]
+name = "sort_u_drops_repeated_lines"
+help = ":sort"
+before = "|b\na\nb\na\nb"
+keys = ":sort u<CR>"
+after = "|a\nb"
+message = "3 fewer lines"
+
+[[case]]
+name = "sort_u_with_i_keeps_the_first"
+help = ":sort"
+before = "|B\nb\nA\na"
+keys = ":sort ui<CR>"
+after = "|A\nB"
+
+[[case]]
+name = "sort_pattern_skips_what_matches"
+help = ":sort"
+before = "|a3 z\nb1 y\nc2 x"
+keys = ":sort /../<CR>"
+after = "|c2 x\nb1 y\na3 z"
+
+[[case]]
+name = "sort_pattern_r_sorts_on_what_matches"
+help = ":sort"
+before = "|a3 z\nb1 y\nc2 x"
+keys = ":sort /\\d/ r<CR>"
+after = "|b1 y\nc2 x\na3 z"
+
+[[case]]
+name = "sort_pattern_r_with_n"
+help = ":sort"
+before = "|a3 z\nb10 y\nc2 x"
+keys = ":sort /[0-9][0-9]*/ rn<CR>"
+after = "|c2 x\na3 z\nb10 y"
+
+[[case]]
+name = "sort_empty_pattern_uses_the_last_search"
+help = ":sort"
+before = "|ab2\nab1\nab3"
+keys = "/ab<CR>:sort //<CR>"
+after = "|ab1\nab2\nab3"
+
+[[case]]
+name = "sort_is_stable"
+help = ":sort"
+before = "|x1 b\nx1 a\nx0 c"
+keys = ":sort n<CR>"
+after = "|x0 c\nx1 b\nx1 a"
+
+[[case]]
+name = "sort_is_one_undo_step"
+help = ":sort"
+before = "c\nb\n|a"
+keys = ":sort<CR>u"
+after = "c\nb\n|a"
+
+[[case]]
+name = "sort_two_number_kinds_fail"
+help = "E474"
+before = "|b\na"
+keys = ":sort nx<CR>"
+after = "|b\na"
+message = "E474: Invalid argument"
+
+[[case]]
+name = "sort_unknown_letter_fails"
+help = "E475"
+before = "|b\na"
+keys = ":sort q<CR>"
+after = "|b\na"
+message = "E475: Invalid argument: q"
+
+[[case]]
+name = "sort_one_line_does_nothing"
+help = ":sort"
+before = "b\n|a"
+keys = ":2sort q<CR>"
+after = "b\n|a"

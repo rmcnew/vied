@@ -11,8 +11,8 @@ use tokio_util::io::ReaderStream;
 
 use super::{
     ByteStream, Child, ChildControl, CommandSpec, DirEntry, EnvError, EnvId, EnvOp, EnvPath,
-    Environment, FileKind, FileStat, ProcessStatus, RemoveKind, StdioSpec, WriteOptions,
-    WriteReport,
+    Environment, FileKind, FileStat, ProcessGroup, ProcessStatus, RemoveKind, StdioSpec,
+    WriteOptions, WriteReport,
 };
 
 /// Size of the chunks a local file is read in.
@@ -217,6 +217,10 @@ impl Environment for LocalEnv {
             if let Some(dir) = command.working_dir() {
                 cmd.current_dir(dir.to_local());
             }
+            if command.group() == ProcessGroup::Own {
+                // Its process id becomes its group's id.
+                cmd.process_group(0);
+            }
             let mut child = cmd
                 .spawn()
                 .map_err(|e| EnvError::io(EnvOp::Spawn, command.working_dir(), e))?;
@@ -233,7 +237,10 @@ impl Environment for LocalEnv {
                 stdin,
                 stdout,
                 stderr,
-                Box::new(LocalChild { child }),
+                Box::new(LocalChild {
+                    child,
+                    group: command.group(),
+                }),
             ))
         }
         .boxed()
@@ -244,6 +251,34 @@ impl Environment for LocalEnv {
 #[derive(Debug)]
 struct LocalChild {
     child: tokio::process::Child,
+    group: ProcessGroup,
+}
+
+impl LocalChild {
+    /// Kills the process's own group, while the process has not been waited for: until then
+    /// its id, which is the group's, cannot have been reused.
+    fn kill_group(&self) {
+        if self.group != ProcessGroup::Own {
+            return;
+        }
+        let Some(pid) = self
+            .child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            return;
+        };
+        // The group may be gone already, which is what was wanted.
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+impl Drop for LocalChild {
+    fn drop(&mut self) {
+        // `kill_on_drop` kills only the process itself.
+        self.kill_group();
+    }
 }
 
 impl ChildControl for LocalChild {
@@ -264,6 +299,7 @@ impl ChildControl for LocalChild {
 
     fn kill(&mut self) -> BoxFuture<'_, Result<(), EnvError>> {
         async move {
+            self.kill_group();
             self.child
                 .kill()
                 .await

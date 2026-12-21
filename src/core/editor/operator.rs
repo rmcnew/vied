@@ -15,9 +15,9 @@ use crate::core::text::{
     next_grapheme_boundary,
 };
 
-use super::Editor;
 use super::normal::{to_lower, to_upper, toggle_case};
 use super::visual::{BlockSpan, block_span};
+use super::{END_OF_LINE, Editor};
 
 /// The text an operator acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,24 @@ impl Editor {
             Target::Motion(motion) => self.motion_region(operator, motion, count, force),
             Target::TextObject(object) => self.object_region(object, count, force),
             Target::Lines => self.lines_region(count, operator),
-            Target::Selection => self.operator_selection_region(),
+            Target::Selection => {
+                // A blockwise force on a block extends it to the end of every line (`v_b_D`,
+                // `v_b_C`), as `$` would; a linewise one selects whole lines (`v_D`).
+                if force == Some(MotionKind::Blockwise) {
+                    let cursor = self.window.cursor();
+                    self.window.set_cursor(cursor, END_OF_LINE);
+                }
+                if force == Some(MotionKind::Linewise) {
+                    self.selection_region().map(|mut region| {
+                        region.kind = MotionKind::Linewise;
+                        region.block = None;
+                        region.cursor = Position::new(region.start.line, ByteCol::ZERO);
+                        region
+                    })
+                } else {
+                    self.operator_selection_region()
+                }
+            }
         };
         let Some(mut region) = region else {
             self.fail();
@@ -99,20 +116,19 @@ impl Editor {
             Operator::ShiftLeft | Operator::ShiftRight => {
                 self.op_shift(&region, operator == Operator::ShiftLeft, amount);
             }
+            Operator::Indent | Operator::Format | Operator::Filter
+                if self.filters_lines(operator) =>
+            {
+                self.op_colon(&region, matches!(target, Target::Selection), operator);
+            }
             Operator::Indent => self.op_indent(&region),
             Operator::ToggleCase | Operator::Lowercase | Operator::Uppercase | Operator::Rot13 => {
                 self.op_case(&region, operator);
             }
-            Operator::Format | Operator::FormatKeepCursor => {
+            Operator::Format | Operator::FormatKeepCursor | Operator::Filter => {
                 self.op_format(&region, operator == Operator::FormatKeepCursor);
             }
         }
-    }
-
-    /// Returns `false`, with a message, if the buffer may not be changed: its file has not
-    /// been read yet.
-    pub(super) fn check_modifiable(&mut self) -> bool {
-        self.check_read()
     }
 
     fn motion_region(
@@ -144,6 +160,9 @@ impl Editor {
                     linewise: false,
                     ..
                 }
+                | Motion::Search { .. }
+                | Motion::SearchNext { .. }
+                | Motion::SearchWord { .. }
         );
         let mut region = Region {
             start,
@@ -519,6 +538,15 @@ impl Editor {
                 if self.op_delete(region, register, false)
                     && let Some(block) = region.block
                 {
+                    if block.to_end {
+                        // The first line now ends where the block began: the insert starts
+                        // there, past the last character (`:help v_b_C`).
+                        let line = region.start.line;
+                        let len = self.text().and_then(|t| t.line_len(line)).unwrap_or(0);
+                        self.mode = crate::core::edit::Mode::Insert;
+                        self.window
+                            .set_cursor_keep_curswant(Position::new(line, ByteCol::new(len)));
+                    }
                     self.begin_block_insert(
                         region.start.line,
                         region.end.line,
@@ -657,7 +685,7 @@ impl Editor {
     // < > =.
     // ---------------------------------------------------------------------------------------
 
-    fn op_shift(&mut self, region: &Region, left: bool, amount: usize) {
+    pub(super) fn op_shift(&mut self, region: &Region, left: bool, amount: usize) {
         // `999999999>` in Visual mode would indent every line by billions of columns.
         let lines = region.end.line.get() - region.start.line.get() + 1;
         if !left && !self.check_repeated_size(self.shiftwidth().saturating_mul(amount), lines) {

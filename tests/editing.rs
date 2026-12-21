@@ -18,6 +18,7 @@
 //! keys = "dw"                            # keys in Vim notation
 //! after = "hello |foo"                   # the expected text and cursor
 //! registers = { '"' = "world " }         # expected register text (optional)
+//! values = { ts = "4", nu = "1" }        # expected option values, as Vim's `&ts` (optional)
 //! # registers = { a = { text = "x\n", type = "V" } } also checks the type: v, V, or b{width}
 //! mode = "Insert"                        # the expected mode, when not Normal (vied only)
 //! message = "3 fewer lines"              # the expected message (vied only)
@@ -43,10 +44,13 @@ use vied::core::clock::ManualClock;
 use vied::core::editor::{ClipboardAccess, Editor, EditorConfig};
 use vied::core::event::{
     ClipboardSelection, ClipboardText, Effect, Event, LoadedFile, ServiceMessage, TerminalEvent,
+    TimerId,
 };
 use vied::core::keymap::{NotationContext, parse_keys};
 use vied::core::location::{EnvPath, Location};
-use vied::core::options::{OptionId, OptionKind, OptionStore, OptionValue, RawOptionValue};
+use vied::core::options::{
+    OptionContext, OptionId, OptionKind, OptionScope, OptionStore, OptionValue, RawOptionValue,
+};
 use vied::core::registers::{RegisterKind, RegisterName};
 use vied::core::text::{ByteCol, LineIdx, Position, Text};
 
@@ -82,6 +86,23 @@ struct Case {
     message: Option<String>,
     #[serde(default)]
     registers: BTreeMap<String, ExpectedRegister>,
+    /// Option values after the keys, as Vim's `&name` gives them (booleans as 0 and 1).
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+    /// The windows of the tab page after the keys, as `col(1, row(2, 3))` with window numbers
+    /// (Vim's `winlayout()`).
+    #[serde(default)]
+    layout: Option<String>,
+    /// The number of the current window.
+    #[serde(default)]
+    window: Option<usize>,
+    /// The size of each window's text, as `{width}x{height}`, in window-number order (Vim's
+    /// `winwidth()` and `winheight()`).
+    #[serde(default)]
+    sizes: Option<Vec<String>>,
+    /// The current tab page and the number of tab pages, as `2/3`.
+    #[serde(default)]
+    tab: Option<String>,
     #[serde(default = "yes")]
     vim: bool,
     /// The file the case came from.
@@ -130,6 +151,17 @@ struct Outcome {
     text: String,
     cursor: (usize, usize),
     registers: BTreeMap<String, (String, String)>,
+    values: BTreeMap<String, String>,
+    windows: Windows,
+}
+
+/// The windows and tab pages; an expectation compares only what the case gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Windows {
+    layout: Option<String>,
+    window: Option<usize>,
+    sizes: Option<Vec<String>>,
+    tab: Option<String>,
 }
 
 impl Case {
@@ -172,6 +204,13 @@ impl Case {
             text,
             cursor,
             registers,
+            values: self.values.clone(),
+            windows: Windows {
+                layout: self.layout.clone(),
+                window: self.window,
+                sizes: self.sizes.clone(),
+                tab: self.tab.clone(),
+            },
         })
     }
 
@@ -190,6 +229,39 @@ fn differences(expected: &Outcome, actual: &Outcome, marker: char) -> Vec<String
             "text\n    expected: {:?}\n    actual:   {:?}",
             show(&expected.text, expected.cursor, marker),
             show(&actual.text, actual.cursor, marker)
+        ));
+    }
+    for (name, value) in &expected.values {
+        let actual_value = actual.values.get(name).cloned().unwrap_or_default();
+        if *value != actual_value {
+            problems.push(format!(
+                "option {name}: expected {value:?}, actual {actual_value:?}"
+            ));
+        }
+    }
+    let (want, got) = (&expected.windows, &actual.windows);
+    if want.layout.is_some() && want.layout != got.layout {
+        problems.push(format!(
+            "layout: expected {:?}, actual {:?}",
+            want.layout, got.layout
+        ));
+    }
+    if want.window.is_some() && want.window != got.window {
+        problems.push(format!(
+            "window: expected {:?}, actual {:?}",
+            want.window, got.window
+        ));
+    }
+    if want.sizes.is_some() && want.sizes != got.sizes {
+        problems.push(format!(
+            "sizes: expected {:?}, actual {:?}",
+            want.sizes, got.sizes
+        ));
+    }
+    if want.tab.is_some() && want.tab != got.tab {
+        problems.push(format!(
+            "tab: expected {:?}, actual {:?}",
+            want.tab, got.tab
         ));
     }
     for (name, (text, kind)) in &expected.registers {
@@ -372,6 +444,8 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
         let effects = editor.handle(Event::Terminal(TerminalEvent::Key(key)));
         world.serve(&mut editor, effects);
     }
+    // Vim decides a mapping that waits for more keys when the keys run out.
+    world.fire_timers(&mut editor);
     let text = editor
         .current_buffer()
         .map(|b| b.text().contents())
@@ -391,22 +465,79 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
             .unwrap_or_default();
         registers.insert(name.clone(), value);
     }
+    let mut values = BTreeMap::new();
+    for name in case.values.keys() {
+        values.insert(name.clone(), vied_option_value(&editor, name)?);
+    }
     Ok(ViedRun {
         outcome: Outcome {
             text,
             cursor: (cursor.line.get(), cursor.col.get()),
             registers,
+            values,
+            windows: Windows {
+                layout: Some(editor.layout_tree().describe()),
+                window: Some(editor.window_number()),
+                sizes: Some(
+                    editor
+                        .screen_windows()
+                        .iter()
+                        .map(|w| format!("{}x{}", w.area.width, w.area.height))
+                        .collect(),
+                ),
+                tab: Some(format!("{}/{}", editor.tab_number(), editor.tab_count())),
+            },
         },
         mode: format!("{:?}", editor.mode()),
         message: editor.message().map(|m| m.text().to_string()),
     })
 }
 
-/// The outside world of a vied run: zero-delay timers fire at once, and the clipboard is a
-/// map from selection to text.
+/// An option's value as Vim's `&name`, `&l:name`, or `&g:name` gives it.
+fn vied_option_value(editor: &Editor, name: &str) -> Result<String, String> {
+    let (scope, bare) = match name.split_once(':') {
+        Some((scope, bare)) => (scope, bare),
+        None => ("", name),
+    };
+    let id = OptionId::from_name(bare).ok_or(format!("unknown option {name}"))?;
+    let context = editor.option_context();
+    let value = match scope {
+        "g" => editor.options().get(id, OptionContext::default()),
+        "l" => {
+            let local = match id.def().scope() {
+                OptionScope::Buffer | OptionScope::GlobalBuffer => context.buffer,
+                OptionScope::Window | OptionScope::GlobalWindow => context.window,
+                OptionScope::Global => None,
+            }
+            .and_then(|l| l.get(id).cloned());
+            let global_local = matches!(
+                id.def().scope(),
+                OptionScope::GlobalBuffer | OptionScope::GlobalWindow
+            );
+            match local {
+                Some(value) => value,
+                // Vim's "no local value": -1 for numbers and booleans, empty for strings.
+                None if global_local => match id.def().kind() {
+                    OptionKind::Bool | OptionKind::Number => return Ok("-1".to_string()),
+                    _ => return Ok(String::new()),
+                },
+                None => editor.options().get(id, context),
+            }
+        }
+        _ => editor.options().get(id, context),
+    };
+    Ok(match value {
+        OptionValue::Bool(b) => u8::from(b).to_string(),
+        other => other.to_string(),
+    })
+}
+
+/// The outside world of a vied run: zero-delay timers fire at once, other timers when
+/// [`World::fire_timers`] is called, and the clipboard is a map from selection to text.
 #[derive(Default)]
 struct World {
     clipboard: BTreeMap<u8, String>,
+    timers: std::collections::BTreeSet<TimerId>,
 }
 
 impl World {
@@ -417,7 +548,18 @@ impl World {
             steps += 1;
             assert!(steps < 1_000_000, "the editor keeps asking for timers");
             let event = match effect {
-                Effect::SetTimer { id, after } if after.is_zero() => Event::Timer(id),
+                Effect::SetTimer { id, after } if after.is_zero() => {
+                    self.timers.remove(&id);
+                    Event::Timer(id)
+                }
+                Effect::SetTimer { id, .. } => {
+                    self.timers.insert(id);
+                    continue;
+                }
+                Effect::CancelTimer { id } => {
+                    self.timers.remove(&id);
+                    continue;
+                }
                 Effect::SetClipboard {
                     selection, text, ..
                 } => {
@@ -439,6 +581,16 @@ impl World {
                 _ => continue,
             };
             queue.extend(editor.handle(event));
+        }
+    }
+}
+
+impl World {
+    /// Fires the timers that are set, as if their time had passed.
+    fn fire_timers(&mut self, editor: &mut Editor) {
+        while let Some(id) = self.timers.pop_first() {
+            let effects = editor.handle(Event::Timer(id));
+            self.serve(editor, effects);
         }
     }
 }
@@ -580,8 +732,9 @@ fn vim_defaults() -> String {
 }
 
 /// The script that runs a case in Vim, on a file holding the case's text. The keys go through
-/// `feedkeys()` as typed keys, so that recording, undo steps, and failing commands behave as
-/// when a user types them; Insert mode left open at the end ends as with `<Esc>`.
+/// `feedkeys()` as typed keys, so that recording, undo steps, failing commands, and mappings
+/// behave as when a user types them; Insert mode left open at the end ends as with `<Esc>`,
+/// and a mapping that waits for more keys at the end is decided without them.
 fn vim_script(case: &Case, out: &Path) -> Result<String, String> {
     let (_, (line, col)) = case.split_marker(&case.before)?;
     let mut script = String::new();
@@ -593,7 +746,7 @@ fn vim_script(case: &Case, out: &Path) -> Result<String, String> {
     let _ = writeln!(script, "call cursor({}, {})", line + 1, col + 1);
     let _ = writeln!(
         script,
-        "try\n  call feedkeys(\"{}\", 'xtn')\ncatch\nendtry",
+        "try\n  call feedkeys(\"{}\", 'xt')\ncatch\nendtry",
         vim_keys(&case.keys)
     );
     let registers: Vec<String> = case
@@ -604,22 +757,47 @@ fn vim_script(case: &Case, out: &Path) -> Result<String, String> {
             format!("{quoted}: [getreg({quoted}), getregtype({quoted})]")
         })
         .collect();
+    let values: Vec<String> = case
+        .values
+        .keys()
+        .map(|name| format!("{}: string(&{name})", vim_quote(name)))
+        .collect();
+    script.push_str(VIM_LAYOUT_FUNCTION);
     let _ = writeln!(
         script,
         "call writefile([json_encode({{'text': getline(1, '$'), 'pos': getcurpos(), \
-         'regs': {{{}}}}})], {})",
+         'regs': {{{}}}, 'values': {{{}}}, 'layout': VLayout(winlayout()), \
+         'window': winnr(), 'sizes': map(range(1, winnr('$')), \
+         'winwidth(v:val) . \"x\" . winheight(v:val)'), \
+         'tab': tabpagenr() . '/' . tabpagenr('$')}})], {})",
         registers.join(", "),
+        values.join(", "),
         vim_quote(&out.to_string_lossy())
     );
     script.push_str("qa!\n");
     Ok(script)
 }
 
+/// Turns Vim's `winlayout()` into the form vied's `Layout::describe` gives:
+/// `col(1, row(2, 3))`, with window numbers.
+const VIM_LAYOUT_FUNCTION: &str = "function! VLayout(l)
+  if a:l[0] ==# 'leaf'
+    return string(win_id2win(a:l[1]))
+  endif
+  return a:l[0] . '(' . join(map(copy(a:l[1]), 'VLayout(v:val)'), ', ') . ')'
+endfunction
+";
+
 #[derive(Debug, Deserialize)]
 struct VimOutput {
     text: Vec<String>,
     pos: Vec<i64>,
     regs: BTreeMap<String, (String, String)>,
+    values: BTreeMap<String, String>,
+    layout: String,
+    window: usize,
+    sizes: Vec<String>,
+    tab: String,
 }
 
 fn run_vim(case: &Case, dir: &Path, index: usize) -> Result<Outcome, String> {
@@ -673,6 +851,24 @@ fn run_vim(case: &Case, dir: &Path, index: usize) -> Result<Outcome, String> {
             usize::try_from(col - 1).unwrap_or(0),
         ),
         registers,
+        values: output
+            .values
+            .into_iter()
+            .map(|(name, value)| {
+                // `string()` quotes strings; numbers are plain.
+                let value = value
+                    .strip_prefix('\'')
+                    .and_then(|v| v.strip_suffix('\''))
+                    .map_or(value.clone(), |v| v.replace("''", "'"));
+                (name, value)
+            })
+            .collect(),
+        windows: Windows {
+            layout: Some(output.layout),
+            window: Some(output.window),
+            sizes: Some(output.sizes),
+            tab: Some(output.tab),
+        },
     })
 }
 

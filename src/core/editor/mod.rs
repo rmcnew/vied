@@ -10,20 +10,39 @@
 //! reads files and asks about changes made by others, and `recovery` journals edits and
 //! offers recovery data.
 
+mod buflist;
+mod cmdcomplete;
+mod cmdedit;
+mod cmdhistory;
 mod cmdline;
+mod excmd;
+mod filecmd;
 mod files;
+mod global;
+mod helpcmd;
 mod history;
 mod insert;
+mod linecmd;
+mod listing;
+mod mappings;
 mod normal;
 mod operator;
+mod output;
 mod recovery;
 mod repeat;
+mod search;
+mod setcmd;
+mod shell;
+mod substitute;
 mod view;
 mod visual;
+mod wincmd;
+mod windows;
 
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -39,7 +58,7 @@ use crate::core::event::{
     ClipboardSelection, ClipboardText, Effect, Event, ExitStatus, LoadFailure, LoadFailureKind,
     LoadedFile, ServiceMessage, ShutdownReason, TerminalEvent, TimerId,
 };
-use crate::core::keymap::KeyInput;
+use crate::core::keymap::{KeyInput, Keymaps, MapDefinition};
 use crate::core::layout::Window;
 use crate::core::location::{EnvPath, Location};
 use crate::core::marks::{MarkMove, map_mark};
@@ -52,14 +71,19 @@ use crate::core::text::{
     display_col_of, first_non_blank, is_grapheme_boundary, prev_grapheme_boundary,
 };
 
+pub use cmdcomplete::CommandLineMenu;
 pub use files::{Prompt, PromptChoice};
 pub use insert::CompletionMenu;
+pub use output::{MESSAGE_HISTORY, Output};
 pub use repeat::{MAX_MACRO_DEPTH, MAX_TYPEAHEAD, decode_keys, encode_keys};
+pub use shell::DEFAULT_OUTPUT_LIMIT;
 pub use visual::Selection;
+pub use windows::{Arrangement, MAX_STARTUP_TABS, ScreenWindow, TabLabel};
 
 use files::{PendingWrite, PromptPurpose};
 use history::LineUndo;
 use insert::InsertSession;
+use output::MessageHistory;
 use repeat::{Recording, RedoRecord, Typeahead};
 use visual::VisualState;
 
@@ -107,6 +131,8 @@ pub(crate) const END_OF_LINE: DisplayCol = DisplayCol::new(usize::MAX);
 pub enum MessageKind {
     /// Information.
     Info,
+    /// A warning (Vim's `WarningMsg`).
+    Warning,
     /// An error (Vim's `ErrorMsg`).
     Error,
 }
@@ -182,6 +208,19 @@ pub struct EditorConfig {
     pub binary: bool,
     /// Recover the first file opened (`vied -r {file}`).
     pub recover: bool,
+    /// The configuration file, for `:Config edit`.
+    pub config_file: Option<EnvPath>,
+    /// The most memory the search text caches use together, in bytes (design D41).
+    pub search_cache_limit: usize,
+    /// How far past a substitution's range a match may extend, in bytes (design D41).
+    pub search_lookahead: usize,
+    /// The wall-clock time when the editor's clock read zero, in seconds since the Unix
+    /// epoch; history entries are stamped with it (the core reads no wall clock).
+    pub start_time: u64,
+    /// The mappings of the configuration (`[keymap.<mode>]`).
+    pub mappings: Vec<MapDefinition>,
+    /// The most output a filter, `:r !`, or `:w !` command may give, in bytes (design G28).
+    pub shell_output_limit: usize,
 }
 
 impl Default for EditorConfig {
@@ -199,6 +238,12 @@ impl Default for EditorConfig {
             read_only: false,
             binary: false,
             recover: false,
+            config_file: None,
+            search_cache_limit: crate::core::search::DEFAULT_CACHE_LIMIT,
+            search_lookahead: crate::core::search::DEFAULT_LOOKAHEAD,
+            start_time: 0,
+            shell_output_limit: shell::DEFAULT_OUTPUT_LIMIT,
+            mappings: Vec::new(),
         }
     }
 }
@@ -255,6 +300,14 @@ pub struct Editor {
     /// The register executed last, for `@@`.
     last_executed: Option<RegisterName>,
     typeahead: Typeahead,
+    /// The mappings of every mode.
+    keymaps: Keymaps,
+    /// Mappings applied in a row without a key being used (Vim's `mapdepth`).
+    map_depth: usize,
+    /// While the first queued keys may still become a longer mapping: how many there are.
+    map_wait: Option<usize>,
+    /// The wait for a longer mapping timed out: the next lookup decides with the keys queued.
+    map_timed_out: bool,
     interrupt: Option<Arc<AtomicBool>>,
     clipboard_access: ClipboardAccess,
     clipboard_wait: Option<ClipboardWait>,
@@ -297,10 +350,73 @@ pub struct Editor {
     recover_first: bool,
     /// The buffer to recover once its file has been read (`:recover`).
     recover_on_load: Option<BufferId>,
+    /// The ex commands of `+{command}` arguments, waiting for this buffer's file to be read.
+    startup_commands: Option<(BufferId, Vec<String>)>,
     /// Recovered text waiting for the user's answer.
     recovered: Option<(BufferId, Text)>,
     /// When the warning about unprotected edits was last shown.
     unprotected_warned: Option<Duration>,
+    /// Output of a listing command being shown (design §8.3).
+    output: Option<Output>,
+    /// The messages shown, for `:messages`.
+    message_history: MessageHistory,
+    /// The `:g` that is running (`:help :g`): a backwards range is an error there, messages
+    /// wait until it ends, and its changes form one undo step.
+    global: Option<Box<global::GlobalRun>>,
+    /// The substitution asking about each match (`:s///c`).
+    confirm: Option<Box<substitute::Confirm>>,
+    /// The key being run was typed, not run from a macro, a mapping, or `:normal` (Vim's
+    /// `KeyTyped`).
+    key_typed: bool,
+    /// How deeply `:normal` commands are nested; their changes form one undo step.
+    normal_depth: usize,
+    /// The `:normal` commands running, the innermost last; they stay while one waits for the
+    /// clipboard.
+    normal_runs: Vec<global::NormalRun>,
+    /// How the next read of a buffer's file decodes it (`:e ++enc`).
+    read_options: Option<files::ReadOptions>,
+    /// The buffers `:wa` has yet to write.
+    write_queue: Option<files::WriteQueue>,
+    /// `:r` commands waiting for their files.
+    pending_reads: Vec<filecmd::PendingRead>,
+    /// The configuration file, for `:Config edit`.
+    config_file: Option<EnvPath>,
+    /// The last search, the `/` prompt, and the search caches.
+    search: search::SearchState,
+    /// The current tab page; [`Editor::window`] is its current window.
+    tab: windows::TabPage,
+    /// The other tab pages, in order; the current one belongs at `tab_index`.
+    other_tabs: Vec<windows::TabPage>,
+    /// The index of the current tab page, from 0.
+    tab_index: usize,
+    /// The ID the next window gets.
+    next_window: u32,
+    /// The number the next buffer gets (`:help bufnr()`).
+    next_buffer_number: usize,
+    /// The directory before the last `:cd`, for `:cd -`.
+    previous_cwd: Option<EnvPath>,
+    /// A `:vertical` command runs: splits are vertical (`:help :vertical`).
+    vertical: bool,
+    /// The help pages, rendered when help is first asked for (`:help`).
+    help: Option<crate::core::help::HelpIndex>,
+    /// The shell command that runs; keys wait until it ends.
+    shell_job: Option<shell::ShellWait>,
+    /// The number the next shell command gets.
+    next_shell_id: u64,
+    /// The previous `:!` command, which `!` in a command stands for (`:help :!`).
+    last_bang: Option<String>,
+    /// The most output a captured shell command may give, in bytes.
+    shell_output_limit: usize,
+    /// The cursor, history browsing, and completion of the command line being typed.
+    cmdline: cmdedit::CmdlineState,
+    /// The `:` and search histories.
+    histories: cmdhistory::Histories,
+    /// The wall-clock time when the clock read zero, in seconds since the Unix epoch.
+    start_time: u64,
+    /// The directory listing that completion waits for.
+    listing_wait: Option<cmdcomplete::ListingWait>,
+    /// The id of the last directory listing asked for.
+    next_listing: u64,
 }
 
 impl Editor {
@@ -309,7 +425,11 @@ impl Editor {
     #[ensures(ret.cursor_is_valid(), "the cursor lies on a character of its buffer")]
     pub fn new(config: EditorConfig, clock: Arc<dyn Clock>) -> Self {
         let mut buffers = SlotMap::with_key();
-        let scratch = buffers.insert_with_key(|id| Buffer::new(id, None));
+        let scratch = buffers.insert_with_key(|id| {
+            let mut buffer = Buffer::new(id, None);
+            buffer.set_number(1);
+            buffer
+        });
         let mut editor = Self {
             buffers,
             window: Window::new(scratch, 1, 1),
@@ -338,6 +458,10 @@ impl Editor {
             recording: None,
             last_executed: None,
             typeahead: Typeahead::default(),
+            keymaps: Keymaps::default(),
+            map_depth: 0,
+            map_wait: None,
+            map_timed_out: false,
             interrupt: config.interrupt,
             clipboard_access: config.clipboard,
             clipboard_wait: None,
@@ -360,9 +484,40 @@ impl Editor {
             check_wanted: false,
             recover_first: config.recover,
             recover_on_load: None,
+            startup_commands: None,
             recovered: None,
             unprotected_warned: None,
+            output: None,
+            message_history: MessageHistory::default(),
+            global: None,
+            confirm: None,
+            key_typed: false,
+            normal_depth: 0,
+            normal_runs: Vec::new(),
+            read_options: None,
+            write_queue: None,
+            pending_reads: Vec::new(),
+            config_file: config.config_file,
+            search: search::SearchState::new(config.search_cache_limit, config.search_lookahead),
+            tab: windows::TabPage::new(windows::FIRST_WINDOW, 1, 1),
+            other_tabs: Vec::new(),
+            tab_index: 0,
+            next_window: windows::FIRST_WINDOW.get() + 1,
+            next_buffer_number: 2,
+            previous_cwd: None,
+            vertical: false,
+            help: None,
+            shell_job: None,
+            next_shell_id: 0,
+            last_bang: None,
+            shell_output_limit: config.shell_output_limit,
+            cmdline: cmdedit::CmdlineState::default(),
+            histories: cmdhistory::Histories::default(),
+            start_time: config.start_time,
+            listing_wait: None,
+            next_listing: 0,
         };
+        editor.define_config_mappings(config.mappings);
         editor.layout();
         editor
     }
@@ -379,10 +534,10 @@ impl Editor {
     #[ensures(ret.len() <= 1, "only the file the window shows is read")]
     pub fn open(&mut self, locations: Vec<Location>) -> Vec<Effect> {
         let mut first = None;
+        let previous = self.window.buffer();
         for location in locations {
-            let id = self
-                .buffers
-                .insert_with_key(|id| Buffer::new(id, Some(location)));
+            let replacing = first.is_none().then_some(previous);
+            let id = self.add_buffer(Some(location), replacing);
             first.get_or_insert(id);
         }
         let Some(first) = first else {
@@ -391,14 +546,10 @@ impl Editor {
         if std::mem::take(&mut self.recover_first) {
             self.recover_on_load = Some(first);
         }
-        let previous = self.window.buffer();
+        let alternate = self.window.alternate();
         self.window.set_buffer(first);
-        if self
-            .buffers
-            .get(previous)
-            .is_some_and(|b| b.location().is_none() && !b.is_modified())
-        {
-            self.buffers.remove(previous);
+        if !self.buffers.contains_key(previous) {
+            self.window.set_alternate(alternate);
         }
         self.update_file_registers();
         self.redraw = true;
@@ -418,11 +569,66 @@ impl Editor {
             total: None,
         });
         self.read_wait_interrupted = false;
-        Some(Effect::LoadFile {
-            buffer,
-            location,
-            binary: self.binary_all,
-        })
+        Some(self.load_effect(buffer, location))
+    }
+
+    /// Runs the ex commands of `+{command}` arguments, in order (`:help -+`): once the file
+    /// the window shows has been read, or at once if it is not being read. A command that
+    /// fails or asks a question ends the list.
+    ///
+    /// # Panics
+    ///
+    /// In debug and test builds, panics if a command leaves the cursor off a character of its
+    /// buffer (contract violation).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use std::sync::Arc;
+    /// use vied::core::clock::ManualClock;
+    /// use vied::core::editor::{Editor, EditorConfig};
+    /// use vied::core::event::{Effect, Event, LoadedFile, ServiceMessage};
+    /// use vied::core::location::{EnvPath, Location};
+    /// use vied::core::text::{LineIdx, Text};
+    ///
+    /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
+    /// let effects = editor.open(vec![Location::local(EnvPath::new("/notes.txt")?)]);
+    /// let Some(Effect::LoadFile { buffer, .. }) = effects.first().cloned() else {
+    ///     return Err("opening a file reads it".into());
+    /// };
+    /// editor.run_startup_commands(vec!["$".to_string()]);
+    /// let file = LoadedFile { text: Text::from("one\ntwo"), metadata: Default::default(), bytes: 7 };
+    /// editor.handle(Event::Service(ServiceMessage::FileLoaded { buffer, result: Ok(file) }));
+    /// assert_eq!(editor.window().cursor().line, LineIdx::new(1));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[ensures(self.cursor_is_valid(), "the cursor lies on a character of its buffer")]
+    pub fn run_startup_commands(&mut self, commands: Vec<String>) -> Vec<Effect> {
+        let buffer = self.window.buffer();
+        let loading = self
+            .buffers
+            .get(buffer)
+            .is_some_and(|b| matches!(b.load_state(), LoadState::Loading { .. }));
+        if loading {
+            self.startup_commands = Some((buffer, commands));
+        } else {
+            self.run_commands(commands);
+        }
+        self.collect_journal();
+        std::mem::take(&mut self.effects)
+    }
+
+    /// Runs ex commands one after another until one fails, asks a question, or exits.
+    fn run_commands(&mut self, commands: Vec<String>) {
+        for command in commands {
+            self.failed = false;
+            self.run_ex(&command);
+            if self.failed || self.exit.is_some() || self.prompt.is_some() {
+                return;
+            }
+        }
     }
 
     /// Shows messages, such as configuration errors found at startup.
@@ -457,6 +663,10 @@ impl Editor {
                     // Held like keys, so that nothing changes under a waiting command or a
                     // file being read.
                     self.typeahead.hold_paste(text);
+                } else if self.waits_for_mapping() {
+                    // The keys that wait for a mapping come first, decided by the paste.
+                    self.typeahead.hold_paste(text);
+                    self.run_typeahead();
                 } else {
                     self.handle_paste(&text);
                 }
@@ -471,6 +681,7 @@ impl Editor {
             Event::Terminal(TerminalEvent::FocusLost) => {}
             Event::Timer(TYPEAHEAD_TIMER) => self.run_typeahead(),
             Event::Timer(CLIPBOARD_TIMER) => self.clipboard_timed_out(),
+            Event::Timer(mappings::MAPPING_TIMER) => self.mapping_timed_out(),
             Event::Timer(_) => {}
             Event::Service(message) => self.handle_service(message),
             Event::Shutdown(reason) => {
@@ -564,10 +775,17 @@ impl Editor {
         self.message.as_ref()
     }
 
-    /// Returns the keys of a partly typed command, for `showcmd`.
+    /// Returns the keys of a partly typed command, and the keys that wait for a longer
+    /// mapping, for `showcmd`.
     #[must_use]
-    pub fn pending_keys(&self) -> &str {
-        self.parser.pending_keys()
+    pub fn pending_keys(&self) -> Cow<'_, str> {
+        let pending = self.parser.pending_keys();
+        match self.mapping_wait_keys() {
+            Some(waiting) if self.mode != Mode::CommandLine => {
+                Cow::Owned(format!("{pending}{waiting}"))
+            }
+            _ => Cow::Borrowed(pending),
+        }
     }
 
     /// Returns the register a macro is being recorded into, for the `recording @q` message.
@@ -693,11 +911,19 @@ impl Editor {
     // ---------------------------------------------------------------------------------------
 
     fn set_message(&mut self, kind: MessageKind, text: String) {
-        if kind == MessageKind::Info && self.error_unseen {
+        self.show_message(kind, text, true);
+    }
+
+    /// Shows a message; `history` adds it to the history `:messages` lists.
+    fn show_message(&mut self, kind: MessageKind, text: String, history: bool) {
+        if kind != MessageKind::Error && self.error_unseen {
             return;
         }
         self.error_unseen = kind == MessageKind::Error;
         self.message_serial = self.message_serial.wrapping_add(1);
+        if history {
+            self.message_history.push(kind, &text);
+        }
         self.message = Some(Message {
             text,
             kind,
@@ -708,6 +934,17 @@ impl Editor {
 
     fn info(&mut self, text: impl Into<String>) {
         self.set_message(MessageKind::Info, text.into());
+    }
+
+    /// Shows a warning (Vim's `give_warning()`).
+    fn warn(&mut self, text: impl Into<String>) {
+        self.set_message(MessageKind::Warning, text.into());
+    }
+
+    /// Shows text on the command line without adding it to the message history, as Vim
+    /// echoes a search.
+    fn echo(&mut self, text: impl Into<String>) {
+        self.show_message(MessageKind::Info, text.into(), false);
     }
 
     /// Shows an error and fails the current command, which stops a running macro.
@@ -805,10 +1042,15 @@ impl Editor {
                 self.typeahead.push_typed(key);
             } else if self.clipboard_wait.is_some() {
                 self.cancel_clipboard_wait();
+            } else if self.shell_running() {
+                self.interrupt_shell();
             } else {
                 self.interrupt_read_wait();
             }
             return;
+        }
+        if key == KeyInput::ctrl('c') {
+            self.interrupt_mapping_wait();
         }
         self.typeahead.push_typed(key);
         self.run_typeahead();
@@ -826,10 +1068,12 @@ impl Editor {
                 .is_some_and(|b| matches!(b.load_state(), LoadState::Loading { .. }))
     }
 
-    /// Returns `true` while typed keys and pastes wait: for the clipboard (gap G5), or for
-    /// the window's file to be read.
+    /// Returns `true` while typed keys and pastes wait: for the clipboard (gap G5), for a
+    /// shell command, or for the window's file to be read.
     fn holds_input(&self) -> bool {
-        self.clipboard_wait.is_some() || (!self.read_wait_interrupted && self.reading_window_file())
+        self.clipboard_wait.is_some()
+            || self.shell_running()
+            || (!self.read_wait_interrupted && self.reading_window_file())
     }
 
     /// `<C-c>` while the window's file is read: the keys typed meanwhile are dropped, and
@@ -870,15 +1114,17 @@ impl Editor {
         self.fail();
     }
 
-    /// Returns `false`, with a message, if the window's buffer cannot be changed because its
-    /// file has not been read yet.
-    pub(super) fn check_read(&mut self) -> bool {
+    /// Returns `false`, with a message, if the window's buffer cannot be changed: its file has
+    /// not been read yet, or 'modifiable' is off (`:help E21`).
+    pub(super) fn check_modifiable(&mut self) -> bool {
         let id = self.window.buffer();
         let Some(buf) = self.buffers.get(id) else {
             return false;
         };
         let name = buf.display_name();
-        let text = if self.reloading.contains(&id)
+        let text = if !self.flag_option(OptionId::Modifiable) {
+            "E21: Cannot make changes, 'modifiable' is off".to_string()
+        } else if self.reloading.contains(&id)
             || matches!(buf.load_state(), LoadState::Loading { .. })
         {
             format!("vied: \"{name}\" is still being read")
@@ -897,6 +1143,14 @@ impl Editor {
         if self.prompt.is_some() {
             // The next key answers the question, as in Vim's confirm().
             self.prompt_key(key);
+            self.continue_global();
+            return;
+        }
+        if self.confirm.is_some() {
+            self.confirm_key(key);
+            return;
+        }
+        if self.output.is_some() && self.output_key(key) {
             return;
         }
         let shown = self.mode_display();
@@ -928,12 +1182,15 @@ impl Editor {
     /// cursor, like `P`), and its first line on the command line.
     fn handle_paste(&mut self, text: &str) {
         self.redraw = true;
-        if self.prompt.is_some() {
+        if self.prompt.is_some() || self.confirm.is_some() {
             // A question is answered with one key; pasted text does not answer it.
             return;
         }
         match self.mode {
-            Mode::CommandLine => self.paste_command_line(text),
+            Mode::CommandLine => {
+                self.paste_command_line(text);
+                self.update_search_preview();
+            }
             Mode::Insert | Mode::Replace => self.paste_insert(text),
             Mode::Normal | Mode::Visual(_) | Mode::InsertNormal => self.paste_normal(text),
         }
@@ -976,10 +1233,16 @@ impl Editor {
             {
                 self.deferred.push(message);
             }
+            ServiceMessage::FileLoaded { buffer, result } if self.is_reader(buffer) => {
+                self.read_done(buffer, result);
+            }
             ServiceMessage::FileLoaded { buffer, result } => {
                 match result {
                     Ok(file) => self.file_loaded(buffer, file),
                     Err(failure) => self.load_failed(buffer, &failure),
+                }
+                if let Some((_, commands)) = self.startup_commands.take_if(|(b, _)| *b == buffer) {
+                    self.run_commands(commands);
                 }
                 self.after_read();
             }
@@ -999,6 +1262,15 @@ impl Editor {
             ServiceMessage::RecoveryStatus { buffer, problem } => {
                 self.recovery_status(buffer, problem);
             }
+            ServiceMessage::SearchDone { id, outcome } => self.search_done(id, outcome),
+            ServiceMessage::DirectoryChecked { location, check } => {
+                self.directory_checked(&location, check);
+            }
+            ServiceMessage::DirectoryListed { id, entries } => self.directory_listed(id, entries),
+            ServiceMessage::ShellDone { id, result } => self.shell_done(id, result),
+            ServiceMessage::Resumed => self.resumed(),
+            ServiceMessage::StateLoaded { state, notice } => self.state_loaded(&state, notice),
+            ServiceMessage::ConfigLoaded(update) => self.config_loaded(update),
             ServiceMessage::FileClassified {
                 buffer,
                 location,
@@ -1110,7 +1382,8 @@ impl Editor {
                 self.insert = None;
                 self.mode = Mode::Normal;
                 self.line_undo = None;
-                self.move_to_line(LineIdx::ZERO, true);
+                self.restore_cursor(buflist::ReturnColumn::FirstNonBlank);
+                self.scroll_to_cursor();
             }
             self.info(text);
         }
@@ -1384,6 +1657,11 @@ impl Editor {
             self.parser.reset();
             self.clipboard_fresh.clear();
             self.info("Interrupted");
+            self.abandon_normal();
+            if self.global.is_some() {
+                self.search.totals.interrupted = true;
+                self.end_global();
+            }
             if self.mode == Mode::InsertNormal {
                 // The command `<C-o>` ran did not finish; Insert mode continues.
                 self.resume_insert();
@@ -1398,6 +1676,8 @@ impl Editor {
         // already are not read again.
         self.clipboard_fresh.push(selection);
         self.run_resume(resume);
+        self.continue_normal(0);
+        self.continue_global();
         if self.clipboard_wait.is_none() {
             self.clipboard_fresh.clear();
             if self.mode == Mode::InsertNormal {
@@ -1425,7 +1705,7 @@ impl Editor {
     /// the change list, and the cursor. Returns `None`, with an error message, if the buffer
     /// could not be changed.
     fn apply_edits(&mut self, edits: Vec<Edit>) -> Option<ChangeSet> {
-        if !self.check_read() {
+        if !self.check_modifiable() {
             return None;
         }
         let change = self.apply_transaction(edits)?;
@@ -1468,8 +1748,14 @@ impl Editor {
     fn after_change(&mut self, buffer: BufferId, change: &ChangeSet, record: bool) {
         let textwidth = self.number_option(OptionId::TextWidth);
         let cursor = self.window.cursor();
+        if let Some(buf) = self.buffers.get(buffer) {
+            self.search.texts.update(buffer, buf.revision(), change);
+        }
         if let Some(buf) = self.buffers.get_mut(buffer) {
             buf.marks_mut().map(change);
+            if let Some(last) = buf.last_cursor() {
+                buf.set_last_cursor(map_kept(last, change));
+            }
             if let Some(mut last) = buf.last_visual() {
                 last.anchor = map_kept(last.anchor, change);
                 last.cursor = map_kept(last.cursor, change);
@@ -1480,7 +1766,12 @@ impl Editor {
             }
         }
         self.window.jumps_mut().map(buffer, change);
+        self.window.tags_mut().map(buffer, change);
+        self.map_other_windows(buffer, change);
         self.map_line_undo(buffer, change);
+        if let Some(run) = self.global.as_mut() {
+            run.map(buffer, change);
+        }
         if let Some(pcmark) = self.pcmark.as_mut()
             && buffer == self.window.buffer()
         {
@@ -1501,8 +1792,18 @@ impl Editor {
         self.redraw = true;
     }
 
-    /// Ends the current undo step; the next change starts a new one.
+    /// Ends the current undo step; the next change starts a new one. While `:g` or
+    /// `:normal` runs, its changes stay in one step (`:help :g`).
     fn commit_undo(&mut self) {
+        if self.global.is_some() || self.normal_depth > 0 {
+            return;
+        }
+        self.end_undo_step();
+    }
+
+    /// Ends the current undo step even while `:g` or `:normal` runs: before an undo or a redo,
+    /// which needs the step complete (Vim's `u_undo()` syncs).
+    fn end_undo_step(&mut self) {
         let levels = self
             .options
             .number(OptionId::UndoLevels, self.option_context());
@@ -1519,14 +1820,39 @@ impl Editor {
         self.current_buffer().map(Buffer::text)
     }
 
-    /// Puts the cursor at `pos`, setting `curswant` from its display column.
+    /// Puts the cursor at `pos`, setting `curswant` from its display column. Outside Insert
+    /// mode the cursor is shown on the last cell of a tab, which is the column `curswant`
+    /// keeps (Vim's `getvvcol()`), unless 'list' shows tabs as `^I`.
     fn set_cursor(&mut self, pos: Position) {
         let tabstop = self.tabstop();
+        let on_tab_end = !self.mode.is_insert() && self.tab_shown_as_space();
         let want = self
             .text()
             .and_then(|t| t.line(pos.line))
-            .map_or(DisplayCol::ZERO, |l| display_col_of(l, pos.col, tabstop));
+            .map_or(DisplayCol::ZERO, |l| {
+                let start = display_col_of(l, pos.col, tabstop);
+                let is_tab = l
+                    .get_byte_slice(pos.col.get()..)
+                    .and_then(|rest| rest.chars().next())
+                    == Some('\t');
+                if on_tab_end && is_tab {
+                    let width = tabstop - start.get() % tabstop;
+                    DisplayCol::new(start.get() + width - 1)
+                } else {
+                    start
+                }
+            });
         self.window.set_cursor(pos, want);
+    }
+
+    /// Returns `true` if tabs are shown as white space, not as `^I` ('list' without a `tab:`
+    /// item in 'listchars').
+    fn tab_shown_as_space(&self) -> bool {
+        !self.flag_option(OptionId::List)
+            || self
+                .list_option(OptionId::ListChars)
+                .iter()
+                .any(|item| item.starts_with("tab:"))
     }
 
     /// Keeps the cursor on its buffer: on a line that exists, on a character boundary, and
@@ -1536,20 +1862,7 @@ impl Editor {
         let Some(text) = self.text() else {
             return;
         };
-        let mut pos = self.window.cursor();
-        pos.line = pos.line.min(text.last_line());
-        let Some(line) = text.line(pos.line) else {
-            return;
-        };
-        let len = line.len_bytes();
-        let mut col = pos.col.get().min(len);
-        if !insert && col >= len && len > 0 {
-            col = prev_grapheme_boundary(line, len).unwrap_or(0);
-        }
-        if !is_grapheme_boundary(line, col) {
-            col = prev_grapheme_boundary(line, col).unwrap_or(0);
-        }
-        pos.col = ByteCol::new(col);
+        let pos = clamp_position(text, self.window.cursor(), insert);
         if pos != self.window.cursor() {
             self.window.set_cursor_keep_curswant(pos);
         }
@@ -1619,7 +1932,7 @@ impl Editor {
 }
 
 /// Maps a position through a change, keeping it where it was if its text was deleted.
-fn map_kept(pos: Position, change: &ChangeSet) -> Position {
+pub(super) fn map_kept(pos: Position, change: &ChangeSet) -> Position {
     match map_mark(pos, change) {
         MarkMove::Moved(pos) | MarkMove::Deleted(pos) => pos,
     }
@@ -1647,4 +1960,23 @@ fn register_value_from_clipboard(text: &str) -> RegisterValue {
     } else {
         RegisterValue::charwise(text)
     }
+}
+
+/// Moves a position into `text`: onto its last line at most, onto a grapheme boundary, and, in
+/// Normal mode (`insert` false), onto a character of a line that has one rather than past its
+/// end.
+fn clamp_position(text: &Text, pos: Position, insert: bool) -> Position {
+    let line_idx = pos.line.min(text.last_line());
+    let Some(line) = text.line(line_idx) else {
+        return Position::new(line_idx, ByteCol::ZERO);
+    };
+    let len = line.len_bytes();
+    let mut col = pos.col.get().min(len);
+    if !insert && col >= len && len > 0 {
+        col = prev_grapheme_boundary(line, len).unwrap_or(0);
+    }
+    if !is_grapheme_boundary(line, col) {
+        col = prev_grapheme_boundary(line, col).unwrap_or(0);
+    }
+    Position::new(line_idx, ByteCol::new(col))
 }

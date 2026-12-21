@@ -3,9 +3,11 @@
 //! The event loop never waits for a service. Requests go out with `try_send` on bounded
 //! channels; when a queue is full the request fails at once instead of blocking, and the core
 //! is told so: a file that could not be queued for reading gets a [`LoadFailureKind::Busy`]
-//! result, so its buffer never waits for a read that will not happen. Latest-wins work (syntax,
-//! search previews, picker queries, arriving with M2 and M3) goes through a [`LatestSlot`],
-//! where a newer request replaces an older one.
+//! result, so its buffer never waits for a read that will not happen, and a request the user
+//! waits for, such as `:Config reload` or the check after `:cd`, is answered with a message
+//! that the service is busy. Latest-wins work (syntax, search previews, picker queries,
+//! arriving with M2 and M3) goes through a [`LatestSlot`], where a newer request replaces an
+//! older one.
 //!
 //! Journal batches that cannot be queued are not retried: the buffer is marked for a resync,
 //! its next batch makes the journal writer start a new snapshot from that batch's text, and
@@ -23,8 +25,8 @@ use tokio_util::time::delay_queue::Key;
 use crate::clipboard::ClipboardRequest;
 use crate::core::buffer::BufferId;
 use crate::core::event::{
-    Effect, Event, ExitStatus, JournalBatch, LoadFailure, LoadFailureKind, ServiceMessage, TimerId,
-    WriteFailure,
+    Effect, Event, ExitStatus, JournalBatch, LoadFailure, LoadFailureKind, ServiceMessage,
+    ServiceName, ShellMode, TimerId, WriteFailure,
 };
 use crate::files::FileRequest;
 use crate::persist::{PersistRequest, RecoveryRegistry};
@@ -76,6 +78,10 @@ pub struct Dispatcher {
     resync: HashSet<BufferId>,
     /// Find and remove requests waiting for room in the writer's queue, in order.
     backlog: VecDeque<PersistRequest>,
+    /// The background search worker.
+    search: Option<super::search::SearchWorker>,
+    /// Runs captured shell commands.
+    jobs: Option<super::jobs::JobRunner>,
 }
 
 impl Dispatcher {
@@ -92,7 +98,23 @@ impl Dispatcher {
             registry: None,
             resync: HashSet::new(),
             backlog: VecDeque::new(),
+            search: None,
+            jobs: None,
         }
+    }
+
+    /// Runs captured shell commands with `jobs`.
+    #[must_use]
+    pub fn with_jobs(mut self, jobs: super::jobs::JobRunner) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    /// Sends search jobs to the background search worker.
+    #[must_use]
+    pub fn with_search(mut self, worker: super::search::SearchWorker) -> Self {
+        self.search = Some(worker);
+        self
     }
 
     /// Sends recovery requests to the journal writer, and publishes each journal batch's text
@@ -225,11 +247,13 @@ impl Dispatcher {
                 buffer,
                 location,
                 binary,
+                encoding,
             } => {
                 let request = FileRequest::Load {
                     buffer,
                     location,
                     binary,
+                    encoding,
                 };
                 if let Err(error) = self.files.try_send(request) {
                     tracing::warn!(%error, "could not queue a file to read");
@@ -290,6 +314,66 @@ impl Dispatcher {
             }
             Effect::UnwatchFile { buffer } => {
                 let _ = self.files.try_send(FileRequest::Unwatch { buffer });
+                None
+            }
+            Effect::ClassifyFile { buffer, location } => {
+                // Unanswered, the buffer counts as on the skip list and is not journaled
+                // until its file is read or written; report that, rather than wait silently.
+                if self
+                    .files
+                    .try_send(FileRequest::Classify { buffer, location })
+                    .is_err()
+                {
+                    feedback.push(Event::Service(ServiceMessage::Busy {
+                        service: ServiceName::Files,
+                    }));
+                }
+                None
+            }
+            Effect::ListDirectory { id, location } => {
+                // A listing that cannot be queued fails the completion at once, as one of a
+                // directory that cannot be read does, rather than leave it waiting (finding
+                // M-11).
+                if self
+                    .files
+                    .try_send(FileRequest::ListDirectory { id, location })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue a directory listing");
+                    feedback.push(Event::Service(ServiceMessage::DirectoryListed {
+                        id,
+                        entries: None,
+                    }));
+                }
+                None
+            }
+            Effect::LoadConfig { path } => {
+                // The user asked for it (`:Config reload`): say that it did not happen.
+                if self
+                    .files
+                    .try_send(FileRequest::LoadConfig { path })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue reading the configuration");
+                    feedback.push(Event::Service(ServiceMessage::Busy {
+                        service: ServiceName::Files,
+                    }));
+                }
+                None
+            }
+            Effect::CheckDirectory { location } => {
+                // A check that cannot be queued leaves the directory as set, unchecked: say
+                // so, so that the user can run `:cd` again.
+                if self
+                    .files
+                    .try_send(FileRequest::CheckDirectory { location })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue a directory check");
+                    feedback.push(Event::Service(ServiceMessage::Busy {
+                        service: ServiceName::Files,
+                    }));
+                }
                 None
             }
             Effect::SetTimer { id, after } => {
@@ -379,6 +463,34 @@ impl Dispatcher {
                 self.persist_in_order(PersistRequest::Remove { buffer, found }, feedback);
                 None
             }
+            Effect::Search(job) => {
+                // Without a worker (in tests), counts and previews are not shown.
+                if let Some(worker) = &self.search {
+                    worker.submit(*job);
+                }
+                None
+            }
+            Effect::RunShell(job) => {
+                match (&mut self.jobs, &job.mode) {
+                    (Some(jobs), ShellMode::Captured { .. }) => jobs.start(*job),
+                    _ => feedback.push(Event::Service(ServiceMessage::ShellDone {
+                        id: job.id,
+                        result: Err("vied: shell commands cannot run here".to_string()),
+                    })),
+                }
+                None
+            }
+            Effect::CancelShell { id } => {
+                if let Some(jobs) = &mut self.jobs {
+                    jobs.cancel(id);
+                }
+                None
+            }
+            // The event loop suspends; a dispatcher has no terminal.
+            Effect::Suspend => {
+                feedback.push(Event::Service(ServiceMessage::Resumed));
+                None
+            }
             Effect::Exit(status) => Some(status),
         }
     }
@@ -409,6 +521,7 @@ mod tests {
             buffer: BufferId::default(),
             location: Location::local(EnvPath::new("/f").expect("absolute path")),
             binary: false,
+            encoding: None,
         }
     }
 
@@ -450,6 +563,48 @@ mod tests {
         assert_eq!(
             failure(&feedback),
             Some((BufferId::default(), LoadFailureKind::Other))
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_the_user_waits_for_are_answered_when_the_queue_is_full() {
+        // Finding M-11: `:Config reload`, `:cd`, and file name completion were dropped
+        // without a word when the file service's queue was full.
+        let (tx, _rx) = mpsc::channel(1);
+        let mut dispatcher = Dispatcher::new(tx);
+        let mut feedback = Vec::new();
+        let _ = dispatcher.dispatch(load_effect(), &mut feedback);
+        assert!(feedback.is_empty());
+        let dir = || Location::local(EnvPath::new("/d").expect("absolute path"));
+        let files_busy = |feedback: &[Event]| {
+            matches!(
+                feedback,
+                [Event::Service(ServiceMessage::Busy {
+                    service: ServiceName::Files
+                })]
+            )
+        };
+        let path = EnvPath::new("/config.toml").expect("absolute path");
+        let _ = dispatcher.dispatch(Effect::LoadConfig { path }, &mut feedback);
+        assert!(files_busy(&feedback), "{feedback:?}");
+        feedback.clear();
+        let _ = dispatcher.dispatch(Effect::CheckDirectory { location: dir() }, &mut feedback);
+        assert!(files_busy(&feedback), "{feedback:?}");
+        feedback.clear();
+        let listing = Effect::ListDirectory {
+            id: 7,
+            location: dir(),
+        };
+        let _ = dispatcher.dispatch(listing, &mut feedback);
+        assert!(
+            matches!(
+                feedback.as_slice(),
+                [Event::Service(ServiceMessage::DirectoryListed {
+                    id: 7,
+                    entries: None
+                })]
+            ),
+            "{feedback:?}"
         );
     }
 

@@ -1,0 +1,183 @@
+# :set, :setlocal, and :setglobal (plan M2.3; :help :set, :help local-options).
+
+[[case]]
+name = "set_number_option"
+help = ":set-args"
+before = "|a"
+keys = ":set ts=4 sw=2<CR>"
+after = "|a"
+values = { ts = "4", sw = "2" }
+
+[[case]]
+name = "set_boolean_on_off_and_toggle"
+help = ":set-!"
+before = "|a"
+keys = ":set nu<CR>:set invnu<CR>:set nu!<CR>:set et noet<CR>"
+after = "|a"
+values = { nu = "1", et = "0" }
+
+[[case]]
+name = "set_add_multiply_and_subtract"
+help = ":set+="
+before = "|a"
+keys = ":set sw=8<CR>:set sw+=3 sw^=2 sw-=1<CR>"
+after = "|a"
+values = { sw = "21" }
+
+[[case]]
+name = "set_list_items"
+help = ":set-="
+before = "|a"
+keys = ":set bs-=eol<CR>:set bs+=eol<CR>:set bs^=nostop<CR>:set bs+=start<CR>"
+after = "|a"
+values = { bs = "nostop,indent,start,eol" }
+
+[[case]]
+name = "set_numbers_in_hex_and_octal"
+help = ":set-args"
+before = "|a"
+keys = ":set ts=0x10 sw=010<CR>"
+after = "|a"
+values = { ts = "16", sw = "8" }
+
+[[case]]
+name = "set_colon_and_blank_before_equals"
+help = ":set-args"
+before = "|a"
+keys = ":set ts:6 sw =3<CR>"
+after = "|a"
+values = { ts = "6", sw = "3" }
+
+[[case]]
+name = "set_default_value"
+help = ":set&"
+before = "|a"
+keys = ":set ts=3<CR>:set ts&<CR>"
+after = "|a"
+values = { ts = "8" }
+
+[[case]]
+name = "set_stops_at_the_first_error"
+help = ":set"
+before = "|a"
+keys = ":set ts=4 foo sw=3<CR>"
+after = "|a"
+values = { ts = "4", sw = "8" }
+message = "E518: Unknown option: foo"
+
+[[case]]
+name = "set_number_required"
+help = "E521"
+before = "|a"
+keys = ":set ts=abc<CR>"
+after = "|a"
+values = { ts = "8" }
+message = "E521: Number required after =: ts=abc"
+
+[[case]]
+name = "set_argument_must_be_positive"
+help = "E487"
+before = "|a"
+keys = ":set ts=0<CR>"
+after = "|a"
+values = { ts = "8" }
+message = "E487: Argument must be positive: ts=0"
+
+[[case]]
+name = "set_no_on_a_number_is_invalid"
+help = "E474"
+before = "|a"
+keys = ":set nots<CR>"
+after = "|a"
+message = "E474: Invalid argument: nots"
+
+[[case]]
+name = "set_bang_on_a_number_is_trailing"
+help = "E488"
+before = "|a"
+keys = ":set ts!<CR>"
+after = "|a"
+message = "E488: Trailing characters: ts!"
+
+[[case]]
+name = "set_query_shows_the_value"
+help = ":set?"
+before = "|a"
+keys = ":set ts?<CR>"
+after = "|a"
+message = "  tabstop=8"
+vim = false
+
+[[case]]
+name = "set_query_shows_a_boolean"
+help = ":set?"
+before = "|a"
+keys = ":set nu?<CR>"
+after = "|a"
+message = "nonumber"
+vim = false
+
+[[case]]
+name = "setlocal_changes_only_the_local_value"
+help = ":setlocal"
+before = "|a"
+keys = ":setlocal ts=3<CR>"
+after = "|a"
+values = { ts = "3", "l:ts" = "3", "g:ts" = "8" }
+
+[[case]]
+name = "setglobal_changes_only_the_global_value"
+help = ":setglobal"
+before = "|a"
+keys = ":setglobal ts=3<CR>"
+after = "|a"
+values = { ts = "8", "g:ts" = "3" }
+
+[[case]]
+name = "set_changes_both_values"
+help = ":set"
+before = "|a"
+keys = ":set ts=5<CR>"
+after = "|a"
+values = { "l:ts" = "5", "g:ts" = "5" }
+
+[[case]]
+name = "setlocal_from_global"
+help = ":setlocal"
+before = "|a"
+keys = ":setglobal ts=6<CR>:setlocal ts<<CR>"
+after = "|a"
+values = { ts = "6" }
+
+[[case]]
+name = "set_on_a_global_local_number_sets_both_values"
+help = "global-local"
+before = "|a"
+keys = ":setlocal so=2<CR>:set so=7<CR>"
+after = "|a"
+values = { so = "7", "l:so" = "7", "g:so" = "7" }
+
+[[case]]
+name = "set_value_with_an_escaped_blank"
+help = "option-backslash"
+before = "|a"
+keys = ":set lcs=tab:>\\ ,eol:$<CR>"
+after = "|a"
+values = { lcs = "tab:> ,eol:$" }
+
+[[case]]
+name = "set_on_a_global_local_number_without_a_local_value"
+help = "global-local"
+before = "|a"
+keys = ":set so=7<CR>"
+after = "|a"
+values = { so = "7", "l:so" = "-1" }
+
+[[case]]
+name = "setlocal_less_than_on_a_global_local_number_uses_the_global_value"
+help = "global-local"
+before = "|a"
+keys = ":setlocal so=2<CR>:setlocal so<<CR>"
+after = "|a"
+values = { so = "5", "l:so" = "-1" }
+options = "so=5"

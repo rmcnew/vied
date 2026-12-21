@@ -305,6 +305,30 @@ impl Text {
         }
     }
 
+    /// Returns the lines from `line` to the end, each without its line break; nothing if
+    /// `line` is beyond the last line. Cheaper than calling [`Text::line`] for each.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::core::text::{LineIdx, Text};
+    ///
+    /// let text = Text::from("one\ntwo\n");
+    /// let lines: Vec<String> = text.lines_from(LineIdx::new(1)).map(|l| l.to_string()).collect();
+    /// assert_eq!(lines, ["two", ""]);
+    /// ```
+    pub fn lines_from(&self, line: LineIdx) -> impl Iterator<Item = RopeSlice<'_>> {
+        let start = line.get().min(self.len_lines());
+        self.rope.lines_at(start).map(|slice| {
+            let len = slice.len_bytes();
+            if len > 0 && slice.get_byte(len - 1) == Some(b'\n') {
+                slice.byte_slice(..len - 1)
+            } else {
+                slice
+            }
+        })
+    }
+
     /// Returns the length of `line` in bytes, without its line break.
     #[must_use]
     pub fn line_len(&self, line: LineIdx) -> Option<usize> {

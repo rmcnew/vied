@@ -1,0 +1,686 @@
+//! Key mappings in the editor (`:help map.txt`, design §6.2): keys pass through the
+//! [`Keymaps`](crate::core::keymap::Keymaps) before they are used, and the `:map` commands
+//! define and list them.
+//!
+//! The queued keys are looked at without being taken. While they could still become a longer
+//! mapping, the editor waits for more keys, for at most 'timeoutlen' milliseconds when
+//! 'timeout' is set ([`MAPPING_TIMER`]); then the longest mapping they start with applies, or
+//! the first key is used as it is. The keys of a mapping are queued in front of the others,
+//! mapped again only if the mapping is recursive. Typed keys are recorded into a macro when
+//! they are taken, whether a mapping takes them or not, so a macro holds the keys as typed.
+
+use std::time::Duration;
+
+use crate::core::edit::Mode;
+use crate::core::event::{ConfigUpdate, Effect, TimerId};
+use crate::core::ex::{ExError, MapAction, MapModes};
+use crate::core::keymap::{
+    KeyInput, MapDefinition, MapError, MapLookup, MapMode, MapOrigin, MapRhs, Mapping, ModeSet,
+    NamedAction, NotationContext, format_keys, parse_map_keys,
+};
+use crate::core::options::OptionId;
+
+use super::Editor;
+use super::excmd::ExCall;
+use super::repeat::{MAX_TYPEAHEAD, Next, Remap, Typed};
+use super::setcmd::SetScope;
+
+/// The timer that ends the wait for a longer mapping.
+pub(super) const MAPPING_TIMER: TimerId = TimerId(3);
+
+/// The special arguments of `:map` that come before the keys (`:help :map-arguments`).
+const MAP_ARGUMENTS: &[&str] = &[
+    "<buffer>",
+    "<nowait>",
+    "<silent>",
+    "<special>",
+    "<script>",
+    "<expr>",
+    "<unique>",
+];
+
+/// What the typeahead gives next, after mappings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Input {
+    /// Nothing is queued.
+    None,
+    /// The queued keys may still become a longer mapping.
+    Wait,
+    /// A typed key.
+    Typed(KeyInput),
+    /// A key from a macro, a repeat, `:normal`, or a mapping, with its macro depth.
+    Stuffed(KeyInput, u8),
+    /// Pasted text.
+    Paste(String),
+    /// A mapping applied: its keys are queued, or its action has run.
+    Mapped,
+}
+
+impl Editor {
+    /// Takes the next key from the typeahead, or applies the mapping that the first queued
+    /// keys trigger (Vim's `handle_mapping()`). `end_is_complete` says that no key follows the
+    /// queued ones, as for `:normal`, so a mapping is decided without waiting.
+    pub(super) fn next_input(&mut self, end_is_complete: bool) -> Input {
+        if let Some(mode) = self.mapping_mode()
+            && !self.keymaps.is_empty(mode)
+        {
+            let (keys, blocked) = self.typeahead.mappable_keys(self.keymaps.longest(mode));
+            if let Some(&first) = keys.first()
+                && self.maps_first_key(mode, first)
+            {
+                let timed_out = std::mem::take(&mut self.map_timed_out);
+                let complete = blocked || timed_out || end_is_complete;
+                match self.keymaps.lookup(mode, &keys, complete) {
+                    MapLookup::Wait => {
+                        self.wait_for_mapping(keys.len());
+                        return Input::Wait;
+                    }
+                    MapLookup::Match { len, mapping } => {
+                        let mapping = mapping.clone();
+                        self.apply_mapping(len, &mapping);
+                        return Input::Mapped;
+                    }
+                    MapLookup::None => {}
+                }
+            }
+        }
+        self.end_mapping_wait();
+        // A key is used: the count of mappings in a row starts again (Vim's `mapdepth`).
+        self.map_depth = 0;
+        match self.typeahead.next() {
+            None => Input::None,
+            Some(Next::Typed(Typed::Key(key))) => Input::Typed(key),
+            Some(Next::Typed(Typed::Paste(text))) => Input::Paste(text),
+            Some(Next::Stuffed(key, depth)) => Input::Stuffed(key, depth),
+        }
+    }
+
+    /// The mode whose mappings apply to the next key, or `None` where keys are never mapped:
+    /// at a question, and for a key that completes a command (the character after `f`, the
+    /// register after `"` or `<C-r>`, a key after `<C-v>`).
+    fn mapping_mode(&self) -> Option<MapMode> {
+        if self.prompt.is_some() || self.confirm.is_some() {
+            return None;
+        }
+        match self.mode {
+            Mode::Normal | Mode::InsertNormal | Mode::Visual(_) => {
+                if !self.parser.takes_mapped_key() {
+                    None
+                } else if matches!(self.mode, Mode::Visual(_)) {
+                    Some(MapMode::Visual)
+                } else if self.parser.operator_pending() {
+                    Some(MapMode::Operator)
+                } else {
+                    Some(MapMode::Normal)
+                }
+            }
+            Mode::Insert | Mode::Replace => Some(MapMode::Insert),
+            Mode::CommandLine => self
+                .command_line_maps_keys()
+                .then_some(MapMode::CommandLine),
+        }
+    }
+
+    /// Returns `true` if mappings may start with `key`: not with a `0` that continues a count
+    /// (Vim's `no_zero_mapping`), a key the output view uses itself, or a key that `<C-x>`
+    /// gives a meaning in Insert mode.
+    fn maps_first_key(&self, mode: MapMode, key: KeyInput) -> bool {
+        if self.output.is_some() && self.output_takes_key(key) {
+            return false;
+        }
+        match mode {
+            MapMode::Normal | MapMode::Visual | MapMode::Select | MapMode::Operator => {
+                !(key == KeyInput::char('0') && self.parser.counting())
+            }
+            MapMode::Insert => self.insert_maps_key(key),
+            MapMode::CommandLine => true,
+        }
+    }
+
+    /// Takes the `len` keys of `mapping` from the typeahead and queues its keys in their place,
+    /// or runs its action. More than 'maxmapdepth' mappings in a row without a key being used
+    /// is an error (Vim's E223), which drops the queued keys.
+    fn apply_mapping(&mut self, len: usize, mapping: &Mapping) {
+        let mut typed = Vec::new();
+        let mut depth = 0;
+        for i in 0..len {
+            match self.typeahead.next() {
+                Some(Next::Typed(Typed::Key(key))) => typed.push(key),
+                Some(Next::Stuffed(_, d)) if i == 0 => depth = d,
+                _ => {}
+            }
+        }
+        if typed.is_empty() {
+            self.typeahead.depth = depth;
+            self.key_typed = false;
+        } else {
+            self.use_typed_keys(&typed);
+        }
+        self.end_mapping_wait();
+        self.map_depth = self.map_depth.saturating_add(1);
+        let limit = self
+            .options
+            .number(OptionId::MaxMapDepth, self.option_context());
+        if i64::try_from(self.map_depth).unwrap_or(i64::MAX) >= limit {
+            self.map_depth = 0;
+            self.typeahead.clear_stuffed();
+            self.error("E223: Recursive mapping");
+            return;
+        }
+        match mapping.rhs() {
+            MapRhs::Keys(keys) => {
+                if keys.len().saturating_add(self.typeahead.stuffed_len()) > MAX_TYPEAHEAD {
+                    self.typeahead.clear_stuffed();
+                    self.error("E223: Recursive mapping");
+                    return;
+                }
+                // The first key of a recursive mapping whose keys start with its own is not
+                // mapped again (`:help recursive_mapping`).
+                let remap = if !mapping.remap() {
+                    Remap::No
+                } else if keys.starts_with(mapping.lhs()) {
+                    Remap::SkipFirst
+                } else {
+                    Remap::Yes
+                };
+                self.typeahead.stuff_front(keys, depth, remap);
+            }
+            MapRhs::Action(action) => {
+                // An action is a command of its own: a partly typed command is dropped.
+                self.parser.reset();
+                self.run_named_action(*action);
+            }
+        }
+    }
+
+    /// Waits for more keys while `keys` queued keys start a longer mapping; the timer is set
+    /// again only when a key was added.
+    fn wait_for_mapping(&mut self, keys: usize) {
+        if self.map_wait == Some(keys) {
+            return;
+        }
+        self.map_wait = Some(keys);
+        self.redraw = true;
+        let context = self.option_context();
+        if self.options.flag(OptionId::Timeout, context) {
+            let ms = u64::try_from(self.options.number(OptionId::TimeoutLen, context)).unwrap_or(0);
+            self.effects.push(Effect::SetTimer {
+                id: MAPPING_TIMER,
+                after: Duration::from_millis(ms),
+            });
+        } else {
+            self.effects.push(Effect::CancelTimer { id: MAPPING_TIMER });
+        }
+    }
+
+    /// Stops waiting for a longer mapping.
+    fn end_mapping_wait(&mut self) {
+        self.map_timed_out = false;
+        if self.map_wait.take().is_some() {
+            self.effects.push(Effect::CancelTimer { id: MAPPING_TIMER });
+            self.redraw = true;
+        }
+    }
+
+    /// 'timeoutlen' passed with no key: the keys that wait are decided as they are.
+    pub(super) fn mapping_timed_out(&mut self) {
+        if self.map_wait.take().is_some() {
+            self.map_timed_out = true;
+            self.run_typeahead();
+        }
+    }
+
+    /// `<C-c>` typed while keys wait for a longer mapping drops them (Vim's vgetorpeek()
+    /// flushes the typeahead on an interrupt).
+    pub(super) fn interrupt_mapping_wait(&mut self) {
+        if self.map_wait.is_some() {
+            self.typeahead.clear();
+            self.end_mapping_wait();
+        }
+    }
+
+    /// Returns `true` while queued keys wait for a longer mapping.
+    pub(super) fn waits_for_mapping(&self) -> bool {
+        self.map_wait.is_some()
+    }
+
+    /// The keys that wait for a longer mapping, for `showcmd`.
+    pub(super) fn mapping_wait_keys(&self) -> Option<String> {
+        let keys = self.map_wait?;
+        Some(format_keys(&self.typeahead.front_keys(keys)))
+    }
+
+    /// Runs a mapping's named action.
+    fn run_named_action(&mut self, action: NamedAction) {
+        match action {
+            NamedAction::ConfigEdit => self.config_edit(false),
+            NamedAction::ConfigReload => self.config_reload(),
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The configuration.
+    // ---------------------------------------------------------------------------------------
+
+    /// Defines the mappings of the configuration, at startup.
+    pub(super) fn define_config_mappings(&mut self, mappings: Vec<MapDefinition>) {
+        for definition in mappings {
+            // The configuration checked each entry; a mapping it gives is valid.
+            let _ = self.keymaps.define(definition);
+        }
+    }
+
+    /// Applies the configuration read again for `:Config reload`: its options as `:set` sets
+    /// them, its leader, and its mappings in place of the ones it gave before; then reports
+    /// its errors.
+    pub(super) fn config_loaded(&mut self, update: ConfigUpdate) {
+        for (id, value) in update.options {
+            self.store_option(id, value, SetScope::Both);
+        }
+        self.leader = update.leader;
+        self.keymaps.remove_origin(MapOrigin::Config);
+        self.define_config_mappings(update.mappings);
+        if update.errors.is_empty() {
+            self.info("Configuration reloaded");
+        } else {
+            self.report_errors(&update.errors);
+        }
+        self.redraw = true;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // `:map` and its relatives.
+    // ---------------------------------------------------------------------------------------
+
+    /// `:map`, `:noremap`, `:unmap`, `:mapclear`, and their forms for each mode
+    /// (`:help map-commands`).
+    pub(super) fn ex_map(&mut self, call: &ExCall, action: MapAction, family: MapModes) {
+        let modes = map_modes(family, call.command.bang);
+        if let Err(error) = self.map_command(&call.command.args, action, modes) {
+            self.ex_error(&error);
+        }
+    }
+
+    fn map_command(
+        &mut self,
+        args: &str,
+        action: MapAction,
+        modes: ModeSet,
+    ) -> Result<(), ExError> {
+        let mut args = args.trim_start_matches(is_blank);
+        let mut nowait = false;
+        let mut unique = false;
+        while let Some((argument, rest)) = MAP_ARGUMENTS
+            .iter()
+            .find_map(|a| args.strip_prefix(a).map(|rest| (*a, rest)))
+        {
+            match argument {
+                "<nowait>" => nowait = true,
+                "<unique>" => unique = true,
+                // Commands are never echoed while a mapping runs, and key notation is always
+                // recognized.
+                "<silent>" | "<special>" => {}
+                _ => {
+                    return Err(MapError::Unsupported {
+                        argument: argument.to_string(),
+                    }
+                    .into());
+                }
+            }
+            args = rest.trim_start_matches(is_blank);
+        }
+        if action == MapAction::Clear {
+            if args.is_empty() {
+                self.keymaps.clear(modes);
+                return Ok(());
+            }
+            return Err(ExError::InvalidArgument);
+        }
+        let unmap = action == MapAction::Unmap;
+        let (lhs, rhs) = split_map_arguments(args, unmap);
+        let context = NotationContext {
+            leader: self.leader,
+        };
+        if lhs.is_empty() {
+            if unmap {
+                return Err(ExError::InvalidArgument);
+            }
+            self.list_mappings(modes, &[]);
+            return Ok(());
+        }
+        let lhs = parse_map_keys(lhs, context, true);
+        if unmap {
+            self.keymaps.unmap(modes, &lhs)?;
+            return Ok(());
+        }
+        if rhs.is_empty() {
+            self.list_mappings(modes, &lhs);
+            return Ok(());
+        }
+        let rhs = if rhs.eq_ignore_ascii_case("<Nop>") {
+            Vec::new()
+        } else {
+            parse_map_keys(rhs, context, false)
+        };
+        self.keymaps.define(MapDefinition {
+            modes,
+            lhs,
+            rhs: MapRhs::Keys(rhs),
+            remap: action == MapAction::Map,
+            nowait,
+            unique,
+            origin: MapOrigin::Command,
+        })?;
+        Ok(())
+    }
+
+    /// Lists the mappings in `modes` that start with `prefix` (`:help map-listing`).
+    fn list_mappings(&mut self, modes: ModeSet, prefix: &[KeyInput]) {
+        let lines: Vec<String> = self
+            .keymaps
+            .list(modes, prefix)
+            .iter()
+            .map(|m| m.listing())
+            .collect();
+        if lines.is_empty() {
+            self.info("No mapping found");
+        } else {
+            self.show_output(lines);
+        }
+    }
+}
+
+/// The modes a mapping command applies to; `!` gives `:map!` and its relatives Insert and
+/// Command-line modes.
+fn map_modes(family: MapModes, bang: bool) -> ModeSet {
+    match family {
+        MapModes::NormalVisualOperator if bang => ModeSet::MAP_BANG,
+        MapModes::NormalVisualOperator => ModeSet::MAP,
+        MapModes::Normal => ModeSet::of(MapMode::Normal),
+        MapModes::VisualSelect => ModeSet::VISUAL_SELECT,
+        MapModes::Visual => ModeSet::of(MapMode::Visual),
+        MapModes::Select => ModeSet::of(MapMode::Select),
+        MapModes::Operator => ModeSet::of(MapMode::Operator),
+        MapModes::Insert => ModeSet::of(MapMode::Insert),
+        MapModes::CommandLine => ModeSet::of(MapMode::CommandLine),
+    }
+}
+
+/// Splits the arguments of a mapping command into the keys and what they map to: the keys end
+/// at the first blank that `CTRL-V` does not quote, and the rest after blanks, trailing blanks
+/// included, is the right-hand side (`:help map-trailing-white`). For `:unmap`, every
+/// character is part of the keys.
+fn split_map_arguments(args: &str, unmap: bool) -> (&str, &str) {
+    let mut end = args.len();
+    let mut chars = args.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\u{16}' {
+            chars.next();
+        } else if !unmap && is_blank(c) {
+            end = i;
+            break;
+        }
+    }
+    let lhs = args.get(..end).unwrap_or(args);
+    let rhs = args.get(end..).unwrap_or("").trim_start_matches(is_blank);
+    (lhs, rhs)
+}
+
+fn is_blank(c: char) -> bool {
+    c == ' ' || c == '\t'
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::super::tests::{editor_with, editor_with_config, keys, message_text, printed};
+    use super::*;
+    use crate::core::event::{Event, ServiceMessage, TerminalEvent};
+    use crate::core::keymap::parse_keys;
+    use crate::core::location::EnvPath;
+    use crate::core::options::OptionValue;
+
+    fn contents(editor: &Editor) -> String {
+        editor
+            .current_buffer()
+            .map(|b| b.text().contents())
+            .unwrap_or_default()
+    }
+
+    fn mapping_timer(effects: &[Effect]) -> Option<Duration> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::SetTimer { id, after } if *id == MAPPING_TIMER => Some(*after),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn an_ambiguous_prefix_waits_for_timeoutlen_then_applies_the_shorter_mapping() {
+        let (mut editor, _) = editor_with("abc def", 40, 10);
+        keys(&mut editor, ":nnoremap , x<CR>:nnoremap ,w dw<CR>");
+        let effects = keys(&mut editor, ",");
+        assert_eq!(mapping_timer(&effects), Some(Duration::from_millis(1_000)));
+        assert_eq!(contents(&editor), "abc def");
+        assert_eq!(editor.pending_keys(), ",");
+        let _ = editor.handle(Event::Timer(MAPPING_TIMER));
+        assert_eq!(contents(&editor), "bc def");
+        assert_eq!(editor.pending_keys(), "");
+        // A timer that fires after the keys were decided changes nothing.
+        let _ = editor.handle(Event::Timer(MAPPING_TIMER));
+        assert_eq!(contents(&editor), "bc def");
+    }
+
+    #[test]
+    fn each_key_that_keeps_the_wait_going_sets_the_timer_again() {
+        let (mut editor, _) = editor_with("abc def", 40, 10);
+        keys(&mut editor, ":nnoremap ,ab x<CR>:set timeoutlen=300<CR>");
+        let effects = keys(&mut editor, ",");
+        assert_eq!(mapping_timer(&effects), Some(Duration::from_millis(300)));
+        let effects = keys(&mut editor, "a");
+        assert_eq!(mapping_timer(&effects), Some(Duration::from_millis(300)));
+        let effects = keys(&mut editor, "b");
+        assert_eq!(mapping_timer(&effects), None);
+        assert!(effects.contains(&Effect::CancelTimer { id: MAPPING_TIMER }));
+        assert_eq!(contents(&editor), "bc def");
+    }
+
+    #[test]
+    fn with_notimeout_the_wait_lasts_until_a_key_decides() {
+        let (mut editor, _) = editor_with("abc def", 40, 10);
+        keys(
+            &mut editor,
+            ":nnoremap , x<CR>:nnoremap ,w dw<CR>:set notimeout<CR>",
+        );
+        let effects = keys(&mut editor, ",");
+        assert_eq!(mapping_timer(&effects), None);
+        assert!(effects.contains(&Effect::CancelTimer { id: MAPPING_TIMER }));
+        keys(&mut editor, "l");
+        assert_eq!(contents(&editor), "bc def");
+        assert_eq!(editor.window().cursor().col.get(), 1);
+    }
+
+    #[test]
+    fn a_paste_decides_a_waiting_mapping_first() {
+        let (mut editor, _) = editor_with("abc", 40, 10);
+        keys(&mut editor, ":inoremap jk <lt>Esc><CR>i");
+        keys(&mut editor, "j");
+        assert_eq!(contents(&editor), "abc");
+        let _ = editor.handle(Event::Terminal(TerminalEvent::Paste("XY".into())));
+        assert_eq!(contents(&editor), "jXYabc");
+    }
+
+    #[test]
+    fn mappings_list_in_vims_format() {
+        let (mut editor, _) = editor_with("abc", 40, 10);
+        keys(
+            &mut editor,
+            ":nnoremap <lt>C-k> x<CR>:map Q dd<CR>:imap jk <lt>Esc><CR>",
+        );
+        assert_eq!(
+            printed(&mut editor, "map"),
+            ["   Q             dd", "n  <C-K>       * x"]
+                .map(String::from)
+                .to_vec()
+        );
+        assert_eq!(printed(&mut editor, "map!"), ["i  jk            <Esc>"]);
+        assert_eq!(printed(&mut editor, "nmap Q"), ["   Q             dd"]);
+        assert_eq!(printed(&mut editor, "omap"), ["   Q             dd"]);
+        assert_eq!(printed(&mut editor, "cmap"), ["No mapping found"]);
+    }
+
+    #[test]
+    fn unsupported_and_invalid_arguments_are_errors() {
+        let (mut editor, _) = editor_with("abc", 40, 10);
+        assert_eq!(
+            printed(&mut editor, "nmap <lt>buffer> a b"),
+            ["vied: <buffer> is not supported in mappings"]
+        );
+        assert_eq!(
+            printed(&mut editor, "mapclear x"),
+            ["E474: Invalid argument"]
+        );
+        assert_eq!(printed(&mut editor, "unmap"), ["E474: Invalid argument"]);
+        let long = "x".repeat(crate::core::keymap::MAX_LHS + 1);
+        assert_eq!(
+            printed(&mut editor, &format!("nmap {long} y")),
+            ["E474: Invalid argument"]
+        );
+    }
+
+    #[test]
+    fn keys_after_ctrl_x_are_not_mapped_in_insert_mode() {
+        let (mut editor, _) = editor_with("abc", 40, 10);
+        keys(&mut editor, ":inoremap <lt>C-e> X<CR>A <C-x><C-e>");
+        assert!(!contents(&editor).contains('X'), "{}", contents(&editor));
+        keys(&mut editor, "<C-e><Esc>");
+        assert_eq!(contents(&editor), "abc X");
+    }
+
+    #[test]
+    fn keys_the_output_view_uses_are_not_mapped() {
+        let (mut editor, _) = editor_with("abc", 40, 10);
+        keys(&mut editor, ":nnoremap q x<CR>:nnoremap ; x<CR>:map<CR>");
+        assert!(editor.output().is_some());
+        keys(&mut editor, "q");
+        assert!(editor.output().is_none());
+        assert_eq!(contents(&editor), "abc");
+        keys(&mut editor, ":map<CR>;");
+        assert!(editor.output().is_none());
+        assert_eq!(contents(&editor), "bc");
+    }
+
+    fn config_definition(lhs: &str, rhs: MapRhs) -> MapDefinition {
+        MapDefinition {
+            modes: ModeSet::of(MapMode::Normal),
+            lhs: parse_keys(lhs, NotationContext::default()).expect("valid"),
+            rhs,
+            remap: false,
+            nowait: false,
+            unique: false,
+            origin: MapOrigin::Config,
+        }
+    }
+
+    #[test]
+    fn config_mappings_apply_from_startup_and_reload_replaces_them() {
+        let config = super::super::EditorConfig {
+            config_file: Some(EnvPath::new("/home/u/.config/vied/config.toml").expect("path")),
+            mappings: vec![
+                config_definition(
+                    "Q",
+                    MapRhs::Keys(parse_keys("x", NotationContext::default()).expect("valid")),
+                ),
+                config_definition("<C-p>", MapRhs::Action(NamedAction::ConfigReload)),
+            ],
+            ..super::super::EditorConfig::default()
+        };
+        let (mut editor, _) = editor_with_config("abcd", config);
+        keys(&mut editor, ":nnoremap X dd<CR>Q");
+        assert_eq!(contents(&editor), "bcd");
+        let effects = keys(&mut editor, "<C-p>");
+        let Some(Effect::LoadConfig { path }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadConfig { .. }))
+            .cloned()
+        else {
+            panic!("the action asks for the configuration: {effects:?}");
+        };
+        assert_eq!(path.to_string(), "/home/u/.config/vied/config.toml");
+        let update = ConfigUpdate {
+            options: vec![(OptionId::Number, OptionValue::Bool(true))],
+            leader: KeyInput::char(' '),
+            mappings: vec![config_definition(
+                "<Space>l",
+                MapRhs::Keys(parse_keys("~", NotationContext::default()).expect("valid")),
+            )],
+            errors: Vec::new(),
+        };
+        let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(update)));
+        assert_eq!(message_text(&editor), "Configuration reloaded");
+        assert!(
+            editor
+                .options()
+                .flag(OptionId::Number, editor.option_context())
+        );
+        assert_eq!(editor.leader(), KeyInput::char(' '));
+        // `Q` came from the old configuration; `X` from a command stays.
+        assert_eq!(
+            printed(&mut editor, "nmap"),
+            ["n  <Space>l    * ~", "n  X           * dd"]
+                .map(String::from)
+                .to_vec()
+        );
+        keys(&mut editor, "<Space>l");
+        assert_eq!(contents(&editor), "Bcd");
+    }
+
+    #[test]
+    fn reload_reports_the_errors_of_the_configuration() {
+        let config = super::super::EditorConfig {
+            config_file: Some(EnvPath::new("/c.toml").expect("path")),
+            ..super::super::EditorConfig::default()
+        };
+        let (mut editor, _) = editor_with_config("abc", config);
+        let effects = keys(&mut editor, ":Config reload<CR>");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadConfig { .. }))
+        );
+        let update = ConfigUpdate {
+            options: Vec::new(),
+            leader: KeyInput::char('\\'),
+            mappings: Vec::new(),
+            errors: vec!["c:1:1: one".into(), "c:2:1: two".into()],
+        };
+        let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(update)));
+        assert_eq!(
+            message_text(&editor),
+            "c:1:1: one (and 1 more; see the log)"
+        );
+    }
+
+    #[test]
+    fn reload_without_a_configuration_file_is_an_error() {
+        let (mut editor, _) = editor_with("abc", 40, 10);
+        let effects = keys(&mut editor, ":Config reload<CR>");
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadConfig { .. }))
+        );
+        assert_eq!(
+            message_text(&editor),
+            "vied: the configuration file is not known"
+        );
+    }
+
+    #[test]
+    fn ctrl_c_drops_the_keys_that_wait_for_a_mapping() {
+        let (mut editor, _) = editor_with("abc", 40, 10);
+        keys(&mut editor, ":inoremap jk <lt>Esc><CR>ij<C-c>");
+        assert_eq!(contents(&editor), "abc");
+        assert_eq!(editor.mode(), Mode::Normal);
+    }
+}

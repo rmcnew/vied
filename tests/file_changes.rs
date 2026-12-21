@@ -82,18 +82,21 @@ impl Harness {
         let mut queue = effects;
         while !queue.is_empty() {
             let mut waiting = 0;
+            let mut classifying = 0;
             for effect in std::mem::take(&mut queue) {
                 match effect {
                     Effect::LoadFile {
                         buffer,
                         location,
                         binary,
+                        encoding,
                     } => {
                         self.requests
                             .send(FileRequest::Load {
                                 buffer,
                                 location,
                                 binary,
+                                encoding,
                             })
                             .await?;
                         waiting += 1;
@@ -101,6 +104,18 @@ impl Harness {
                     Effect::WriteFile(request) => {
                         self.requests.send(FileRequest::Write(request)).await?;
                         waiting += 1;
+                    }
+                    Effect::ListDirectory { id, location } => {
+                        self.requests
+                            .send(FileRequest::ListDirectory { id, location })
+                            .await?;
+                        waiting += 1;
+                    }
+                    Effect::ClassifyFile { buffer, location } => {
+                        self.requests
+                            .send(FileRequest::Classify { buffer, location })
+                            .await?;
+                        classifying += 1;
                     }
                     Effect::CheckFile {
                         buffer,
@@ -116,15 +131,20 @@ impl Harness {
                     _ => {}
                 }
             }
-            while waiting > 0 {
+            while waiting > 0 || classifying > 0 {
                 let message = tokio::time::timeout(ANSWER_TIMEOUT, self.results.recv())
                     .await?
                     .ok_or("the file service stopped")?;
                 if matches!(
                     message,
-                    ServiceMessage::FileLoaded { .. } | ServiceMessage::FileWritten { .. }
+                    ServiceMessage::FileLoaded { .. }
+                        | ServiceMessage::FileWritten { .. }
+                        | ServiceMessage::DirectoryListed { .. }
                 ) {
                     waiting -= 1;
+                }
+                if classifying > 0 && matches!(message, ServiceMessage::FileClassified { .. }) {
+                    classifying -= 1;
                 }
                 queue.extend(self.editor.handle(Event::Service(message)));
             }
@@ -140,6 +160,19 @@ impl Harness {
             self.settle(effects).await?;
         }
         Ok(all)
+    }
+
+    /// Presses keys without carrying out their effects.
+    fn press(&mut self, notation: &str) -> TestResult<Vec<Effect>> {
+        let mut all = Vec::new();
+        for key in parse_keys(notation, NotationContext::default())? {
+            all.extend(self.editor.handle(Event::Terminal(TerminalEvent::Key(key))));
+        }
+        Ok(all)
+    }
+
+    fn menu(&self) -> Option<Vec<String>> {
+        self.editor.command_line_menu().map(|m| m.items.to_vec())
     }
 
     async fn focus(&mut self) -> TestResult {
@@ -371,6 +404,65 @@ async fn a_file_reached_through_a_link_into_a_skip_listed_directory_is_classifie
     Ok(())
 }
 
+#[tokio::test]
+async fn a_file_read_again_keeps_the_cursors_of_other_windows_inside_it() -> TestResult {
+    // Regression (review H-1): a file too long to read again as one undo step replaced the
+    // text without moving the cursors of the other windows that show it.
+    let long: String = (0..20_000).map(|i| format!("{i}\n")).collect();
+    let mut h = Harness::open(with_file(&long)?, OptionStore::default()).await?;
+    h.keys(":sp<CR>G<C-w>j").await?;
+    let shorter: String = (0..10_001).map(|i| format!("{i}\n")).collect();
+    h.change_file(&shorter)?;
+    h.focus().await?;
+    assert_eq!(
+        h.editor.current_buffer().map(|b| b.text().len_lines()),
+        Some(10_001)
+    );
+    let other = h
+        .editor
+        .screen_windows()
+        .iter()
+        .find(|w| !w.current)
+        .map(|w| (w.window.cursor().line.get(), w.window.top_line().get()))
+        .ok_or("the other window")?;
+    assert!(other.0 <= 10_000, "cursor line {}", other.0);
+    assert!(other.1 <= 10_000, "top line {}", other.1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_buffer_renamed_with_file_is_classified_and_journaled() -> TestResult {
+    // Regression (review C-3): `:file {name}` left the buffer unclassified, so its edits were
+    // never journaled, and it counted as on the skip list.
+    let service = ServiceConfig {
+        skip: SkipList::new(&["/secret/*"], &[]),
+        ..ServiceConfig::default()
+    };
+    let mut h = Harness::open_with(with_file("abc\n")?, OptionStore::default(), service).await?;
+    let journaled = |effects: &[Effect]| -> Vec<(String, bool)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Journal(batch) => Some((batch.location.to_string(), batch.skip_listed)),
+                _ => None,
+            })
+            .collect()
+    };
+    h.keys(":file /project/renamed.txt<CR>").await?;
+    let effects = h.keys("x").await?;
+    assert_eq!(
+        journaled(&effects),
+        [("/project/renamed.txt".to_string(), false)]
+    );
+    h.keys(":file /secret/renamed.txt<CR>").await?;
+    let effects = h.keys("x").await?;
+    assert_eq!(
+        journaled(&effects),
+        [("/secret/renamed.txt".to_string(), true)]
+    );
+    Ok(())
+}
+
 /// An environment registry that has lost every environment, as when a remote one went away.
 #[derive(Debug)]
 struct NoEnvironments;
@@ -403,6 +495,7 @@ async fn a_file_in_an_unavailable_environment_is_classified_as_skip_listed() -> 
             buffer,
             location: location.clone(),
             binary: false,
+            encoding: None,
         })
         .await?;
     let first = tokio::time::timeout(ANSWER_TIMEOUT, results.recv()).await?;
@@ -421,5 +514,35 @@ async fn a_file_in_an_unavailable_environment_is_classified_as_skip_listed() -> 
     ));
     cancel.cancel();
     service.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tab_completes_file_names_listed_by_the_file_service() -> TestResult {
+    let mem = with_file("notes\n")?;
+    for name in ["src/main.rs", "src/lib.rs", "src/sub/mod.rs", "src/.hidden"] {
+        mem.add_file(&EnvPath::new(format!("/project/{name}"))?, "");
+    }
+    mem.add_symlink(&EnvPath::new("/project/src/link")?, b"/project/src/sub");
+    let mut h = Harness::open(mem, OptionStore::default()).await?;
+    h.keys(":e src/<Tab>").await?;
+    assert_eq!(h.editor.command_line(), "e src/lib.rs");
+    let names = ["lib.rs", "link/", "main.rs", "sub/"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(h.menu(), Some(names));
+    // `:cd` lists directories only, and a symbolic link to one counts.
+    h.keys("<C-u>cd src/l<Tab>").await?;
+    assert_eq!(h.editor.command_line(), "cd src/link/");
+    // A listing that arrives after the command line changed is dropped.
+    h.keys("<C-u>e src/m").await?;
+    let tab = h.press("<Tab>")?;
+    let typed = h.press("x")?;
+    h.settle(tab).await?;
+    h.settle(typed).await?;
+    assert_eq!((h.editor.command_line(), h.menu()), ("e src/mx", None));
+    // A directory that cannot be read completes nothing.
+    h.keys("<C-u>e nowhere/<Tab>").await?;
+    assert_eq!(h.editor.command_line(), "e nowhere/");
     Ok(())
 }

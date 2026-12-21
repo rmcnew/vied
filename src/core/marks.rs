@@ -13,6 +13,8 @@ use crate::core::text::{ByteCol, ChangeRecord, ChangeSet, LineIdx, Position};
 pub const JUMP_LIST_SIZE: usize = 100;
 /// The most entries a change list keeps (`:help changelist`).
 pub const CHANGE_LIST_SIZE: usize = 100;
+/// The most entries a tag stack keeps (`:help tagstack`).
+pub const TAG_STACK_SIZE: usize = 20;
 
 /// Where a mark went through a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +125,25 @@ impl BufferMarks {
         }
     }
 
+    /// Removes a lowercase mark.
+    pub fn remove(&mut self, letter: char) {
+        if let Some(slot) = index(letter).and_then(|i| self.lower.get_mut(i)) {
+            *slot = None;
+        }
+    }
+
+    /// Returns the change list, oldest first (`:help changelist`).
+    #[must_use]
+    pub fn changes(&self) -> &[Position] {
+        &self.changes
+    }
+
+    /// Returns where `g;` and `g,` are in the change list; `None` past the newest entry.
+    #[must_use]
+    pub fn change_index(&self) -> Option<usize> {
+        self.change_index
+    }
+
     /// Records a change at `pos` for `'.` and the change list. As in Vim, a change on the same
     /// line as the newest entry and close to it replaces that entry.
     pub fn record_change(&mut self, pos: Position, textwidth: usize) {
@@ -209,6 +230,20 @@ fn index(letter: char) -> Option<usize> {
         .then(|| (u32::from(letter) - u32::from('a')) as usize)
 }
 
+/// Why a mark could not be used (`:help mark-motions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MarkError {
+    /// E20: the mark is not set, or is in another buffer.
+    #[error("E20: Mark not set")]
+    NotSet,
+    /// E78: no mark has this name.
+    #[error("E78: Unknown mark")]
+    Unknown,
+    /// E19: the mark is on a line that no longer exists.
+    #[error("E19: Mark has invalid line number")]
+    InvalidLine,
+}
+
 /// Why the change list could not move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ChangeListError {
@@ -257,7 +292,13 @@ impl JumpList {
     /// of the list, so that `<C-i>` can come back.
     pub fn older(&mut self, count: usize, current: Jump) -> Option<Jump> {
         if self.index == self.entries.len() {
-            self.push(current);
+            // Vim removes duplicate lines before it records the current position here
+            // (`movemark()`), so an entry on the cursor line stays: `*<C-o>` returns to where
+            // `*` started on the same line.
+            self.entries.push(current);
+            if self.entries.len() > JUMP_LIST_SIZE {
+                self.entries.remove(0);
+            }
             self.index = self.entries.len() - 1;
         }
         let target = self.index.checked_sub(count)?;
@@ -288,6 +329,123 @@ impl JumpList {
     /// Returns the entries, oldest first.
     #[must_use]
     pub fn entries(&self) -> &[Jump] {
+        &self.entries
+    }
+
+    /// Returns the current index into [`JumpList::entries`]; equal to their number when past
+    /// the newest entry.
+    #[must_use]
+    pub fn index(&self) -> usize {
+        self.index
+    }
+}
+
+/// One entry of a tag stack: a tag jumped to, and where the jump came from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TagEntry {
+    /// The tag.
+    pub tag: String,
+    /// Where the cursor was before the jump.
+    pub from: Jump,
+}
+
+/// Why `CTRL-T` cannot go back (`:help E73`, `:help E555`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TagStackError {
+    /// No tag was ever jumped to.
+    #[error("E73: Tag stack empty")]
+    Empty,
+    /// Every jump has been gone back from already.
+    #[error("E555: At bottom of tag stack")]
+    AtBottom,
+}
+
+/// A window's tag stack (`:help tagstack`): the tags jumped to with `:help` and `CTRL-]`,
+/// and where each jump came from, for `CTRL-T`.
+///
+/// As in Vim, going back keeps the entries above the current one, until a new jump replaces
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TagStack {
+    entries: Vec<TagEntry>,
+    /// The number of entries not gone back from: the next jump goes here.
+    index: usize,
+}
+
+impl TagStack {
+    /// Records a jump to `tag` from `from`; the entries gone back from are dropped, and the
+    /// oldest entry when the stack is full.
+    pub fn push(&mut self, tag: &str, from: Jump) {
+        self.entries.truncate(self.index);
+        self.entries.push(TagEntry {
+            tag: tag.to_string(),
+            from,
+        });
+        if self.entries.len() > TAG_STACK_SIZE {
+            self.entries.remove(0);
+        }
+        self.index = self.entries.len();
+    }
+
+    /// Goes back `count` entries (`CTRL-T`) and returns where the oldest of them came from.
+    /// Going back further than the bottom goes to the bottom, and also returns
+    /// [`TagStackError::AtBottom`] for the message (Vim's `do_tag()`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TagStackError::Empty`] if there are no entries and
+    /// [`TagStackError::AtBottom`] if all of them have been gone back from.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use vied::core::buffer::BufferId;
+    /// use vied::core::marks::{Jump, TagStack, TagStackError};
+    /// use vied::core::text::Position;
+    ///
+    /// let mut stack = TagStack::default();
+    /// assert_eq!(stack.pop(1), Err(TagStackError::Empty));
+    /// let from = Jump { buffer: BufferId::default(), pos: Position::default() };
+    /// stack.push("help", from);
+    /// let (back, _) = stack.pop(1)?;
+    /// assert_eq!(back.tag, "help");
+    /// assert_eq!(stack.pop(1), Err(TagStackError::AtBottom));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn pop(
+        &mut self,
+        count: usize,
+    ) -> Result<(TagEntry, Option<TagStackError>), TagStackError> {
+        if self.entries.is_empty() {
+            return Err(TagStackError::Empty);
+        }
+        if self.index == 0 {
+            return Err(TagStackError::AtBottom);
+        }
+        let short = count > self.index;
+        self.index = self.index.saturating_sub(count.max(1));
+        let entry = self
+            .entries
+            .get(self.index)
+            .cloned()
+            .ok_or(TagStackError::AtBottom)?;
+        Ok((entry, short.then_some(TagStackError::AtBottom)))
+    }
+
+    /// Moves the positions of `buffer` through `change`, as marks move.
+    pub fn map(&mut self, buffer: crate::core::buffer::BufferId, change: &ChangeSet) {
+        for entry in self.entries.iter_mut().filter(|e| e.from.buffer == buffer) {
+            entry.from.pos = match map_mark(entry.from.pos, change) {
+                MarkMove::Moved(p) | MarkMove::Deleted(p) => p,
+            };
+        }
+    }
+
+    /// Returns the entries, oldest first.
+    #[must_use]
+    pub fn entries(&self) -> &[TagEntry] {
         &self.entries
     }
 }

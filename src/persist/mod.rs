@@ -1,4 +1,5 @@
-//! Persistent data: crash recovery (design §5.7) and the persistence skip list (design §18).
+//! Persistent data: crash recovery (design §5.7), the state kept between sessions, and the
+//! persistence skip list (design §18).
 //!
 //! Every change to a buffer with a file is journaled, so that a crash, a kill, or a lost
 //! terminal loses at most the edits not yet handed to the journal writer. A buffer's recovery
@@ -10,11 +11,15 @@
 //! Files on the [`SkipList`] keep their recovery data in the runtime directory, which is
 //! cleared on reboot, so that secrets edited in temporary directories never reach persistent
 //! storage (D38, G26).
+//!
+//! The [`StateStore`] keeps the state of earlier sessions, such as the command-line and search
+//! histories, in `state.json`, merging what several instances write.
 
 pub mod format;
 mod registry;
 mod service;
 mod skip;
+mod state;
 pub mod store;
 
 pub use registry::{FinalSnapshots, RecoveryRegistry};
@@ -23,3 +28,7 @@ pub use service::{
     PersistConfig, PersistError, PersistRequest, QUEUE, host_name, spawn,
 };
 pub use skip::{DEFAULT_SKIP, SkipList};
+pub use state::{
+    DEFAULT_LOCK_WAIT, LoadedState, STATE_FILE, STATE_LOCK, STATE_READ_LIMIT, StateError,
+    StateStore,
+};

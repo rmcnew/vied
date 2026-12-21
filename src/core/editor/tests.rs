@@ -27,6 +27,11 @@ pub(super) fn editor_with(text: &str, width: u16, height: u16) -> (Editor, Buffe
         height,
         ..EditorConfig::default()
     };
+    editor_with_config(text, config)
+}
+
+/// An editor made with `config`, showing a file that holds `text`.
+pub(super) fn editor_with_config(text: &str, config: EditorConfig) -> (Editor, BufferId) {
     let mut editor = Editor::new(config, Arc::new(ManualClock::default()));
     let path = EnvPath::new("/test/file.txt").expect("absolute path");
     let effects = editor.open(vec![Location::local(path)]);
@@ -55,6 +60,102 @@ pub(super) fn keys(editor: &mut Editor, notation: &str) -> Vec<Effect> {
         .into_iter()
         .flat_map(|key| editor.handle(Event::Terminal(TerminalEvent::Key(key))))
         .collect()
+}
+
+/// The configuration of tests that open files: `/test` is the working directory.
+pub(super) fn files_config() -> EditorConfig {
+    EditorConfig {
+        cwd: Some(EnvPath::new("/test").expect("absolute path")),
+        home: Some(EnvPath::new("/home/u").expect("absolute path")),
+        ..EditorConfig::default()
+    }
+}
+
+/// `config` with option `id` set to `value`.
+pub(super) fn with_option(
+    mut config: EditorConfig,
+    id: OptionId,
+    value: OptionValue,
+) -> EditorConfig {
+    let _ = config.options.set_global(id, value).expect("a valid value");
+    config
+}
+
+/// Answers the file reads that `effects` ask for, each file holding a line with its own name,
+/// and then the reads that those answers lead to, until none is left.
+pub(super) fn answer_reads(editor: &mut Editor, effects: Vec<Effect>) {
+    let mut pending = effects;
+    while !pending.is_empty() {
+        let mut next = Vec::new();
+        for effect in pending {
+            let Effect::LoadFile {
+                buffer, location, ..
+            } = effect
+            else {
+                continue;
+            };
+            let name = String::from_utf8_lossy(location.path.file_name().unwrap_or_default());
+            let file = LoadedFile {
+                text: Text::from(name.as_ref()),
+                metadata: FileMetadata {
+                    end_of_line: true,
+                    ..FileMetadata::default()
+                },
+                bytes: u64::try_from(name.len()).unwrap_or(0),
+            };
+            classify(editor, buffer);
+            next.extend(editor.handle(Event::Service(ServiceMessage::FileLoaded {
+                buffer,
+                result: Ok(file),
+            })));
+        }
+        pending = next;
+    }
+}
+
+/// Types `notation`, answering the file reads it leads to.
+pub(super) fn run(editor: &mut Editor, notation: &str) {
+    let effects = keys(editor, notation);
+    answer_reads(editor, effects);
+}
+
+/// An editor started on `names`, files in `/test` that each hold a line with their name.
+pub(super) fn editor_with_files(config: EditorConfig, names: &[&str]) -> Editor {
+    let mut editor = Editor::new(config, Arc::new(ManualClock::default()));
+    let locations = names
+        .iter()
+        .map(|name| Location::local(EnvPath::new(format!("/test/{name}")).expect("path")))
+        .collect();
+    let effects = editor.open(locations);
+    answer_reads(&mut editor, effects);
+    editor
+}
+
+/// The text of the message shown, or an empty string.
+pub(super) fn message_text(editor: &Editor) -> &str {
+    editor.message().map_or("", |m| m.text())
+}
+
+/// Runs ex command `command` and returns what it printed: the lines of output, or the
+/// message. Closes the output.
+pub(super) fn printed(editor: &mut Editor, command: &str) -> Vec<String> {
+    run(editor, &format!(":{command}<CR>"));
+    let lines = match editor.output() {
+        Some(output) => output.lines().to_vec(),
+        None => vec![message_text(editor).to_string()],
+    };
+    if editor.output().is_some() {
+        run(editor, "<Esc>");
+    }
+    lines
+}
+
+/// The name of the buffer the current window shows.
+pub(super) fn current_name(editor: &Editor) -> String {
+    editor
+        .current_buffer()
+        .map(|b| editor.buffer_name(b))
+        .unwrap_or_default()
 }
 
 fn numbered_lines(n: usize) -> String {
@@ -1259,6 +1360,56 @@ mod m1 {
     }
 
     #[test]
+    fn lines_typed_in_a_skip_listed_file_stay_unsaved_when_used_again_elsewhere() {
+        // Finding H-5: a search or command recalled in another buffer was saved.
+        let mut editor = skip_listed_editor("");
+        let _ = keys(&mut editor, "/abc<CR>:set ts=4<CR>");
+        let _ = keys(&mut editor, ":enew<CR>");
+        assert!(!editor.in_skip_listed_buffer());
+        let _ = keys(&mut editor, "/<Up><CR>:set ts=4<CR>:set sw=2<CR>");
+        let state = editor.saved_state();
+        assert!(
+            state.search_history.iter().all(|e| e.text != "abc"),
+            "{:?}",
+            state.search_history
+        );
+        assert!(
+            state.command_history.iter().all(|e| e.text != "set ts=4"),
+            "{:?}",
+            state.command_history
+        );
+        // What is typed only here is saved.
+        assert!(state.command_history.iter().any(|e| e.text == "set sw=2"));
+    }
+
+    #[test]
+    fn unloading_a_buffer_drops_the_copy_of_its_text_kept_for_searching() {
+        // Finding H-5: only `:bwipeout` dropped it; the text of an unloaded buffer, perhaps of
+        // a skip-listed file, stayed in memory.
+        for (typed, unloaded) in [
+            // 'nohidden': leaving the buffer with `:enew!` unloads it.
+            (":set nohidden<CR>:enew!<CR>", ":set nohidden<CR>:enew!<CR>"),
+            // 'hidden' (the default) keeps it loaded until `:bdelete`.
+            (":enew<CR>", ":enew<CR>:bdelete 1<CR>"),
+        ] {
+            for (keys_typed, emptied) in [(typed, typed == unloaded), (unloaded, true)] {
+                let (mut editor, buffer) = editor_with("one two", 80, 24);
+                let _ = keys(&mut editor, "/two<CR>");
+                assert!(editor.search.texts.total_bytes() > 0);
+                let _ = keys(&mut editor, keys_typed);
+                assert_eq!(
+                    editor.search.texts.total_bytes() == 0,
+                    emptied,
+                    "{keys_typed}"
+                );
+                let loaded =
+                    editor.buffer(buffer).map(Buffer::load_state) == Some(LoadState::Loaded);
+                assert_eq!(loaded, !emptied, "{keys_typed}");
+            }
+        }
+    }
+
+    #[test]
     fn deleting_multibyte_text_while_typing_keeps_the_dot_register_whole() {
         // Regression (3.2): `<BS>`, `<C-w>`, and `<C-u>` took bytes, not characters, off the
         // text typed.
@@ -1304,5 +1455,89 @@ mod m1 {
             selections_set(&keys(&mut editor, "x")),
             [ClipboardSelection::Clipboard]
         );
+    }
+}
+
+/// `+{command}` arguments (`:help -+`).
+mod startup_commands {
+    use super::*;
+
+    fn opened(name: &str) -> (Editor, BufferId) {
+        let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
+        let path = EnvPath::new(name).expect("absolute path");
+        let effects = editor.open(vec![Location::local(path)]);
+        let Some(Effect::LoadFile { buffer, .. }) = effects.first().cloned() else {
+            panic!("opening a file asks to load it");
+        };
+        classify(&mut editor, buffer);
+        (editor, buffer)
+    }
+
+    fn load(editor: &mut Editor, buffer: BufferId, text: &str) {
+        let file = LoadedFile {
+            text: Text::from(text),
+            metadata: FileMetadata {
+                end_of_line: true,
+                ..FileMetadata::default()
+            },
+            bytes: u64::try_from(text.len()).unwrap_or(0),
+        };
+        let _ = editor.handle(Event::Service(ServiceMessage::FileLoaded {
+            buffer,
+            result: Ok(file),
+        }));
+    }
+
+    #[test]
+    fn commands_wait_for_the_first_file_to_be_read() {
+        let (mut editor, buffer) = opened("/s/a.txt");
+        let _ = editor.run_startup_commands(vec!["3".into()]);
+        assert_eq!(cursor(&editor), (0, 0));
+        load(&mut editor, buffer, "one\ntwo\n  three\nfour");
+        assert_eq!(cursor(&editor), (2, 2));
+    }
+
+    #[test]
+    fn a_pattern_argument_goes_to_the_first_matching_line_and_sets_the_last_search() {
+        let (mut editor, buffer) = opened("/s/a.txt");
+        let _ = editor.run_startup_commands(vec!["/t.o".into()]);
+        load(&mut editor, buffer, "one\nx\ntwo\ntoo");
+        assert_eq!(cursor(&editor), (2, 0));
+        let _ = keys(&mut editor, "n");
+        assert_eq!(cursor(&editor), (3, 0));
+    }
+
+    #[test]
+    fn commands_run_after_a_new_file_and_at_once_without_one() {
+        let (mut editor, buffer) = opened("/s/new.txt");
+        let _ = editor.run_startup_commands(vec!["set ts=3".into()]);
+        let _ = editor.handle(Event::Service(ServiceMessage::FileLoaded {
+            buffer,
+            result: Err(LoadFailure {
+                kind: LoadFailureKind::NotFound,
+                detail: String::new(),
+            }),
+        }));
+        let ts = editor
+            .options()
+            .number(OptionId::TabStop, editor.option_context());
+        assert_eq!(ts, 3);
+
+        let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
+        let _ = editor.run_startup_commands(vec!["set ts=5".into()]);
+        let ts = editor
+            .options()
+            .number(OptionId::TabStop, editor.option_context());
+        assert_eq!(ts, 5);
+    }
+
+    #[test]
+    fn a_failing_command_ends_the_list() {
+        let (mut editor, buffer) = opened("/s/a.txt");
+        let _ = editor.run_startup_commands(vec!["$".into(), "/none".into(), "1".into()]);
+        load(&mut editor, buffer, "a\nb\nc");
+        assert_eq!(cursor(&editor), (2, 0));
+        let message = editor.message().map(|m| m.text().to_string());
+        assert_eq!(message.as_deref(), Some("E486: Pattern not found: none"));
     }
 }

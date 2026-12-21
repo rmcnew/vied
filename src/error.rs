@@ -57,9 +57,15 @@ pub enum Error {
     /// Crash-recovery data could not be read or written.
     #[error(transparent)]
     Persist(#[from] crate::persist::PersistError),
+    /// The state file could not be read or written.
+    #[error(transparent)]
+    State(#[from] crate::persist::StateError),
     /// A crash-recovery file is malformed.
     #[error(transparent)]
     Format(#[from] crate::persist::format::FormatError),
+    /// A window could not be split, closed, or moved.
+    #[error(transparent)]
+    Layout(#[from] crate::core::layout::LayoutError),
 }
 
 #[cfg(test)]

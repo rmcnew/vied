@@ -1,0 +1,408 @@
+# Search motions (plan M2.4; :help search-commands, :help search-offset, :help star). The
+# patterns are literals and simple anchors, which mean the same in Vim's dialect and in Perl's.
+
+[[case]]
+name = "slash_finds_the_next_match"
+help = "/"
+before = "|foo bar\nbaz bar"
+keys = "/bar<CR>"
+after = "foo |bar\nbaz bar"
+message = "/bar"
+
+[[case]]
+name = "slash_with_a_count_finds_the_nth_match"
+help = "/"
+before = "|a x x x"
+keys = "3/x<CR>"
+after = "a x x |x"
+
+[[case]]
+name = "slash_skips_the_match_at_the_cursor"
+help = "/"
+before = "|ab ab"
+keys = "/ab<CR>"
+after = "ab |ab"
+
+[[case]]
+name = "slash_skips_matches_overlapping_the_one_at_the_cursor"
+help = "cpo-c"
+before = "|aaa\naaa"
+keys = "/aa<CR>"
+after = "aaa\n|aaa"
+
+[[case]]
+name = "slash_wraps_around_the_end"
+help = "'wrapscan'"
+before = "foo\n|bar"
+keys = "/foo<CR>"
+after = "|foo\nbar"
+message = "search hit BOTTOM, continuing at TOP"
+
+[[case]]
+name = "slash_without_wrapscan_fails_at_the_end"
+help = "E385"
+options = "nows"
+before = "foo\n|bar"
+keys = "/foo<CR>"
+after = "foo\n|bar"
+message = "E385: Search hit BOTTOM without match for: foo"
+
+[[case]]
+name = "slash_fails_when_nothing_matches"
+help = "E486"
+before = "|foo"
+keys = "/zzz<CR>"
+after = "|foo"
+message = "E486: Pattern not found: zzz"
+
+[[case]]
+name = "question_mark_searches_backward"
+help = "?"
+before = "bar foo bar |x"
+keys = "?bar<CR>"
+after = "bar foo |bar x"
+message = "?bar"
+
+[[case]]
+name = "question_mark_wraps_around_the_start"
+help = "?"
+before = "|x\nbar"
+keys = "?bar<CR>"
+after = "x\n|bar"
+message = "search hit TOP, continuing at BOTTOM"
+
+[[case]]
+name = "n_repeats_in_the_same_direction"
+help = "n"
+before = "|a x b x c x"
+keys = "/x<CR>n"
+after = "a x b |x c x"
+
+[[case]]
+name = "big_n_repeats_in_the_other_direction"
+help = "N"
+before = "|a x b x c x"
+keys = "/x<CR>nN"
+after = "a |x b x c x"
+
+[[case]]
+name = "n_after_question_mark_goes_backward"
+help = "n"
+before = "x a x b x |c"
+keys = "?x<CR>n"
+after = "x a |x b x c"
+
+[[case]]
+name = "n_without_a_previous_pattern_fails"
+help = "E35"
+before = "|abc"
+keys = "n"
+after = "|abc"
+message = "E35: No previous regular expression"
+
+[[case]]
+name = "empty_pattern_uses_the_last_one"
+help = "last-pattern"
+before = "|a x b x c x"
+keys = "/x<CR>/<CR>"
+after = "a x b |x c x"
+
+[[case]]
+name = "end_offset_goes_to_the_last_character"
+help = "search-offset"
+before = "|a foobar"
+keys = "/foo/e<CR>"
+after = "a fo|obar"
+
+[[case]]
+name = "end_offset_with_a_count_of_characters"
+help = "search-offset"
+before = "|a foobar"
+keys = "/foo/e+2<CR>"
+after = "a foob|ar"
+
+[[case]]
+name = "start_offset_moves_from_the_start"
+help = "search-offset"
+before = "|a foobar"
+keys = "/foo/s+2<CR>"
+after = "a fo|obar"
+
+[[case]]
+name = "b_offset_moves_back_from_the_start"
+help = "search-offset"
+before = "|a foobar"
+keys = "/foo/b-1<CR>"
+after = "a| foobar"
+
+[[case]]
+name = "line_offset_goes_to_column_one"
+help = "search-offset"
+before = "|a\n  foo\n  bar"
+keys = "/foo/+1<CR>"
+after = "a\n  foo\n|  bar"
+
+[[case]]
+name = "n_keeps_the_offset"
+help = "search-offset"
+before = "|foo foo foo"
+keys = "/foo/e<CR>n"
+after = "foo fo|o foo"
+
+[[case]]
+name = "n_with_an_end_plus_offset_does_not_stick"
+help = "search-offset"
+before = "|foo foo foo"
+keys = "/foo/e+1<CR>n"
+after = "foo foo| foo"
+
+[[case]]
+name = "slash_without_an_offset_clears_it"
+help = "search-offset"
+before = "|foo foo foo"
+keys = "/foo/e<CR>/foo<CR>"
+after = "foo |foo foo"
+
+[[case]]
+name = "slash_slash_keeps_the_pattern_and_takes_a_new_offset"
+help = "//"
+before = "|foo foo foo"
+keys = "/foo<CR>//e<CR>"
+after = "foo fo|o foo"
+
+[[case]]
+name = "semicolon_starts_another_search"
+help = "//;"
+before = "|x a b a b"
+keys = "/a/;/b<CR>"
+after = "x a |b a b"
+
+[[case]]
+name = "d_slash_deletes_up_to_the_match"
+help = "/"
+before = "|one two three"
+keys = "d/thr<CR>"
+after = "|three"
+
+[[case]]
+name = "d_slash_with_end_offset_is_inclusive"
+help = "search-offset"
+before = "|one two three"
+keys = "d/two/e<CR>"
+after = "| three"
+
+[[case]]
+name = "d_slash_with_line_offset_is_linewise"
+help = "search-offset"
+before = "|a\nb\nc\nd"
+keys = "d/c/-1<CR>"
+after = "|c\nd"
+
+[[case]]
+name = "dot_repeats_a_delete_to_a_search"
+help = "."
+before = "|xa ya za"
+keys = "d/a<CR>l."
+after = "a|a za"
+
+[[case]]
+name = "escape_abandons_the_search"
+help = "/"
+before = "|a b"
+keys = "/b<Esc>"
+after = "|a b"
+
+[[case]]
+name = "visual_search_extends_the_selection"
+help = "v_/"
+before = "|abc def ghi"
+keys = "v/gh<CR>d"
+after = "|hi"
+
+[[case]]
+name = "star_searches_for_the_word_under_the_cursor"
+help = "star"
+before = "|foo bar foo foobar"
+keys = "*"
+after = "foo bar |foo foobar"
+
+[[case]]
+name = "star_matches_whole_words_only"
+help = "star"
+before = "|foo foobar foo"
+keys = "*"
+after = "foo foobar |foo"
+
+[[case]]
+name = "g_star_matches_inside_words"
+help = "gstar"
+before = "|foo foobar foo"
+keys = "g*"
+after = "foo |foobar foo"
+
+[[case]]
+name = "star_from_the_middle_of_a_word"
+help = "star"
+before = "fo|o bar foo"
+keys = "*"
+after = "foo bar |foo"
+
+[[case]]
+name = "star_takes_the_next_word_after_blanks"
+help = "star"
+before = "|  foo x foo"
+keys = "*"
+after = "  foo x |foo"
+
+[[case]]
+name = "hash_searches_backward_for_the_word"
+help = "#"
+before = "foo bar foo |foo"
+keys = "#"
+after = "foo bar |foo foo"
+
+[[case]]
+name = "star_then_n"
+help = "star"
+before = "|a b a c a"
+keys = "*n"
+after = "a b a c |a"
+
+[[case]]
+name = "star_on_punctuation_takes_the_next_word"
+help = "star"
+before = "|.. x .. y x"
+keys = "*"
+after = ".. x .. y |x"
+
+[[case]]
+name = "star_without_a_word_searches_for_the_text_literally"
+help = "star"
+before = "x |.. .."
+keys = "*"
+after = "x .. |.."
+
+
+[[case]]
+name = "star_on_an_empty_line_fails"
+help = "E348"
+before = "a\n|\nb"
+keys = "*"
+after = "a\n|\nb"
+message = "E348: No string under cursor"
+
+[[case]]
+name = "star_is_a_jump"
+help = "jump-motions"
+before = "|a b a"
+keys = "*<C-o>"
+after = "|a b a"
+
+[[case]]
+name = "gd_goes_to_the_first_use_in_the_function"
+help = "gd"
+before = "int x;\n\nint f()\n{\n    int y = 1;\n    return |y;\n}"
+keys = "gd"
+after = "int x;\n\nint f()\n{\n    int |y = 1;\n    return y;\n}"
+
+[[case]]
+name = "big_gd_goes_to_the_first_use_in_the_file"
+help = "gD"
+before = "int x;\n\nint f()\n{\n    return |x;\n}"
+keys = "gD"
+after = "int |x;\n\nint f()\n{\n    return x;\n}"
+
+[[case]]
+name = "gd_skips_comment_lines"
+help = "gd"
+before = "\nf()\n{\n    // y here\n    int y;\n    |y = 2;\n}"
+keys = "gd"
+after = "\nf()\n{\n    // y here\n    int |y;\n    y = 2;\n}"
+
+[[case]]
+name = "search_ignores_case_with_ignorecase"
+help = "'ignorecase'"
+options = "ic"
+before = "|x FOO"
+keys = "/foo<CR>"
+after = "x |FOO"
+
+[[case]]
+name = "smartcase_with_uppercase_is_case_sensitive"
+help = "'smartcase'"
+options = "ic scs"
+before = "|x foo Foo"
+keys = "/Foo<CR>"
+after = "x foo |Foo"
+
+[[case]]
+name = "star_does_not_use_smartcase"
+help = "'smartcase'"
+options = "ic scs"
+before = "|Foo foo"
+keys = "*"
+after = "Foo |foo"
+
+[[case]]
+name = "caret_dollar_finds_an_empty_line"
+help = "/^"
+before = "|a\nb\n\nc"
+keys = "/^$<CR>"
+after = "a\nb\n|\nc"
+
+[[case]]
+name = "dollar_from_the_last_character_goes_to_the_next_line"
+help = "/$"
+before = "a|b\ncd"
+keys = "/$<CR>"
+after = "ab\nc|d"
+
+[[case]]
+name = "search_register_holds_the_last_pattern"
+help = "quote/"
+before = "|a b"
+keys = "/b<CR>"
+after = "a |b"
+registers = { "/" = "b" }
+
+[[case]]
+name = "pattern_address_goes_to_the_next_matching_line"
+help = ":/"
+before = "|x\nfoo\nbar\nfoo"
+keys = ":/foo/<CR>"
+after = "x\n|foo\nbar\nfoo"
+
+[[case]]
+name = "pattern_address_does_not_match_the_current_line"
+help = ":/"
+before = "|foo\nbar\nfoo"
+keys = ":/foo/<CR>"
+after = "foo\nbar\n|foo"
+
+[[case]]
+name = "backward_pattern_address"
+help = ":?"
+before = "foo\nbar\n|foo"
+keys = ":?foo?<CR>"
+after = "|foo\nbar\nfoo"
+
+[[case]]
+name = "pattern_range_deletes_between_matches"
+help = ":/"
+before = "|a\nstart\nb\nend\nc"
+keys = ":/start/,/end/d<CR>"
+after = "a\n|c"
+
+[[case]]
+name = "pattern_address_sets_the_last_pattern"
+help = ":/"
+before = "|x\nfoo\nfoo\nfoo"
+keys = ":/foo/<CR>n"
+after = "x\nfoo\n|foo\nfoo"
+
+[[case]]
+name = "slash_address_uses_the_last_pattern"
+help = ":\\/"
+before = "|a\nb\na\nb"
+keys = "/b<CR>gg:\\/d<CR>"
+after = "a\n|a\nb"

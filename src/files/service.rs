@@ -14,12 +14,13 @@ use super::decode::DecodeOptions;
 use super::load::{LoadOptions, load_with};
 use super::watch::{self, Activity, Watches};
 use super::write::{WriteConfig, check_file, write_file};
-use crate::core::buffer::{BufferId, Fingerprint};
+use crate::core::buffer::{BufferId, Encoding, Fingerprint};
 use crate::core::event::{
-    LoadFailure, LoadFailureKind, ServiceMessage, WriteFailure, WriteRequest,
+    ConfigUpdate, DirectoryCheck, ListedEntry, LoadFailure, LoadFailureKind, ServiceMessage,
+    WriteFailure, WriteRequest,
 };
-use crate::core::location::{EnvId, Location};
-use crate::env::{EnvHandle, EnvResolver};
+use crate::core::location::{EnvId, EnvPath, Location};
+use crate::env::{EnvHandle, EnvResolver, FileKind};
 use crate::persist::SkipList;
 
 /// How many link targets of watched files wait for the service loop.
@@ -39,6 +40,8 @@ pub enum FileRequest {
         location: Location,
         /// Read it byte for byte.
         binary: bool,
+        /// Decode it with this encoding instead of detecting one.
+        encoding: Option<Encoding>,
     },
     /// Write a buffer to a file.
     Write(Box<WriteRequest>),
@@ -63,7 +66,34 @@ pub enum FileRequest {
         /// The buffer.
         buffer: BufferId,
     },
+    /// Check a buffer's file against the skip list, after the buffer was renamed.
+    Classify {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its file.
+        location: Location,
+    },
+    /// Check that a directory exists (`:cd`).
+    CheckDirectory {
+        /// The directory.
+        location: Location,
+    },
+    /// Read the configuration file again (`:Config reload`).
+    LoadConfig {
+        /// The configuration file, in the local environment.
+        path: EnvPath,
+    },
+    /// List a directory, for completion.
+    ListDirectory {
+        /// The request's id.
+        id: u64,
+        /// The directory.
+        location: Location,
+    },
 }
+
+/// The most entries a directory listed for completion gives.
+const MAX_LISTED: usize = 10_000;
 
 /// How the file service reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,7 +229,15 @@ async fn serve(
             buffer,
             location,
             binary,
-        } => load_one(buffer, &location, binary, results, envs, config, cancel).await,
+            encoding,
+        } => {
+            let decode = DecodeOptions {
+                binary,
+                encoding,
+                ..DecodeOptions::default()
+            };
+            load_one(buffer, &location, decode, results, envs, config, cancel).await
+        }
         FileRequest::Write(mut request) => {
             let result = match envs.resolve(request.location.env) {
                 Some(env) => {
@@ -238,14 +276,89 @@ async fn serve(
                 check_file(&env, &location.path, &expected, config.write.hash_limit).await?;
             Some(ServiceMessage::FileChanged { buffer, change })
         }
+        FileRequest::Classify { buffer, location } => {
+            match envs.resolve(location.env) {
+                Some(env) => {
+                    let _ = classify(&env, &location, buffer, results, config).await;
+                }
+                None => unclassifiable(&location, buffer, results).await,
+            }
+            None
+        }
+        FileRequest::CheckDirectory { location } => {
+            let check = match envs.resolve(location.env) {
+                Some(env) => check_directory(&env, &location.path).await,
+                None => DirectoryCheck::Missing,
+            };
+            Some(ServiceMessage::DirectoryChecked { location, check })
+        }
+        FileRequest::ListDirectory { id, location } => {
+            let entries = match envs.resolve(location.env) {
+                Some(env) => list_directory(&env, &location.path).await,
+                None => None,
+            };
+            Some(ServiceMessage::DirectoryListed { id, entries })
+        }
+        FileRequest::LoadConfig { path } => {
+            let (config, errors) = match envs.resolve(EnvId::Local) {
+                Some(env) => crate::config::load(&env, &path).await,
+                None => (crate::config::Config::default(), Vec::new()),
+            };
+            for error in &errors {
+                tracing::warn!(%error, "configuration error");
+            }
+            Some(ServiceMessage::ConfigLoaded(ConfigUpdate {
+                options: config.editor_options,
+                leader: config.leader,
+                mappings: config.mappings,
+                errors: errors.iter().map(ToString::to_string).collect(),
+            }))
+        }
         FileRequest::Watch { .. } | FileRequest::Unwatch { .. } => None,
+    }
+}
+
+/// The entries of a directory whose names are UTF-8, at most [`MAX_LISTED`], telling
+/// directories and links to them apart.
+async fn list_directory(env: &EnvHandle, path: &EnvPath) -> Option<Vec<ListedEntry>> {
+    let entries = env.read_dir(path).await.ok()?;
+    let mut listed = Vec::new();
+    for entry in entries.into_iter().take(MAX_LISTED) {
+        let Ok(name) = String::from_utf8(entry.name) else {
+            continue;
+        };
+        let directory = match entry.kind {
+            FileKind::Directory => true,
+            FileKind::Symlink => match path.join(name.as_bytes()) {
+                Ok(target) => env
+                    .stat(&target)
+                    .await
+                    .is_ok_and(|stat| stat.kind == FileKind::Directory),
+                Err(_) => false,
+            },
+            FileKind::File | FileKind::Other => false,
+        };
+        listed.push(ListedEntry { name, directory });
+    }
+    Some(listed)
+}
+
+/// What a path named in `:cd` is: a directory, with its canonical path, or not.
+async fn check_directory(env: &EnvHandle, path: &EnvPath) -> DirectoryCheck {
+    match env.stat(path).await {
+        Ok(stat) if stat.kind == FileKind::Directory => match env.canonicalize(path).await {
+            Ok(canonical) => DirectoryCheck::Directory(canonical),
+            Err(_) => DirectoryCheck::Directory(path.clone()),
+        },
+        Ok(_) => DirectoryCheck::NotADirectory,
+        Err(_) => DirectoryCheck::Missing,
     }
 }
 
 async fn load_one(
     buffer: BufferId,
     location: &Location,
-    binary: bool,
+    decode: DecodeOptions,
     results: &mpsc::Sender<ServiceMessage>,
     envs: &dyn EnvResolver,
     config: &ServiceConfig,
@@ -272,10 +385,7 @@ async fn load_one(
     let options = LoadOptions {
         max_size: config.max_file_size,
         hash_limit: config.write.hash_limit,
-        decode: DecodeOptions {
-            binary,
-            ..DecodeOptions::default()
-        },
+        decode,
     };
     match load_with(&env, &location.path, &options, &progress, cancel).await {
         Ok(file) => Some(ServiceMessage::FileLoaded {

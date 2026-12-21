@@ -26,6 +26,9 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// restored.
 const LEAVE_ALTERNATE_SCREEN: &str = "\u{1b}[?1049l";
 
+/// The escape sequence that enters the alternate screen.
+const ENTER_ALTERNATE_SCREEN: &str = "\u{1b}[?1049h";
+
 /// The screen contents, rebuilt from the output stream.
 ///
 /// ratatui writes only the cells that change and moves the cursor over the others, so the raw
@@ -192,6 +195,41 @@ impl Vied {
         Ok(())
     }
 
+    /// Waits until the output holds `needle` at least `count` times.
+    fn wait_for_output(&self, needle: &str, count: usize) -> Result<(), Box<dyn Error>> {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            if self.output().matches(needle).count() >= count {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(format!("timed out waiting for {needle:?} {count} times").into())
+    }
+
+    /// Waits until vied has taken the terminal back for the `count`th time after handing it
+    /// over: it entered the alternate screen again and cleared it, which it does after dropping
+    /// the input typed meanwhile, so keys typed from now on reach it.
+    fn wait_for_reclaim(&self, count: usize) -> Result<(), Box<dyn Error>> {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            let output = self.output();
+            let reclaimed = output
+                .match_indices(ENTER_ALTERNATE_SCREEN)
+                .nth(count)
+                .is_some_and(|(at, _)| output[at..].contains("\u{1b}[2J"));
+            if reclaimed {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(format!(
+            "vied did not take the terminal back; screen:\n{}",
+            self.screen().join("\n")
+        )
+        .into())
+    }
+
     /// Sends a signal (`TERM`, `HUP`, `KILL`) to vied.
     fn signal(&self, name: &str) -> Result<(), Box<dyn Error>> {
         let pid = self.child.process_id().ok_or("no process id")?;
@@ -351,6 +389,83 @@ fn clean_skips_the_configuration() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn history_is_kept_for_the_next_session_unless_clean() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    const UP: &str = "\u{1b}[A";
+    // CTRL-C leaves the command line: Esc followed at once by `:` would read as Alt-`:`.
+    let home = home_with_file("f.txt", "hello\n")?;
+    let state = home.path().join("state/vied/state.json");
+    // The test's file is in the temporary directory, on the skip list: nothing typed while it
+    // is edited is saved (G26).
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("hello")?;
+    vied.type_keys(":set ts=4\r:q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    let home = vied.into_home()?;
+    let saved = std::fs::read_to_string(&state)?;
+    assert!(!saved.contains("ts=4"), "{saved}");
+
+    let config_dir = home.path().join("config/vied");
+    std::fs::create_dir_all(&config_dir)?;
+    std::fs::write(config_dir.join("config.toml"), "[persist]\nskip = []\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("hello")?;
+    vied.type_keys(":set ts=4\r/hel\r:q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    let home = vied.into_home()?;
+    let saved = std::fs::read_to_string(&state)?;
+    assert!(saved.contains(r#""text":"set ts=4""#), "{saved}");
+    assert!(saved.contains(r#""text":"hel","separator":"/""#), "{saved}");
+    assert_eq!(
+        std::fs::metadata(&state)?.permissions().mode() & 0o777,
+        0o600
+    );
+
+    // `--clean` neither reads nor writes it.
+    let mut vied = Vied::start(home, &["--clean", "f.txt"], false)?;
+    vied.wait_for("hello")?;
+    vied.type_keys(":set sw=2\r")?;
+    std::thread::sleep(Duration::from_millis(300));
+    vied.type_keys(&format!(":{UP}{UP}"))?;
+    vied.wait_for(":set sw=2")?;
+    vied.type_keys("\u{3}")?;
+    vied.type_keys(":q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    let home = vied.into_home()?;
+    assert_eq!(std::fs::read_to_string(&state)?, saved);
+
+    // The next session recalls the lines of the first.
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("hello")?;
+    // The file is read in the background.
+    std::thread::sleep(Duration::from_millis(300));
+    vied.type_keys(&format!(":{UP}{UP}"))?;
+    vied.wait_for(":set ts=4")?;
+    vied.type_keys("\u{3}")?;
+    vied.type_keys(&format!("/{UP}"))?;
+    vied.wait_for("/hel")?;
+    vied.type_keys("\u{3}")?;
+    vied.type_keys(":q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
+fn plus_arguments_run_after_the_file_is_read() -> Result<(), Box<dyn Error>> {
+    let home = home_with_file("hundred.txt", &numbered(100))?;
+    let mut vied = Vied::start(home, &["+/row4.", "hundred.txt", "+set ts=3"], false)?;
+    // `row4` alone does not match: the first match is on line 40.
+    vied.wait_for("40,1")?;
+    vied.type_keys(":set ts?\r")?;
+    vied.wait_for("tabstop=3")?;
+    vied.type_keys("n")?;
+    vied.wait_for("41,1")?;
+    vied.type_keys(":q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
 fn missing_files_open_as_new() -> Result<(), Box<dyn Error>> {
     let home = tempfile::tempdir()?;
     let path = home.path().join("new.txt");
@@ -439,6 +554,106 @@ fn a_file_changed_by_another_program_is_read_again() -> Result<(), Box<dyn Error
 
 /// The recovery directories of a test's home: files under the system's temporary directory
 /// are on the skip list, so theirs are in the runtime directory.
+#[test]
+fn a_shell_command_gets_the_terminal_and_the_keys_typed_for_it() -> Result<(), Box<dyn Error>> {
+    // Plan M2.10: the child reads the keys, not vied's input task.
+    let home = home_with_file("f.txt", "hello\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("hello")?;
+    vied.type_keys(":set shell=/bin/sh\r")?;
+    vied.type_keys(":!read x && echo got-$x && exit 3\r")?;
+    // Once vied has left the alternate screen, its input task has stopped.
+    vied.wait_for_output(LEAVE_ALTERNATE_SCREEN, 1)?;
+    vied.type_keys("typed\r")?;
+    // The screen model does not scroll, so the command's lines are looked for in the output.
+    vied.wait_for_output("\r\ngot-typed\r\n", 1)?;
+    vied.wait_for_output("shell returned 3", 1)?;
+    vied.wait_for_output("Press ENTER or type command to continue", 1)?;
+    vied.type_keys("\r")?;
+    vied.wait_for_reclaim(1)?;
+    vied.type_keys(":set ts?\r")?;
+    vied.wait_for("tabstop=8")?;
+    // The buffer is unchanged, so `:q` quits.
+    vied.type_keys(":q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_signal_ends_vied_while_a_command_has_the_terminal() -> Result<(), Box<dyn Error>> {
+    // Finding H-3: SIGTERM and SIGHUP were not read until the command ended and a key was
+    // typed at the prompt.
+    for (signal, command, wait) in [
+        ("TERM", ":!sleep 600\r", LEAVE_ALTERNATE_SCREEN),
+        ("HUP", ":!true\r", "Press ENTER or type command to continue"),
+    ] {
+        let home = home_with_file("f.txt", "hello\n")?;
+        let mut vied = Vied::start(home, &["f.txt"], false)?;
+        vied.wait_for("hello")?;
+        vied.type_keys(":set shell=/bin/sh\r")?;
+        vied.type_keys(command)?;
+        vied.wait_for_output(wait, 1)?;
+        vied.signal(signal)?;
+        assert_eq!(vied.wait_exit()?, 1, "after SIG{signal}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_typed_at_the_prompt_is_a_command() -> Result<(), Box<dyn Error>> {
+    let home = home_with_file("f.txt", "hello\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("hello")?;
+    vied.type_keys(":set shell=/bin/sh\r:!true\r")?;
+    vied.wait_for_output("Press ENTER or type command to continue", 1)?;
+    vied.type_keys(":")?;
+    vied.wait_for_reclaim(1)?;
+    vied.type_keys("q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
+fn ctrl_z_hands_the_terminal_back_and_vied_resumes() -> Result<(), Box<dyn Error>> {
+    let home = home_with_file("f.txt", "hello\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("hello")?;
+    vied.type_keys("\u{1a}")?;
+    vied.wait_for_output(LEAVE_ALTERNATE_SCREEN, 1)?;
+    // The harness's process group has no job control, so the system may discard the stop
+    // signal; SIGCONT continues vied if it did stop.
+    std::thread::sleep(Duration::from_millis(200));
+    vied.signal("CONT")?;
+    vied.wait_for_reclaim(1)?;
+    vied.wait_for("hello")?;
+    vied.type_keys(":set ts?\r")?;
+    vied.wait_for("tabstop=8")?;
+    vied.type_keys(":q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_filter_replaces_lines_with_the_output_of_a_real_command() -> Result<(), Box<dyn Error>> {
+    let home = home_with_file("f.txt", "c\nb\na\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("f.txt")?;
+    vied.type_keys(":set shell=/bin/sh\r:%!sort\r")?;
+    vied.wait_for("3 lines filtered")?;
+    let screen = vied.screen();
+    assert_eq!(
+        [
+            screen[0].trim_end(),
+            screen[1].trim_end(),
+            screen[2].trim_end()
+        ],
+        ["a", "b", "c"]
+    );
+    vied.type_keys(":q!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
 fn recovery_dirs(home: &Path) -> Vec<std::path::PathBuf> {
     ["state/vied/recovery", "runtime/vied/recovery"]
         .iter()

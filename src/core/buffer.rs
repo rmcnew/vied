@@ -10,7 +10,7 @@ use crate::core::edit::VisualKind;
 use crate::core::event::JournalRecord;
 use crate::core::location::Location;
 use crate::core::marks::BufferMarks;
-use crate::core::options::LocalOptions;
+use crate::core::options::{LocalOptions, OptionId, OptionValue};
 use crate::core::text::{ChangeSet, Position, Text, TextError, Transaction};
 use crate::core::undo::UndoTree;
 use crate::core::violation;
@@ -57,6 +57,8 @@ pub enum BufferKind {
     File,
     /// A buffer with no file (`[No Name]`).
     Scratch,
+    /// A help page (`:help help-buffer-options`): unlisted, and not modifiable.
+    Help,
 }
 
 /// A character encoding of a file (design §5.6).
@@ -74,6 +76,98 @@ pub enum Encoding {
     /// Another encoding that the file service supports, by its canonical name (for
     /// `:e ++enc`).
     Named(&'static str),
+}
+
+/// The items of 'iskeyword' in a help buffer, as in Vim's help files: every printable ASCII
+/// character but `*`, `|`, and `"`, which surround tags, links, and examples.
+const HELP_KEYWORD: &[&str] = &["!-~", "^*", "^|", "^\"", "192-255"];
+
+/// The encodings the file service supports by name, with the names Vim and the WHATWG
+/// Encoding Standard give them, for [`Encoding::from_name`].
+const NAMED_ENCODINGS: &[(&str, &str)] = &[
+    ("ibm866", "IBM866"),
+    ("cp866", "IBM866"),
+    ("iso-8859-2", "ISO-8859-2"),
+    ("latin2", "ISO-8859-2"),
+    ("iso-8859-3", "ISO-8859-3"),
+    ("iso-8859-4", "ISO-8859-4"),
+    ("iso-8859-5", "ISO-8859-5"),
+    ("iso-8859-6", "ISO-8859-6"),
+    ("iso-8859-7", "ISO-8859-7"),
+    ("iso-8859-8", "ISO-8859-8"),
+    ("iso-8859-8-i", "ISO-8859-8-I"),
+    ("iso-8859-10", "ISO-8859-10"),
+    ("iso-8859-13", "ISO-8859-13"),
+    ("iso-8859-14", "ISO-8859-14"),
+    ("iso-8859-15", "ISO-8859-15"),
+    ("latin9", "ISO-8859-15"),
+    ("iso-8859-16", "ISO-8859-16"),
+    ("koi8-r", "KOI8-R"),
+    ("koi8-u", "KOI8-U"),
+    ("macintosh", "macintosh"),
+    ("macroman", "macintosh"),
+    ("windows-874", "windows-874"),
+    ("cp874", "windows-874"),
+    ("windows-1250", "windows-1250"),
+    ("cp1250", "windows-1250"),
+    ("windows-1251", "windows-1251"),
+    ("cp1251", "windows-1251"),
+    ("windows-1252", "windows-1252"),
+    ("cp1252", "windows-1252"),
+    ("windows-1253", "windows-1253"),
+    ("cp1253", "windows-1253"),
+    ("windows-1254", "windows-1254"),
+    ("cp1254", "windows-1254"),
+    ("windows-1255", "windows-1255"),
+    ("cp1255", "windows-1255"),
+    ("windows-1256", "windows-1256"),
+    ("cp1256", "windows-1256"),
+    ("windows-1257", "windows-1257"),
+    ("cp1257", "windows-1257"),
+    ("windows-1258", "windows-1258"),
+    ("cp1258", "windows-1258"),
+    ("x-mac-cyrillic", "x-mac-cyrillic"),
+    ("gbk", "GBK"),
+    ("cp936", "GBK"),
+    ("gb18030", "gb18030"),
+    ("big5", "Big5"),
+    ("cp950", "Big5"),
+    ("euc-jp", "EUC-JP"),
+    ("iso-2022-jp", "ISO-2022-JP"),
+    ("shift_jis", "Shift_JIS"),
+    ("sjis", "Shift_JIS"),
+    ("cp932", "Shift_JIS"),
+    ("euc-kr", "EUC-KR"),
+    ("cp949", "EUC-KR"),
+];
+
+impl Encoding {
+    /// Finds an encoding by a name Vim or the WHATWG Encoding Standard gives it, ignoring
+    /// case (`:e ++enc=latin1`, `:set fileencoding=cp1252`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::core::buffer::Encoding;
+    ///
+    /// assert_eq!(Encoding::from_name("UTF8"), Some(Encoding::Utf8));
+    /// assert_eq!(Encoding::from_name("cp1252"), Some(Encoding::Named("windows-1252")));
+    /// assert_eq!(Encoding::from_name("klingon"), None);
+    /// ```
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Encoding> {
+        let name = name.trim().to_ascii_lowercase();
+        Some(match name.as_str() {
+            "utf-8" | "utf8" => Encoding::Utf8,
+            "latin1" | "latin-1" | "iso-8859-1" | "iso8859-1" => Encoding::Latin1,
+            "utf-16le" | "utf16le" | "ucs-2le" => Encoding::Utf16Le,
+            "utf-16" | "utf16" | "utf-16be" | "utf16be" | "ucs-2" | "ucs-2be" => Encoding::Utf16Be,
+            other => {
+                let (_, canonical) = NAMED_ENCODINGS.iter().find(|(n, _)| *n == other)?;
+                Encoding::Named(canonical)
+            }
+        })
+    }
 }
 
 impl fmt::Display for Encoding {
@@ -214,12 +308,26 @@ pub struct Buffer {
     seen: Option<Fingerprint>,
     /// W10 was shown for this buffer.
     readonly_warned: bool,
+    /// The buffer was given another file's name with `:file`, and that file has not been
+    /// read or written since (Vim's `BF_NOTEDITED`, shown as `[Not edited]`).
+    not_edited: bool,
+    /// Recovery data was found while another buffer was current; the user is asked about it
+    /// when a window showing this buffer is entered.
+    recovery_unasked: bool,
     /// Transactions applied since the editor last collected them for the edit journal.
     journal: Vec<JournalRecord>,
     /// The sequence number of the last transaction applied.
     journal_seq: u64,
     /// Crash recovery cannot protect the buffer's edits (shown as `[unprotected]`).
     unprotected: bool,
+    /// The buffer number (`:help :ls`); 0 until the editor gives it one.
+    number: usize,
+    /// The buffer is in the buffer list (`:help unlisted-buffer`).
+    listed: bool,
+    /// Where the cursor was when a window last left the buffer (`:help '"`).
+    last_cursor: Option<Position>,
+    /// For a help buffer, the index of its page in the help and the page's name.
+    help: Option<(usize, String)>,
 }
 
 impl Buffer {
@@ -245,11 +353,77 @@ impl Buffer {
             skip_listed: false,
             classified: false,
             seen: None,
+            not_edited: false,
+            recovery_unasked: false,
             readonly_warned: false,
             journal: Vec::new(),
             journal_seq: 0,
             unprotected: false,
+            number: 0,
+            listed: true,
+            last_cursor: None,
+            help: None,
         }
+    }
+
+    /// Makes the buffer show help page `page`, named `name`, with the rendered `text`
+    /// (`:help help-buffer-options`): unlisted, with 'modifiable' off and 'readonly' on, and
+    /// with Vim's 'iskeyword' for help, so that `CTRL-]` takes a subject such as `:set` whole.
+    pub(crate) fn set_help(&mut self, page: usize, name: &str, text: Text) {
+        self.kind = BufferKind::Help;
+        self.help = Some((page, name.to_string()));
+        self.text = text;
+        self.revision = self.revision.next();
+        self.listed = false;
+        for (id, value) in [
+            (OptionId::Modifiable, OptionValue::Bool(false)),
+            (OptionId::ReadOnly, OptionValue::Bool(true)),
+            (
+                OptionId::IsKeyword,
+                OptionValue::StringList(HELP_KEYWORD.iter().map(|s| s.to_string()).collect()),
+            ),
+        ] {
+            let _ = self.options.set(id, value);
+        }
+    }
+
+    /// Returns the index of the help page a help buffer shows.
+    #[must_use]
+    pub fn help_page(&self) -> Option<usize> {
+        self.help.as_ref().map(|(page, _)| *page)
+    }
+
+    /// Returns the buffer number (`:help :ls`).
+    #[must_use]
+    pub fn number(&self) -> usize {
+        self.number
+    }
+
+    /// Sets the buffer number.
+    pub(crate) fn set_number(&mut self, number: usize) {
+        self.number = number;
+    }
+
+    /// Returns `true` if the buffer is in the buffer list (`:help unlisted-buffer`).
+    #[must_use]
+    pub fn is_listed(&self) -> bool {
+        self.listed
+    }
+
+    /// Adds the buffer to the buffer list or takes it out.
+    pub(crate) fn set_listed(&mut self, listed: bool) {
+        self.listed = listed;
+    }
+
+    /// Returns where the cursor was when a window last left the buffer.
+    #[must_use]
+    pub fn last_cursor(&self) -> Option<Position> {
+        self.last_cursor
+    }
+
+    /// Remembers where the cursor was when a window left the buffer.
+    pub(crate) fn set_last_cursor(&mut self, position: Position) {
+        self.last_cursor = Some(position);
     }
 
     /// Applies `transaction` to the text and returns the resulting change set. The caller
@@ -314,10 +488,27 @@ impl Buffer {
         self.unprotected = unprotected;
     }
 
-    /// Returns `true` if the text differs from the file as last read or written.
+    /// Returns `true` if the text differs from the file as last read or written, or would be
+    /// written in another format: Vim counts a changed 'fileformat' or 'fileencoding' as a
+    /// change (`file_ff_differs()`).
     #[must_use]
     pub fn is_modified(&self) -> bool {
-        self.undo.is_modified()
+        self.undo.is_modified() || self.format_changed()
+    }
+
+    /// Returns `true` if 'fileformat' or 'fileencoding' differs from the file as last read or
+    /// written.
+    fn format_changed(&self) -> bool {
+        if self.load != LoadState::Loaded {
+            return false;
+        }
+        let differs = |id: OptionId, current: String| match self.options.get(id) {
+            Some(OptionValue::String(value)) => !value.is_empty() && *value != current,
+            _ => false,
+        };
+        differs(OptionId::FileFormat, self.file.line_ending.to_string())
+            || (!self.file.binary
+                && differs(OptionId::FileEncoding, self.file.encoding.to_string()))
     }
 
     /// Returns the undo tree.
@@ -443,12 +634,15 @@ impl Buffer {
         &mut self.options
     }
 
-    /// Returns a name for messages and the status line: the path, or `[No Name]`.
+    /// Returns a name for messages and the status line: the path, the name of a help page,
+    /// or `[No Name]`.
     #[must_use]
     pub fn display_name(&self) -> String {
-        self.location
-            .as_ref()
-            .map_or_else(|| "[No Name]".to_string(), ToString::to_string)
+        match (&self.location, &self.help) {
+            (Some(location), _) => location.to_string(),
+            (None, Some((_, name))) => name.clone(),
+            (None, None) => "[No Name]".to_string(),
+        }
     }
 
     /// Replaces the text with a file's contents after reading it, starting a new undo history
@@ -463,6 +657,7 @@ impl Buffer {
         self.last_visual = None;
         self.seen = file.fingerprint;
         self.readonly_warned = false;
+        self.not_edited = false;
         // The text was replaced wholesale; a journal starts again from a snapshot.
         self.journal.clear();
     }
@@ -471,6 +666,38 @@ impl Buffer {
     pub(crate) fn set_file(&mut self, file: FileMetadata) {
         self.file = file;
         self.seen = file.fingerprint;
+        self.not_edited = false;
+    }
+
+    /// Gives the buffer another file's name (`:file {name}`): the file it was read from is no
+    /// longer its file, so nothing is known about the new one until it is read or written,
+    /// and writing it needs `!` if it exists (Vim's `BF_NOTEDITED`).
+    pub(crate) fn rename(&mut self, location: Location) {
+        if self.location.as_ref() == Some(&location) {
+            return;
+        }
+        self.set_location(location);
+        self.file.fingerprint = None;
+        self.seen = None;
+        self.not_edited = true;
+    }
+
+    /// Records that recovery data was found for the buffer while another one was current.
+    pub(crate) fn set_recovery_unasked(&mut self, unasked: bool) {
+        self.recovery_unasked = unasked;
+    }
+
+    /// Returns whether recovery data found for the buffer waits to be asked about, and
+    /// forgets it.
+    pub(crate) fn take_recovery_unasked(&mut self) -> bool {
+        std::mem::take(&mut self.recovery_unasked)
+    }
+
+    /// Returns `true` if the buffer was given another file's name with `:file` and that file
+    /// has not been read or written since.
+    #[must_use]
+    pub fn is_not_edited(&self) -> bool {
+        self.not_edited
     }
 
     /// Gives the buffer a file, as `:w {file}` does for a buffer without one. The new file is

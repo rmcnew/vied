@@ -65,6 +65,22 @@ fn startup_errors_show_control_characters_visibly() -> std::io::Result<()> {
 }
 
 #[test]
+fn too_many_plus_commands_are_refused_before_anything_is_created() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let args: Vec<String> = (0..11).map(|n| format!("+{n}")).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run_vied(home.path(), &args, &[])?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "vied: too many \"+command\" arguments (at most 10)\n"
+    );
+    assert!(!home.path().join("state").exists());
+    Ok(())
+}
+
+#[test]
 fn help_and_version_still_go_to_standard_output() -> std::io::Result<()> {
     let home = tempfile::tempdir()?;
     for flag in ["--help", "--version"] {
