@@ -1,0 +1,28 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+# entry                                 
+def f(a: int) -> str:                   
+    """Doc."""                          
+    return f"v{a}" + 'x'                
+class C: pass                           
+~                                       
+ NORMAL /s.py        1,1            All 
+"/s.py" 5L, 83B                         
+cursor: 0,0
+aaaaaaa.................................
+bbb.c....ddd..bb.ddd....................
+....eeeeeeeeee..........................
+....bbbbbb.eeef.fe.b.eee................
+bbbbb.e..bbbb...........................
+a.......................................
+gggggggggggggggggggggggggggggggggggggggg
+........................................
+a: fg Blue bg Reset NONE
+b: fg Yellow bg Reset NONE
+c: fg Cyan bg Reset NONE
+d: fg Green bg Reset NONE
+e: fg Red bg Reset NONE
+f: fg Magenta bg Reset NONE
+g: fg Reset bg Reset BOLD | REVERSED

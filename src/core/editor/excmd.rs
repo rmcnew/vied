@@ -428,6 +428,10 @@ impl Editor {
             CommandId::File => self.ex_file(&call),
             CommandId::Checktime => self.ex_checktime(),
             CommandId::Config => self.ex_config(&call),
+            CommandId::Tree => self.ex_tree(&call),
+            CommandId::Pick => self.ex_pick(&call),
+            CommandId::Colorscheme => self.ex_colorscheme(&call),
+            CommandId::MatchParen(on) => self.set_matchparen(on),
             CommandId::Recover => {
                 if let Ok(file) = self.ex_file_arg(&call) {
                     self.recover_command(bang, file.as_deref());

@@ -9,7 +9,11 @@ commands for editing, searching (`/`, `?`, `:s`, `:g`, `:sort`, `:normal`), opti
 mappings, windows, tab pages, buffers, and shell commands and filters (`:!`, `:r !`, `!`),
 with command-line history (kept between sessions) and completion, and a `:help` that
 documents all of them. It saves files safely, notices when another program changes them, and
-journals every edit for crash recovery. The rest of the planned features are described in the
+journals every edit for crash recovery. It highlights twenty languages with tree-sitter, in
+dark, light, or 16-color themes, has a configurable status line, line numbers, a sign column,
+and the mouse, and adds a file tree (`:Tree`, `<Leader>e`) and a fuzzy finder for files,
+buffers, recent files, text, commands, and help (`:Pick`, `<Leader>f`). The rest of the
+planned features are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
@@ -110,6 +114,14 @@ than four times `[files] max_file_size_mib` is reported instead of read.
 - The command-line and search histories are kept in `$XDG_STATE_HOME/vied/state.json`, a JSON
   file merged by every instance that exits, not in a viminfo file. Lines typed while a file on
   the persistence skip list is edited are not kept.
+- Highlighting comes from tree-sitter grammars and themes in TOML files, not from Vim syntax
+  files and color schemes; there is no `:syntax` or `:highlight`. The status line is chosen
+  from a fixed set of components in the configuration, not with `statusline`.
+- Long messages and listings open a view at the bottom of the screen that scrolls both ways,
+  instead of the hit-enter and more prompts.
+- vied has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree, and
+  `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker. A
+  mapping of the same keys replaces them.
 
 `:help vied-differences` has the complete list.
 

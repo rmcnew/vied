@@ -274,6 +274,8 @@ pub struct TerminalScreen<'t> {
     interrupt: Arc<AtomicBool>,
     envs: EnvRegistry,
     handed_over: Arc<AtomicBool>,
+    /// The title, cursor shape, mouse reporting, and keyboard flags set in the terminal.
+    chrome: crate::ui::chrome::Chrome,
 }
 
 impl<'t> TerminalScreen<'t> {
@@ -295,11 +297,19 @@ impl<'t> TerminalScreen<'t> {
             interrupt,
             envs,
             handed_over,
+            chrome: crate::ui::chrome::Chrome::default(),
         }
     }
 
-    /// Stops reading input; called when vied exits.
+    /// Puts back what vied set in the terminal besides the screen, and stops reading input;
+    /// called when vied exits and before another program gets the terminal.
     pub async fn stop(&mut self) {
+        let sequences = self.chrome.release();
+        if !sequences.is_empty()
+            && let Err(error) = Screen::write_sequence(&mut *self.terminal, &sequences)
+        {
+            tracing::debug!(%error, "could not restore the terminal's title and modes");
+        }
         if let Some(input) = self.input.take() {
             input.stop().await;
         }
@@ -395,7 +405,12 @@ impl<'t> TerminalScreen<'t> {
 
 impl Screen for TerminalScreen<'_> {
     fn draw(&mut self, editor: &Editor) -> io::Result<()> {
-        Screen::draw(&mut *self.terminal, editor)
+        Screen::draw(&mut *self.terminal, editor)?;
+        let sequences = self.chrome.update(editor);
+        if sequences.is_empty() {
+            return Ok(());
+        }
+        Screen::write_sequence(&mut *self.terminal, &sequences)
     }
 
     fn write_sequence(&mut self, sequence: &str) -> io::Result<()> {

@@ -177,8 +177,8 @@ document; they stand unless changed during review. Items still needing a decisio
 | D17 | Extra Vim features in 1.0 | Quickfix/`:grep`/`:make`; persistent state | Decided |
 | D18 | Git access | Run the `git` CLI inside the buffer's environment | Proposed |
 | D19 | LSP transport | `async-lsp` with `lsp-types`; UTF-8 position encoding preferred | Proposed |
-| D20 | Grammars | Compiled into the binary, selected by Cargo features | Proposed |
-| D21 | Fuzzy matching | `nucleo` | Proposed |
+| D20 | Grammars | Compiled into the binary, selected by Cargo features | Decided (M3) |
+| D21 | Fuzzy matching | `nucleo` | Decided (M3) |
 | D22 | Diff algorithm | `imara-diff` (histogram) | Proposed |
 | D23 | Clipboard | `arboard`, with OSC 52 for remote terminal sessions | Decided |
 | D24 | Where agents run | In the same environment as the project | Proposed |
@@ -188,7 +188,7 @@ document; they stand unless changed during review. Items still needing a decisio
 | D28 | vied-specific commands | Capitalized ex commands with subcommands (`:Lsp restart`, `:Git blame`) | Proposed |
 | D29 | Project trust | One trust decision per project root gates language servers and project config; config approval is tied to the file's content hash | Decided |
 | D30 | `:make` error formats | Regex patterns with named groups instead of Vim's `errorformat` | Proposed |
-| D31 | Crate layout | One library crate plus a thin binary, per `AGENTS.md` §3 | Proposed |
+| D31 | Crate layout | One library crate plus a thin binary, per `AGENTS.md` §3 | Decided (M3, Q9) |
 | D32 | Line endings in memory | LF is the only line break in buffer text; CRLF files get their CRs back on write; a stray `\r` is ordinary text | Decided |
 | D33 | Binary files and hex mode | `binary` option in 1.0; hex editing mode in a 1.x release | Decided |
 | D34 | Contracts in release builds | `contracts` is declared with `override_debug`: contracts panic in debug and test builds and are compiled out of every release build, however it is built; boundaries that could crash or corrupt data check in their bodies and fail safely | Decided (`AGENTS.md` §7.1) |
@@ -1314,8 +1314,8 @@ Rendering is a pure function of editor state (`AGENTS.md` §8.4). Each frame:
 **Gutter:** sign column (diagnostic signs take priority over Git signs, which take priority
 over marks), then line numbers (`number`, `relativenumber`, or both).
 
-**Long lines:** only the visible part of a line is processed; highlighting stops at
-`synmaxcol` (default 3000) display columns.
+**Long lines:** only the visible part of a line is processed; highlighting stops
+`synmaxcol` (default 3000) bytes into the line, as in Vim.
 
 **Redraw policy:** state changes set dirty flags; the loop renders once per event batch, and
 at most once per frame interval.
@@ -1325,10 +1325,14 @@ at most once per frame interval.
 - The default status line shows: mode, environment prefix (`[ssh:host]`, `[ctr:name]`), file
   name, modified and read-only flags, Git branch, diagnostic counts, language server status,
   file type, encoding and file format, and position. It is configurable from a fixed set of
-  named components.
+  named components: `[statusline]` lists the `left` and `right` ones (`mode`, `env`, `file`,
+  `flags`, `filetype`, `encoding`, `position`). The Git, diagnostics, and language server
+  components join with those features.
 - The tab line appears when there are two or more tab pages.
 - Messages appear in the command-line area; long messages open a scrollable message view
-  instead of Vim's "Press ENTER" prompt; `:messages` shows history.
+  instead of Vim's "Press ENTER" prompt; `:messages` shows history. An error or warning wider
+  than the screen, or any message of several lines, opens the view; a long note is cut at its
+  end, as with Vim's `shortmess` `T`.
 
 ### 8.4 Themes
 
@@ -1339,8 +1343,15 @@ at most once per frame interval.
   translate easily.
 - tree-sitter capture names (`@keyword.function`) map to styles with fallback by dotted prefix
   (`@keyword.function` → `@keyword`), the convention used by Neovim.
-- Built-in themes: dark, light, and a 16-color theme. Color depth is detected (true color via
-  `COLORTERM`, otherwise 256 or 16 colors) and theme colors are downsampled.
+- A capture without a style of its own falls back to the Vim group it stands for (`@comment`
+  → `Comment`, `@keyword` → `Statement`).
+- Built-in themes: `dark`, `light`, and `ansi`, a 16-color theme that keeps the terminal's own
+  palette. Color depth is detected (true color via `COLORTERM`, 256 colors when `TERM` says
+  so, otherwise 16) and theme colors are downsampled; `dark` is the default with 256 colors or
+  more, `ansi` otherwise.
+- A theme file has a `[palette]` of named colors and a `[groups]` table of styles. Theme files
+  in `themes/` beside the user configuration take precedence over built-in themes of the same
+  name.
 - `:colorscheme {name}` switches themes; configuration can override individual groups.
 
 ### 8.5 Terminal features
@@ -1351,9 +1362,9 @@ at most once per frame interval.
 | Bracketed paste | Paste as one undoable insert |
 | Focus events | Trigger external-change checks (`checktime`) |
 | Mouse | Click to place the cursor or focus a window, drag to select or resize, wheel to scroll (`mouse`, default `nvi`; Shift+drag keeps terminal-native selection) |
-| Kitty keyboard protocol | Distinguish ambiguous key combinations when supported |
+| Kitty keyboard protocol | Distinguish ambiguous key combinations when supported (the "disambiguate escape codes" flag) |
 | Cursor shape | Per-mode shapes |
-| Terminal title | `title` option |
+| Terminal title | `title` option; the terminal's title is pushed onto its title stack and restored at exit. The text drops control characters (C0, DEL, C1) and is at most 256 columns wide |
 | OSC 52 | Clipboard over SSH |
 
 **Handing the terminal to another program** (`:!`, `:sh`, interactive SSH or container
@@ -1385,30 +1396,51 @@ extensions > shebang line > plain text. Modelines are not used for detection by 
 - **Grammars are compiled into the binary** (D20) from grammar crates, each behind a Cargo
   feature, with a default set enabled. Loading grammars from shared libraries at runtime would
   require `unsafe` code, which `AGENTS.md` §6.3 prohibits without approval.
-- **Proposed initial grammar set:** Rust, C, C++, Python, JavaScript, TypeScript and TSX, Go,
+- **Grammar set** (confirmed in M3): Rust, C, C++, Python, JavaScript, TypeScript and TSX, Go,
   Java, Bash, JSON, TOML, YAML, Markdown (block and inline), HTML, CSS, Lua, Make, Dockerfile
-  (including `Containerfile`), diff, and Git commit messages. Each must have a maintained crate
-  compatible with the tree-sitter version in use; the final list is confirmed during M3.
+  (including `Containerfile`, from `tree-sitter-containerfile`), diff, and Git commit
+  messages. Each grammar has a `lang-*` Cargo feature, and the default `lang-all` enables them
+  all; a build without a grammar still detects its file type and shows the file as plain text.
+  Grammars are not loaded at runtime in 1.x (Q7).
 - **Queries** (`highlights.scm`, `injections.scm`, `locals.scm`) come from the grammar crates
   where they ship them; otherwise they are vendored under `runtime/queries/<language>/` and
-  embedded with `include_str!`.
+  embedded with `include_str!`. Every grammar of the set ships its highlight query; C++ and
+  TypeScript (and TSX) concatenate the C and JavaScript queries they build on, as the grammars'
+  own tooling does.
 - **Incremental parsing** happens in a syntax worker. It receives snapshots plus the change
   records from [§5.3](#53-edits-transactions-and-change-sets), applies them to the previous tree
   with `Tree::edit`, and reparses by reading chunks directly from the rope. The new tree
-  (cheap to clone) goes back to the core tagged with its revision.
-- **Highlighting** runs highlight queries only over the visible byte ranges of each window, and
-  caches the spans per window and revision.
+  (cheap to clone) goes back to the core tagged with its revision. Each buffer has at most one
+  pending parse, newest wins. A parse of a few changes stops when a newer job for its buffer
+  arrives; a first parse runs to the end unless the buffer's grammar changes, and the core asks
+  for no other parse of the buffer meanwhile: it brings the first tree up to date with the
+  edits made since and then reparses only what changed, so that a long first parse is never
+  wasted or repeated. Parses and highlight jobs run on separate lanes, so that a long parse
+  never holds up the highlights a frame waits for.
+- **Highlighting** runs highlight queries only over the visible lines of each window, while
+  the core prepares a frame, with a match limit and a time budget (G13 of the implementation
+  plan). Lines it has no time for keep their previous spans and go to the syntax worker, which
+  keeps every range of lines asked for the newest text and tree of a buffer (windows on one
+  buffer ask for different lines). A line that reaches the match limit keeps the captures
+  found within it. Spans are cached per buffer and line for the revision and tree they were
+  computed with. Where
+  captures overlap, the last pattern in the query wins, as in tree-sitter's own highlighter;
+  Neovim's `@spell`, `@nospell`, and `@conceal` captures are not highlights.
 - **Injections** (code fences in Markdown, `<script>` in HTML) are parsed as additional layers
-  for configured language pairs.
+  for configured language pairs, at most three levels deep. The buffer's language says what
+  its text injects, and an injected layer follows the built-in language of its grammar; an
+  injected layer highlights only the ranges it parses. Injection queries have the same match
+  limit as highlight queries and stop when the parse does.
 - **Native code:** grammar crates compile C (and some C++) sources at build time, so
   building vied requires a C toolchain ([§24.2](#242-dependencies)).
 
 ### 9.3 Safeguards
 
 - tree-sitter is disabled for files above a configurable size (default 10 MiB) or whose longest
-  line exceeds a limit; those files display as plain text with a message.
-- Parses use tree-sitter's progress callback to stop work that exceeds a time budget or has
-  become stale.
+  line exceeds a limit (default 20,000 bytes); those files display as plain text with a
+  message. `[syntax]` sets the limits.
+- Parses use tree-sitter's progress callback to stop work that exceeds a time budget (default
+  10 s, after which the file shows as plain text) or has become stale.
 
 ### 9.4 Indentation
 
@@ -1684,7 +1716,14 @@ index ([§12](#12-git-integration)).
 - Directories load lazily through the environment. `.gitignore` rules are applied with the
   `ignore` crate's gitignore matcher, built from the ignore files' contents (read through the
   environment, so it works remotely).
-- Entries show Git status and, optionally, diagnostic counts.
+- Entries show Git status and, optionally, diagnostic counts (with M6 and M5).
+- The tree is a window holding a read-only `[Tree]` buffer, so motions and search work in it.
+  Each tab page has its own tree, opened 30 columns wide at the left edge; the tree is shown
+  in every tab page or in none. Its window keeps its width when windows are made equal (Vim's
+  `winfixwidth` rule, without the option), and `:q` in the last window beside it behaves as
+  if it were not there. Expanded local directories are watched.
+- The keys below act in Normal mode when nothing else has been typed, before mappings, as
+  buffer-local mappings would.
 
 | Key | Action |
 |-----|--------|
@@ -1709,14 +1748,18 @@ file with an open modified buffer asks first.
 - Matching uses `nucleo` (D21). It matches on its own `rayon` thread pool, limited to a few
   threads; the picker worker feeds items through nucleo's injector, calls `tick()` when nucleo
   signals new results, and publishes snapshots of the top results to the core. Results stream
-  in as sources produce them.
+  in as sources produce them. The worker runs on a thread of its own, because `tick()` blocks,
+  and it publishes at most 500 results.
+- Previews of files loaded in buffers come from the buffers; others read at most 1 MiB through
+  the environment, and binary files are not previewed.
+- Keys typed into the picker are never mapped.
 
 | Source | Command | Notes |
 |--------|---------|-------|
-| Files | `:Pick files` | Local: parallel walk with the `ignore` crate. Remote: `git ls-files`, else `rg --files`, else `find`, run in the environment. |
+| Files | `:Pick files` | Local: parallel walk with the `ignore` crate. Remote: `git ls-files` (in trusted projects only), else `rg --files`, else `find`, run in the environment. At most 300,000 files. |
 | Buffers | `:Pick buffers` | |
 | Recent files | `:Pick recent` | From persistent state |
-| Live grep | `:Pick grep` | Runs `grepprg` on each query change, latest wins |
+| Live grep | `:Pick grep` | Runs `rg`, else `grep`, on each query change, latest wins. The query is fixed text (`--fixed-strings`, smart case), so that no second pattern dialect sits beside the Perl syntax of [§7.4](#74-search); it follows `-e`, and `--` comes before the paths. At most 10,000 lines. |
 | Document / workspace symbols | `:Pick symbols` | LSP |
 | Commands | `:Pick commands` | Ex commands and vied actions |
 | Quickfix | `:Pick quickfix` | |
@@ -1928,7 +1971,9 @@ trust the project.
 | `[keymap.<mode>]` | Mappings per mode (`normal`, `insert`, `visual`, `select`, `operator`, `command`), Vim key notation; values are key sequences (not mapped again), `{ keys = "...", remap = true }`, or `{ action = "..." }` |
 | `leader` | The `<Leader>` key (default `\`, as in Vim) |
 | `[theme]` | Theme name and highlight group overrides |
-| `[languages.<name>]` | File patterns, indentation, comment tokens, servers, formatter |
+| `[languages.<name>]` | File names, patterns, extensions, and shebangs; grammar and injections; indentation; comment tokens; servers and formatter (M5) |
+| `[syntax]` | Highlighting limits: file size, line length, parse time ([§9.3](#93-safeguards)) |
+| `[statusline]` | The status line's `left` and `right` components ([§8.3](#83-status-line-tab-line-messages)) |
 | `[language_servers.<name>]` | Command, arguments, environment, settings, root markers |
 | `[agents.<name>]` | Command, arguments, environment variables, review policy |
 | `[git]` | Enable signs, blame display |
@@ -1955,8 +2000,10 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 
 - Errors include the file, line, column, and key path, and appear as messages after startup.
 - `:Config edit` opens the user configuration; `:Config reload` reads it again and applies
-  `[editor]` (as `:set` does), `leader`, and `[keymap.*]`, whose mappings replace the ones
-  the configuration gave before. The other sections apply when vied starts.
+  `[editor]` (as `:set` does), `leader`, `[keymap.*]`, whose mappings replace the ones the
+  configuration gave before, `[languages]`, `[syntax]`, `[theme]`, and `[statusline]`. New
+  languages or `[syntax]` limits parse every buffer again, and a buffer with no file type
+  gets the one a new rule gives it. The other sections apply when vied starts.
 
 ---
 
@@ -1985,8 +2032,10 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
   hard link that fails rather than replace an earlier backup, then removing the old name), and
   a new file is started, with a message. A file that cannot be read at all (a symbolic link,
   another user's) is never replaced.
-- **Contents so far:** command-line and search history (M2.11). Recent files, trust records,
-  registers, marks, jump and change lists, and last positions join later (plan A4).
+- **Contents so far:** command-line and search history (M2.11) and up to 100 recent files
+  (M3.8), recorded when a file is opened: local paths that are valid UTF-8, never those on the
+  skip list. Trust records, registers, marks, jump and change lists, and last positions join
+  later (plan A4).
 - **Skip list** (D38): `persist.skip` lists path patterns whose files get no undo file, marks,
   last position, or recent-file entry, and whose recovery data stays in the runtime directory
   ([§5.7](#57-crash-recovery)). Command lines and search patterns typed while such a file is
@@ -2135,22 +2184,24 @@ vied/
 │   │   ├── search/        # pattern validation, substitution
 │   │   ├── options/
 │   │   ├── layout/
+│   │   ├── syntax/        # languages, grammars, trees, highlight queries (pure)
+│   │   ├── theme/
+│   │   ├── tree.rs        # the file tree's model
+│   │   ├── picker.rs      # the picker's state, items, and previews
 │   │   ├── quickfix/
 │   │   └── diff/
 │   ├── env/               # Environment trait, local, ssh, container
-│   ├── files/             # decode, encode, save, recovery
-│   ├── syntax/
+│   ├── files/             # decode, encode, save, recovery, the tree's file operations
 │   ├── lsp/
 │   ├── git/
 │   ├── acp/
 │   ├── jobs/
-│   ├── picker/
-│   ├── tree/
+│   ├── picker/            # the picker service: nucleo, sources, previews
 │   ├── persist/
 │   ├── config/
 │   └── ui/                # terminal, input decoding, widgets, themes
 ├── runtime/
-│   ├── queries/           # vendored tree-sitter queries
+│   ├── queries/           # vendored tree-sitter queries, when a grammar crate lacks them
 │   ├── themes/            # built-in themes
 │   └── doc/               # :help documentation
 ├── tests/                 # integration tests
@@ -2158,9 +2209,10 @@ vied/
 └── designs/
 ```
 
-If compile times or boundary enforcement become a problem, the modules map directly onto a
-Cargo workspace of crates (`vied-core`, `vied-services`, `vied-ui`, `vied`); see
-[§27](#27-open-questions).
+The syntax worker runs in `app/` (`app::syntax`) over the pure code of `core/syntax/`. If
+compile times or boundary enforcement become a problem, the modules map directly onto a
+Cargo workspace of crates (`vied-core`, `vied-services`, `vied-ui`, `vied`). M3 kept one
+crate (Q9): a clean build of the grammars takes about 80 s (debug) on four cores, once.
 
 ### 24.2 Dependencies
 
@@ -2176,7 +2228,7 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 | `contracts` | 0.6.x | MPL-2.0 | Design by Contract | Approved |
 | `ropey` | 1.6.x | MIT | Text rope | Approved (D7) |
 | `tree-sitter` | 0.27.x | MIT | Parsing | Approved (D8) |
-| grammar crates | various | mostly MIT | Language grammars | Approved (D8) for the languages in [§9.2](#92-tree-sitter-integration); others need approval |
+| grammar crates: `tree-sitter-bash`, `-c`, `-containerfile`, `-cpp`, `-css`, `-diff`, `-gitcommit`, `-go`, `-html`, `-java`, `-javascript`, `-json`, `-lua`, `-make`, `-md`, `-python`, `-rust`, `-toml-ng`, `-typescript`, `-yaml` | various | MIT; WTFPL for `tree-sitter-gitcommit` | Language grammars, each behind a `lang-*` feature | Approved (D8) for the languages in [§9.2](#92-tree-sitter-integration); others need approval |
 | `openssh` | 0.11.x | MIT / Apache-2.0 | SSH via system OpenSSH | Approved (D12) |
 | `openssh-sftp-client` | 0.15.x | MIT | SFTP file operations | Approved (D12) |
 | `agent-client-protocol` | 5.x | Apache-2.0 | ACP client | Approved (D14) |
@@ -2185,8 +2237,8 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 | `lsp-types` | 0.97.x | MIT | LSP types | Proposed |
 | `async-lsp` | 0.2.x | MIT / Apache-2.0 | LSP client main loop | Proposed |
 | `imara-diff` | 0.2.x | Apache-2.0 | Diff algorithm | Proposed |
-| `nucleo` | 0.5.x | MPL-2.0 | Fuzzy matching (runs its own `rayon` pool) | Proposed |
-| `ignore` | 0.4.x | Unlicense / MIT | Directory walking, gitignore | Proposed |
+| `nucleo` | 0.5.x | MPL-2.0 | Fuzzy matching (runs its own `rayon` pool) | Approved (B4) |
+| `ignore` | 0.4.x | Unlicense / MIT | Directory walking, gitignore | Approved (B4) |
 | `notify` | 9.x | CC0-1.0 | Local file watching | Approved (B2) |
 | `unicode-segmentation` | 1.x | MIT / Apache-2.0 | Grapheme clusters | Approved (B1) |
 | `unicode-width` | 0.2.x | MIT / Apache-2.0 | Display widths | Approved (B1) |
@@ -2208,13 +2260,14 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 | `portable-pty` (dev) | 0.9.x | MIT | End-to-end tests of the binary in a pseudo-terminal | Approved (B1) |
 | `divan` (dev, no default features) | 0.1.x | MIT / Apache-2.0 | Benchmarks | Approved (B2) |
 
-All licenses listed are compatible with AGPL-3.0. The Claude ACP adapter (Apache-2.0) and the
+All licenses listed are compatible with AGPL-3.0; the WTFPL is a permissive license that
+places no conditions on use. The Claude ACP adapter (Apache-2.0) and the
 Antigravity CLI are separate programs that vied launches, not linked dependencies.
 
 **Native code.** tree-sitter and the grammar crates compile C (and some C++) sources with the
 `cc` crate, so building vied requires a C/C++ toolchain in development, CI, and release builds.
 These C sources are outside `cargo audit`'s RustSec coverage; grammar versions are pinned in
-`Cargo.lock` and updated deliberately, with their changes reviewed.
+`Cargo.lock` and updated deliberately, with their changes reviewed (`AGENTS.md` §16).
 
 ---
 
@@ -2271,8 +2324,6 @@ The hex editing mode (D33) follows in a 1.x release.
 | Q3 | Is the remote naming syntax (`ssh://`, `container://`) acceptable? | Yes as proposed; also accept host aliases from `~/.ssh/config`. |
 | Q5 | Which format for undo files: JSON or a compact binary format? | Start with versioned JSON behind a magic number and format version, so a later switch to a compact or compressed format (needs a dependency) keeps users' history. |
 | Q6 | Which other option defaults should differ from Vim's (D27)? | The table in [§6.7](#67-options); `mouse=nvi` is decided; confirm `undofile` on. |
-| Q7 | Is the initial grammar set right? Is runtime grammar loading (requires `unsafe`) wanted later? | As listed in [§9.2](#92-tree-sitter-integration); no runtime loading in 1.x. |
-| Q9 | Single crate or Cargo workspace? | Single crate now (per `AGENTS.md`); revisit at M3. |
 | Q10 | Should LSP snippets be expanded with tab stops? | Plain-text insertion in 1.0; snippet navigation in 1.x. |
 | Q11 | Should Vim's `:source` run files of ex commands? | Deferred; configuration covers startup needs. |
 | Q12 | Is requiring Node.js 22 or newer for the Claude preset acceptable? | Yes: the official Claude ACP adapter is an npm package. A native Anthropic Messages API client was considered and not chosen (D14). |
@@ -2285,6 +2336,13 @@ The hex editing mode (D33) follows in a 1.x release.
 |---|------------|
 | Q4 | Untrusted projects ignore project configuration entirely and start no language servers (D29). |
 | Q8 | Agent edits are saved to disk once permitted and can be rejected (D25). |
+
+**Resolved in M3 (2026-12-22)**
+
+| # | Resolution |
+|---|------------|
+| Q7 | The grammar set of [§9.2](#92-tree-sitter-integration), with `tree-sitter-containerfile` for Dockerfiles; no runtime grammar loading in 1.x. |
+| Q9 | A single crate: the grammars' build time does not call for a workspace ([§24.1](#241-source-layout)). |
 
 ---
 
@@ -2416,3 +2474,4 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-13 | Initial draft. |
 | 2026-12-14 | Revised after design review. Decided: LF-only buffer text with `crlf(false)` searches (D32); `binary` option in 1.0, hex mode in 1.x (D33); agent edits saved to disk and rejectable (D25, [§16.5](#165-reviewing-agent-changes)); edit journal for crash recovery (D26, [§5.7](#57-crash-recovery)); one trust decision per project covering language servers, with config approval tied to its hash (D29, [§17.1](#171-files-and-precedence)); `mouse=nvi`. Added: release-mode contracts and fail-safe boundaries (D34, [§5.3](#53-edits-transactions-and-change-sets)); non-blocking dispatch and interruptible long-running commands ([§4.7](#47-dispatch-and-backpressure), [§4.8](#48-long-running-commands-and-interrupts)); synchronous command searches (D36, [§7.4](#74-search)); recovery registry for the panic hook; terminal handoff that stops the input reader ([§8.5](#85-terminal-features)); streaming environment I/O and container requirements ([§10.1](#101-the-environment-abstraction), [§10.4](#104-devcontainer-environment)); two-stage configuration validation ([§17.3](#173-validation)); persistence skip list (D38, [§18](#18-persistent-state)); OSC 52 output rules ([§6.5](#65-registers-and-clipboard)); character-boundary checks and blockwise edits across wide characters ([§5.3](#53-edits-transactions-and-change-sets), [§6.4](#64-command-catalog)); `log`, `bytes`, and `blake3` dependencies; self-hosting checkpoint ([§25](#25-roadmap)). |
 | 2026-12-16 | Renamed project from `via` to `vied` (including config/state paths and `VIED_LOG`). Decided: Podman as the default container engine, with Docker configurable (D39, [§10.4](#104-devcontainer-environment)); Zellij as the primary terminal multiplexer, with tmux still supported (D40, [§6.5](#65-registers-and-clipboard)). Revised D34: `contracts` is declared with `override_debug`, so contracts panic in debug and test builds and are compiled out of every release build, replacing `override_log`; removed the `log` dependency. Decided D41: a bounded look-ahead for matches that span lines, and a search cache kept current in place with a total memory limit ([§7.4](#74-search), [§7.5](#75-substitute-and-global)). M0 implementation: `EnvId`, `EnvPath`, and `Location` live in `core::location` and the core's clock in `core::clock` ([§4.5](#45-module-map)); base directories are resolved without `etcetera`, which cannot take an injected environment ([§17.1](#171-files-and-precedence)); log files are opened with mode 0600 and rotated by size ([§19](#19-logging-and-diagnostics)). M0 review: LF-only `ropey` features, a maximum file size, regular files only, and lazy loading of the files named on the command line ([§5.6](#56-loading-and-saving-files), [§17.2](#172-structure)); private state directories, sanitized logs, crash reports, and standard error, and violation logging ([§19](#19-logging-and-diagnostics)); Vim's read-only rule through `access(2)` ([§5.6](#56-loading-and-saving-files)). |
+| 2026-12-22 | M3 implementation. Decided D20, D21, and D31, and resolved Q7 and Q9 ([§27](#27-open-questions)). Confirmed the grammar set, with `tree-sitter-containerfile` for Dockerfiles, and recorded the syntax worker's job handling, highlighting within a frame's budget, and the `[syntax]` limits ([§9.2](#92-tree-sitter-integration), [§9.3](#93-safeguards)); the status line components, message view, themes, and terminal title ([§8.3](#83-status-line-tab-line-messages)–[§8.5](#85-terminal-features)); the file tree as a window and the picker's worker, sources, and limits, with live grep on fixed text ([§14](#14-file-browser-and-fuzzy-finder)); `[syntax]` and `[statusline]` ([§17.2](#172-structure)); recent files in the state file ([§18](#18-persistent-state)); the source layout and the approved `nucleo` and `ignore` ([§24](#24-project-structure-and-dependencies)). |

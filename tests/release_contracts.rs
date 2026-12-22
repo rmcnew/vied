@@ -136,8 +136,8 @@ fn a_search_text_inside_a_character_is_the_whole_text_and_logged() {
 }
 
 #[test]
-fn keys_looked_up_unsimplified_are_simplified_and_logged() -> Result<(), Box<dyn std::error::Error>>
-{
+fn keys_looked_up_not_canonical_are_made_canonical_and_logged()
+-> Result<(), Box<dyn std::error::Error>> {
     let log = Captured::default();
     let _guard = log.install();
     let mut keymaps = Keymaps::default();
@@ -151,7 +151,7 @@ fn keys_looked_up_unsimplified_are_simplified_and_logged() -> Result<(), Box<dyn
         origin: MapOrigin::Command,
     })?;
     assert!(matches!(
-        keymaps.lookup(MapMode::Insert, &[KeyInput::ctrl('i')], false),
+        keymaps.lookup(MapMode::Insert, &[KeyInput::char('\t')], false),
         MapLookup::Match { len: 1, .. }
     ));
     log.take_violation("Keymaps::lookup");

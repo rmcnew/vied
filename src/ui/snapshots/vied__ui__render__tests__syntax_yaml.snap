@@ -1,0 +1,26 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+# config                                
+name: vied                              
+list:                                   
+  - one                                 
+  - 2                                   
+on: true                                
+ NORMAL /s.yaml      1,1            All 
+"/s.yaml" 6L, 48B                       
+cursor: 0,0
+aaaaaaaa................................
+bbbbc.dddd..............................
+bbbbc...................................
+..c.ddd.................................
+..c.d...................................
+bbc.dddd................................
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+........................................
+a: fg Blue bg Reset NONE
+b: fg Cyan bg Reset NONE
+c: fg Magenta bg Reset NONE
+d: fg Red bg Reset NONE
+e: fg Reset bg Reset BOLD | REVERSED

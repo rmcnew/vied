@@ -217,7 +217,7 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 | B1 | M0.2 | `clap`, `tracing`, `tracing-subscriber`, `tracing-appender`, `etcetera`, `futures`, `bytes`, `tokio-util`, `slotmap`, `unicode-segmentation`, `unicode-width`, `crossterm` (feature `event-stream`, ratatui's version); dev: `tempfile`, `insta`, `proptest`, a pseudo-terminal crate | Approved 2026-12-16, with `portable-pty` as the pseudo-terminal crate. `etcetera` turned out not to be needed: it reads the process environment directly, so `app::paths` resolves the XDG directories from an injected lookup instead. |
 | B2 | M1.1 | `encoding_rs`, `blake3`, `serde_json`, `notify`, `arboard`, `nix`; dev: a benchmark crate | Approved 2026-12-17 with `rustix` in place of `nix` and `divan` as the benchmark crate; `arboard` is built without default features. Besides suspend, `nix` would have provided advisory locks (G8, M2.11), `openat` with `O_NOFOLLOW` (G22), and peer credentials (G23); `rustix` covers the first two. |
 | B3 | M2.10 | A shell-quoting crate, such as `shlex` | Not in design §24.2 (G11); a small, well-tested function is the alternative. Approved in M2.10 with `shlex`. |
-| B4 | M3.0 | `nucleo`, `ignore`, and any grammar crate beyond design §9.2's list | Grammar crates for the design §9.2 languages are approved. |
+| B4 | M3.0 | `nucleo`, `ignore`, and any grammar crate beyond design §9.2's list | Grammar crates for the design §9.2 languages are approved. Approved 2026-12-22 with `nucleo` 0.5, `ignore` 0.4, and `tree-sitter-gitcommit` under the WTFPL; `tree-sitter-containerfile` covers Dockerfiles, because `tree-sitter-dockerfile` needs tree-sitter 0.20. |
 | B5 | M5.0 | `lsp-types`, `async-lsp` | |
 | B6 | M6.1 | `imara-diff` | |
 | B7 | M7.3 | `zeroize` | Clears typed passwords and passphrases from memory (G23). |
@@ -264,7 +264,10 @@ Q11 (`:source`) stays deferred. Decided on 2026-12-16 for M0, as proposed: A1–
 G2, G3, G4, G15, and G17. Also decided on 2026-12-16: G9 (design D34: contracts are compiled
 out of every release build) and G19 (design D41: bounded look-ahead for matches that span
 lines). Decided on 2026-12-17 for M1, as proposed: D23 (OSC 52 inside SSH sessions), D37, D38,
-Q13, Q14, G5 (100 ms timeout), G8 (`flock`), G14, G26, and G27.
+Q13, Q14, G5 (100 ms timeout), G8 (`flock`), G14, G26, and G27. Decided on 2026-12-22 for M3,
+as proposed: D20, D21, Q7 (no runtime grammar loading in 1.x), Q9 (a single crate, after the
+build times of M3.0), G13 (queries while building the view, with a match limit and a time
+budget, cached per revision), and G25.
 
 ### 3.5 CI evolution
 
@@ -1247,6 +1250,78 @@ file tree, and the fuzzy finder.
 
 **Before starting:** batch B4 approved; D20, D21, Q7, Q9, and G13 decided (M3.0).
 
+**Status:** done on 2026-12-22. Notes on the implementation, recorded in the design where they
+change it:
+
+- B4 was approved with `nucleo` 0.5 and `ignore` 0.4 (design §24.2). Every language of design
+  §9.2 has a grammar crate that works with tree-sitter 0.27. Dockerfiles and Containerfiles use
+  `tree-sitter-containerfile`, because `tree-sitter-dockerfile` needs tree-sitter 0.20;
+  `tree-sitter-gitcommit` is under the WTFPL. Each grammar has a `lang-*` feature, and the
+  default `lang-all` enables them all; a build without a grammar still detects its file type
+  and shows the file as plain text.
+- All queries come from the grammar crates: C++ and TypeScript (and TSX) concatenate the C and
+  JavaScript queries they build on, so `runtime/queries/` is not needed (design §9.2).
+- M3.0 measurements: a clean build of the grammars takes about 80 s (debug) and 120 s
+  (release) on four cores, which keeps vied one crate (Q9). The release binary grew from
+  11.4 MiB to 26.8 MiB (23.7 MiB stripped); tree-sitter with the twenty grammars alone
+  measured 16.6 MiB. The CI runners' C and C++ compilers build the grammars, and Rust Cache
+  keeps them with the other dependencies; the workflow prints the compilers' versions.
+- The syntax code is pure and lives in `core::syntax`; its worker is `app::syntax`, not a
+  top-level `syntax/` (design §24.1). The worker keeps at most one pending parse and one
+  pending highlight job per buffer, newest wins, behind a mutex and a `Notify` rather than one
+  `watch` channel. An incremental parse stops when a newer job for its buffer arrives; a first
+  parse runs to the end, and the core brings its older tree up to date with the edits made
+  since (design §9.2).
+- G13, as decided: the core runs the highlight queries over the lines the windows show while
+  it prepares a frame, with a match limit of 256 and a 4 ms budget. Lines it has no time for
+  keep their previous spans and go to the worker. Highlights are cached per buffer, line,
+  revision, and tree. Where captures overlap, the last pattern in the query wins, as in
+  tree-sitter's own highlighter; `@spell`, `@nospell`, and `@conceal` are not highlights.
+- `[syntax]` sets the limits of design §9.3: 10 MiB, lines of 20,000 bytes, and a 10 s parse.
+- The built-in themes are `dark`, `light`, and `ansi` (the 16-color theme, which keeps the
+  terminal's own palette); `dark` is the default on terminals with 256 colors or more. Theme
+  files in `themes/` beside the configuration file take precedence over built-in themes of the
+  same name. A capture without a style falls back by dotted prefix, then to its Vim group.
+- `[statusline]` lists the `left` and `right` components: `mode`, `env`, `file`, `flags`,
+  `filetype`, `encoding`, and `position`. The Git (M6.3), diagnostics (M5.4), and language
+  server (M5.2) components, and the Git and diagnostic signs, arrive with those phases; until
+  then the sign column shows marks only.
+- Long errors and warnings, and messages of several lines, open the output view; long notes
+  are cut at the end, as with Vim's `shortmess` `T`. The terminal title (OSC 2) is pushed onto
+  the terminal's title stack and popped at exit; it drops control characters and is at most
+  256 columns wide (G25).
+- The file tree is a window at the left edge holding a `[Tree]` buffer, one per tab page. It
+  keeps its width when windows are made equal, by Vim's `winfixwidth` rule without the option,
+  and `:q` beside it behaves as if it were not there. Its keys act only in Normal mode with
+  nothing pending, and come before mappings, as buffer-local mappings would.
+- The `<Leader>` defaults of design Appendix A are named actions with a default origin: a user
+  mapping of the same keys replaces them, and `:Config reload` defines them again for a new
+  leader.
+- The picker service runs on its own thread, `vied-picker`, because `nucleo`'s `tick()` blocks.
+  It polls every 2 ms until the first results, then every 16 ms while matching. It shows at
+  most 500 results, lists at most 300,000 files, and keeps at most 10,000 grep lines. Live grep
+  searches for the query as fixed text (`rg --fixed-strings --smart-case`, else `grep -rnIF`),
+  so no second pattern dialect sits beside AGENTS §10.1. Outside the local environment,
+  `git ls-files` runs only in trusted projects, so it waits for M5.1; `rg --files` and `find`
+  run until then. Previews come from the buffer when the file is loaded, else from at most
+  1 MiB read through the environment, and binary files are not previewed. Picker keys are never
+  mapped, and the mouse is ignored while the picker is open.
+- `state.json` keeps up to 100 recent files: local paths that are valid UTF-8 and are not on
+  the skip list (design §18).
+- Still open: `:Pick symbols` (M5.5), `:Pick quickfix` and `<C-q>` (M4.3), and the tree's Git
+  decorations (M6.3) and diagnostic counts (M5.4).
+
+Measurements, release build, on the machine of the M1 baseline. The benchmarks run with
+`cargo bench --locked --bench baseline`.
+
+| Measurement | Result | Target |
+|-------------|--------|--------|
+| Highlight queries over a screen of Rust, 24; 60 lines | 106 µs; 258 µs | |
+| Drawing a screen of highlighted text, 80×24; 200×60 | 137 µs; 588 µs | |
+| Typing `x` and `<BS>` in a 1,000,000-line Rust file, with highlighting and drawing | 1.64 ms for both keys | NFR-1: under 16 ms per key |
+| Incremental reparse of that file after a keystroke, in the syntax worker | 197 ms | |
+| Picker: first results from 100,000 files | median 9.5 ms, slowest 31 ms | Exit criterion: under 50 ms |
+
 | Phase | Title | Size | Requires |
 |-------|-------|------|----------|
 | M3.0 | Decisions and spike: grammars and crate layout | S | M2 |
@@ -2171,3 +2246,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-16 | Decided G9 (design D34: `contracts` is declared with `override_debug`, so no release build panics on a contract violation; `override_log` and the `log` dependency, with its approval batch, dropped) and G19 (design D41: a 64 MiB look-ahead for matches that span lines, a search cache kept current in place, and linear `:g` with `:s`; spike S10 added). A10 reduced to costly `old()` expressions and recorded in AGENTS §7.3. |
 | 2026-12-16 | M0 implemented. Recorded the M0 decisions as taken, dropped `etcetera` from B1, simplified the release-mode smoke test (no `test-util`), and added implementation notes to M0. |
 | 2026-12-16 | Fixed the M0 code review findings and recorded the resulting behavior in the M0 notes. Approved `rustix` for read-only detection (§3.3). |
+| 2026-12-22 | M3 implemented. Approved B4 (§3.3) and recorded the M3 decisions as taken (§3.4); added implementation notes and measurements to M3. |

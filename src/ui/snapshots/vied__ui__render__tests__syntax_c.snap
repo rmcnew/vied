@@ -1,0 +1,27 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+#include <stdio.h>                      
+/* entry */                             
+int main(void) {                        
+    printf("%d\n", 42);                 
+    return 0;                           
+}                                       
+ NORMAL /s.c      c  1,1            All 
+"/s.c" 6L, 87B                          
+cursor: 0,0
+aaaaaaaa.bbbbbbbbb......................
+ccccccccccc.............................
+ddd.eeee.dddd...........................
+....eeeeee.bbbbbb..bb...................
+....aaaaaa.b............................
+........................................
+ffffffffffffffffffffffffffffffffffffffff
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Red bg Reset NONE
+c: fg Blue bg Reset NONE
+d: fg Green bg Reset NONE
+e: fg Cyan bg Reset NONE
+f: fg Reset bg Reset BOLD | REVERSED

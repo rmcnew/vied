@@ -128,7 +128,10 @@ impl Editor {
             def.scope(),
             OptionScope::GlobalBuffer | OptionScope::GlobalWindow
         );
+        // 'filetype' has no global value (Vim's `P_NOGLOB`): it belongs to the buffer alone,
+        // so that a new buffer never takes the type of another.
         let set_global = match scope {
+            _ if id == OptionId::FileType => false,
             SetScope::Global | SetScope::Both => true,
             SetScope::Local => def.scope() == OptionScope::Global,
         };
@@ -272,6 +275,7 @@ impl Editor {
                 self.layout();
             }
             OptionId::IgnoreCase | OptionId::SmartCase => self.refresh_search_highlight(),
+            OptionId::FileType => self.filetype_changed(self.window.buffer()),
             // Setting 'hlsearch' shows the highlighting again (`:help 'hlsearch'`).
             OptionId::HlSearch => self.search.highlight_off = false,
             // Vim's `init_history()`: a smaller 'history' drops the oldest entries now, so

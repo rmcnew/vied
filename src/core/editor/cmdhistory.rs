@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use crate::core::ex::ExError;
 use crate::core::options::OptionId;
-use crate::core::state::{SavedHistoryEntry, SavedState, merge_history};
+use crate::core::state::{SavedHistoryEntry, SavedState, merge_history, merge_recent};
 
 use super::Editor;
 
@@ -300,12 +300,12 @@ impl Editor {
     }
 
     /// Seconds since the Unix epoch, for history entries.
-    fn wall_time(&self) -> u64 {
+    pub(super) fn wall_time(&self) -> u64 {
         self.start_time.saturating_add(self.clock.now().as_secs())
     }
 
     /// Returns what is kept between sessions (design §18): the histories, without the lines
-    /// typed while a skip-listed file was edited (G26).
+    /// typed while a skip-listed file was edited (G26), and the files opened recently.
     ///
     /// # Examples
     ///
@@ -331,6 +331,7 @@ impl Editor {
         SavedState {
             command_history: self.histories.command.saved(),
             search_history: self.histories.search.saved(),
+            recent_files: self.recent_files.clone(),
         }
     }
 
@@ -340,6 +341,8 @@ impl Editor {
         let limit = self.history_limit();
         self.histories.command.absorb(&state.command_history, limit);
         self.histories.search.absorb(&state.search_history, limit);
+        // This session's files are newer than those of earlier ones.
+        self.recent_files = merge_recent(&state.recent_files, &self.recent_files);
         // The entry being browsed may have moved.
         self.cmdline.stop_browsing();
         if let Some(notice) = notice {
@@ -703,6 +706,7 @@ mod tests {
         let state = SavedState {
             command_history: vec![saved("set sw=2", None, 0)],
             search_history: vec![saved("bar", Some('/'), 0)],
+            ..SavedState::default()
         };
         let _ = ed.handle(crate::core::event::Event::Service(
             crate::core::event::ServiceMessage::StateLoaded {

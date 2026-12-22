@@ -1,0 +1,27 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+#include <vector>                       
+namespace app {                         
+class Box { public: int n = 1; };       
+}                                       
+auto v = std::vector<int>{1, 2};        
+~                                       
+ NORMAL /s.cpp  cpp  1,1            All 
+"/s.cpp" 5L, 102B                       
+cursor: 0,0
+aaaaaaaa.bbbbbbbb.......................
+aaaaaaaaa...............................
+aaaaa.ccc...aaaaaa..ccc.d.a.b...........
+........................................
+cccc...a......ccccccaccca.b..b..........
+e.......................................
+ffffffffffffffffffffffffffffffffffffffff
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Red bg Reset NONE
+c: fg Green bg Reset NONE
+d: fg Cyan bg Reset NONE
+e: fg Blue bg Reset NONE
+f: fg Reset bg Reset BOLD | REVERSED

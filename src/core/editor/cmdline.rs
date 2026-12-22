@@ -76,7 +76,13 @@ impl Editor {
     pub(super) fn quit(&mut self, force: bool) {
         let buffer = self.window.buffer();
         let hidden = self.flag_option(OptionId::Hidden);
-        if self.window_total() > 1 {
+        // The file tree is a panel, not a window to keep: quitting the last other window of
+        // a tab page closes the tab page, or quits vied, as if the tree were not there.
+        let trees_alone = self.window_total() > 1 && self.only_trees_besides_current();
+        if trees_alone && self.tab_count() > 1 && (force || hidden || !self.needs_hiding(buffer)) {
+            self.close_tree_windows_here();
+        }
+        if self.window_total() > 1 && !(trees_alone && self.tab_count() == 1) {
             if !force && !hidden && self.needs_hiding(buffer) {
                 self.error("E37: No write since last change (add ! to override)");
                 return;
@@ -148,7 +154,9 @@ impl Editor {
         let Some(buffer) = found else {
             return false;
         };
-        if !self.go_to_buffer_window(buffer) {
+        // The tree's window shows only the tree.
+        if !self.go_to_buffer_window(buffer) && self.leave_tree_window() {
+            let current = self.window.buffer();
             let leave = if unload
                 || !(self.flag_option(OptionId::Hidden)
                     || self.buffers.get(current).is_some_and(Buffer::is_modified))

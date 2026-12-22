@@ -5,7 +5,7 @@ expression: styled_screen(&editor)
 a dog                                   
 the cat sat                             
 ~                                       
- /s.txt [+]          2,5            All 
+ NORMAL /s.txt [+]   2,5            All 
 replace with dog (y/n/a/q/l/^E/^Y)?     
 cursor: 35,4
 ........................................

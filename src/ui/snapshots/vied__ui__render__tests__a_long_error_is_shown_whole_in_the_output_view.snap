@@ -1,0 +1,11 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+1                             
+2                             
+3                             
+E492: Not an editor command: n
+osuchcommandwithaverylongname 
+Press ENTER or type command to
+cursor: 29,5

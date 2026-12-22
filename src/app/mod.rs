@@ -10,6 +10,7 @@ pub mod logging;
 pub mod paths;
 pub mod registry;
 pub mod search;
+pub mod syntax;
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -37,6 +38,7 @@ use crate::core::location::{EnvPath, Location, PathError};
 use crate::env::{EnvHandle, LocalEnv};
 use crate::files::{self, FileRequest};
 use crate::persist::{self, PersistConfig, RecoveryRegistry, SkipList, StateStore};
+use crate::picker;
 use crate::ui;
 
 /// Capacity of the queue of file requests.
@@ -288,6 +290,8 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
             .map_or(0, |d| d.as_secs()),
         mappings: config.mappings,
         shell_output_limit: usize::try_from(config.shell_output_limit).unwrap_or(usize::MAX),
+        presentation: config.presentation,
+        color_depth: color_depth(&env),
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
     let service_config = files::ServiceConfig {
@@ -512,6 +516,17 @@ fn clipboard_access(env: &impl EnvLookup) -> ClipboardAccess {
     }
 }
 
+/// The terminal's color depth (design §8.4): true color when `COLORTERM` says so, else 256
+/// or 16 colors by `TERM`.
+fn color_depth(env: &impl EnvLookup) -> crate::core::theme::ColorDepth {
+    let colorterm = env.var_os("COLORTERM");
+    let term = env.var_os("TERM");
+    crate::core::theme::ColorDepth::detect(
+        colorterm.as_ref().and_then(|v| v.to_str()),
+        term.as_ref().and_then(|v| v.to_str()),
+    )
+}
+
 /// The services the editor starts with.
 struct Services {
     envs: EnvRegistry,
@@ -594,7 +609,20 @@ async fn run_editor(
         .clone()
         .map(|store| spawn_state_load(store, service_tx.clone(), cancel.child_token()));
     let (search_worker, search_task) = search::SearchWorker::spawn(service_tx.clone());
+    let (syntax_worker, syntax_task) = syntax::SyntaxWorker::spawn(service_tx.clone());
     let jobs = jobs::JobRunner::new(registry.clone(), service_tx.clone());
+    let picker_service = match picker::spawn(
+        Arc::new(registry.clone()),
+        tokio::runtime::Handle::current(),
+        service_tx.clone(),
+        picker::PickerOptions::default(),
+    ) {
+        Ok(service) => Some(service),
+        Err(error) => {
+            tracing::warn!(%error, "could not start the picker service");
+            None
+        }
+    };
     let file_service = tokio::spawn(files::run_service(
         file_rx,
         service_tx,
@@ -622,9 +650,14 @@ async fn run_editor(
     let (persist_tx, persist_done) = persist.unzip();
     let mut dispatcher = Dispatcher::new(file_tx)
         .with_search(search_worker)
+        .with_syntax(syntax_worker)
         .with_jobs(jobs);
     if let Some(sender) = clipboard_tx {
         dispatcher = dispatcher.with_clipboard(sender);
+    }
+    let (picker_tx, picker_thread) = picker_service.unzip();
+    if let Some(sender) = picker_tx {
+        dispatcher = dispatcher.with_picker(sender);
     }
     if let Some(sender) = persist_tx {
         dispatcher = dispatcher.with_persist(sender, recovery.clone());
@@ -658,11 +691,19 @@ async fn run_editor(
         tracing::info!(?outcome, "final recovery snapshots after an unclean exit");
     }
     drop(clipboard_thread);
+    // Closing its request channel ended the picker thread's loop; it stops what it started.
+    if let Some(thread) = picker_thread {
+        let join = tokio::task::spawn_blocking(move || thread.join());
+        if tokio::time::timeout(TASK_SHUTDOWN, join).await.is_err() {
+            tracing::warn!("the picker service did not stop in time");
+        }
+    }
     screen.stop().await;
     stop_task("file service", file_service).await;
     stop_task("signals", signals).await;
     // Dropping the dispatcher dropped the worker's slot, which ends it.
     stop_task("search worker", search_task).await;
+    stop_task("syntax worker", syntax_task).await;
     if let Some(task) = state_load {
         stop_task("state load", task).await;
     }

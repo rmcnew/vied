@@ -1,0 +1,26 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+FROM alpine:3.20                        
+# tools                                 
+RUN apk add --no-cache git              
+ENV HOME=/root                          
+CMD ["sh"]                              
+~                                       
+ /Containerfile      1,1            All 
+"/Containerfile" 5L, 77B                
+cursor: 0,0
+aaaa.......a............................
+bbbbbbb.................................
+aaa.....................................
+aaa.cccc................................
+aaa..dddd...............................
+b.......................................
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Blue bg Reset NONE
+c: fg Cyan bg Reset NONE
+d: fg Red bg Reset NONE
+e: fg Reset bg Reset BOLD | REVERSED

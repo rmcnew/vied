@@ -1,0 +1,86 @@
+# vied's light theme (`:colorscheme light`). Colors are downsampled on terminals with fewer
+# than 16 million. See `:help theme-files` for the format.
+
+[palette]
+bg = "#fafafa"
+bg_alt = "#eeeff1"
+bg_high = "#dfe1e5"
+selection = "#cdd6e8"
+fg = "#2b2f36"
+fg_dim = "#5d6470"
+muted = "#9aa0aa"
+faint = "#c2c6cd"
+comment = "#7c8390"
+red = "#c43c3c"
+orange = "#b25d12"
+yellow = "#8f6e00"
+green = "#3d7a2a"
+teal = "#167a76"
+blue = "#2462b5"
+purple = "#8541b0"
+pink = "#b23a6a"
+
+[groups]
+# Screen elements.
+Normal = { fg = "fg", bg = "bg" }
+NonText = { fg = "faint" }
+EndOfBuffer = { fg = "faint" }
+SpecialKey = { fg = "teal" }
+Whitespace = { fg = "faint" }
+LineNr = { fg = "muted" }
+CursorLineNr = { fg = "fg", bold = true }
+CursorLine = { bg = "bg_alt" }
+SignColumn = { fg = "comment" }
+StatusLine = { fg = "fg", bg = "bg_high", bold = true }
+StatusLineNC = { fg = "fg_dim", bg = "bg_alt" }
+VertSplit = { fg = "bg_high", bg = "bg_high" }
+TabLine = { fg = "fg_dim", bg = "bg_alt" }
+TabLineSel = { fg = "fg", bg = "bg", bold = true }
+TabLineFill = { bg = "bg_alt" }
+Title = { fg = "blue", bold = true }
+ErrorMsg = { fg = "#ffffff", bg = "red" }
+WarningMsg = { fg = "orange" }
+MoreMsg = { fg = "green", bold = true }
+ModeMsg = { fg = "fg", bold = true }
+Question = { fg = "green", bold = true }
+Visual = { bg = "selection" }
+Search = { fg = "fg", bg = "#f4d96b" }
+IncSearch = { fg = "fg", bg = "#f0b070" }
+MatchParen = { fg = "blue", bg = "selection", bold = true }
+Pmenu = { fg = "fg", bg = "bg_high" }
+PmenuSel = { fg = "bg", bg = "blue" }
+PmenuMatch = { fg = "orange", bg = "bg_high", bold = true }
+PmenuMatchSel = { fg = "bg", bg = "blue", bold = true }
+Directory = { fg = "blue" }
+FloatBorder = { fg = "muted", bg = "bg_high" }
+
+# Syntax.
+Comment = { fg = "comment", italic = true }
+Constant = { fg = "orange" }
+String = { fg = "green" }
+Character = { fg = "green" }
+Special = { fg = "teal" }
+Identifier = { fg = "pink" }
+Function = { fg = "blue" }
+Statement = { fg = "purple" }
+Operator = { fg = "fg_dim" }
+PreProc = { fg = "pink" }
+Type = { fg = "yellow" }
+Delimiter = { fg = "fg_dim" }
+Tag = { fg = "pink" }
+Underlined = { fg = "blue", underline = true }
+Ignore = { fg = "muted" }
+Error = { fg = "#ffffff", bg = "red" }
+Todo = { fg = "bg", bg = "yellow", bold = true }
+Added = { fg = "green" }
+Changed = { fg = "yellow" }
+Removed = { fg = "red" }
+"@variable" = { fg = "fg" }
+"@property" = { fg = "fg" }
+"@field" = { fg = "fg" }
+"@variable.parameter" = { fg = "fg" }
+"@parameter" = { fg = "fg" }
+"@module" = { fg = "yellow" }
+"@markup.heading" = { fg = "blue", bold = true }
+"@markup.raw" = { fg = "green" }
+"@markup.link" = { fg = "teal", underline = true }

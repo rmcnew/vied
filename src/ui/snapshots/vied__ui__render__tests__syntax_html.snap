@@ -1,0 +1,27 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+<!DOCTYPE html>                         
+<p class="x">Hi &amp; bye</p>           
+<script>let n = 1;</script>             
+<style>p { color: red; }</style>        
+~                                       
+~                                       
+ NORMAL /s.html      1,1            All 
+"/s.html" 4L, 106B                      
+cursor: 0,0
+aaaaaaaaaaaaaab.........................
+bb.bbbbb..a.b............bbbb...........
+bbbbbbbbccc...c.abbbbbbbbbb.............
+bbbbbbbb.b.dddddb....b.bbbbbbbbb........
+e.......................................
+e.......................................
+ffffffffffffffffffffffffffffffffffffffff
+........................................
+a: fg Red bg Reset NONE
+b: fg Magenta bg Reset NONE
+c: fg Yellow bg Reset NONE
+d: fg Cyan bg Reset NONE
+e: fg Blue bg Reset NONE
+f: fg Reset bg Reset BOLD | REVERSED

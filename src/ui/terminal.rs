@@ -1,6 +1,6 @@
 //! The terminal session and the terminal input task (design §4.3, §8.5; AGENTS §8.4).
 
-use std::io::{self, stdout};
+use std::io::{self, Write, stdout};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,14 +47,17 @@ pub fn leave() -> io::Result<()> {
     modes.and(restore)
 }
 
-/// Turns off bracketed paste and focus events; also called from the panic hook, because
-/// ratatui's hook only leaves raw mode and the alternate screen.
+/// Turns off bracketed paste, focus events, mouse reporting, and the keyboard protocol, and
+/// gives the cursor its default shape (see [`super::chrome`]); also called from the panic
+/// hook, because ratatui's hook only leaves raw mode and the alternate screen.
 ///
 /// # Errors
 ///
 /// Returns the I/O error if writing to the terminal fails.
 pub fn disable_modes() -> io::Result<()> {
-    execute!(stdout(), DisableBracketedPaste, DisableFocusChange)
+    let mut out = stdout();
+    out.write_all(super::chrome::emergency_release().as_bytes())?;
+    execute!(out, DisableBracketedPaste, DisableFocusChange)
 }
 
 /// Takes the terminal over again after [`leave`], when a program it was handed to has ended or

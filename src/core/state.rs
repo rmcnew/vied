@@ -1,5 +1,6 @@
-//! The state kept between sessions (plan M2.11, design §18): for now the command-line and
-//! search histories (design §7.3).
+//! The state kept between sessions (plan M2.11, M3.8, design §18): the command-line and
+//! search histories (design §7.3), and the files opened recently, for the picker (design
+//! §14.2).
 //!
 //! This is plain data; the persistence service reads and writes it. Several vied instances
 //! can run at once, so each write merges what is on disk with what the instance has, by
@@ -44,6 +45,9 @@ pub struct SavedState {
     pub command_history: Vec<SavedHistoryEntry>,
     /// The search history, oldest first.
     pub search_history: Vec<SavedHistoryEntry>,
+    /// The files opened recently, oldest first; at most [`RECENT_FILES_LIMIT`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_files: Vec<SavedRecentFile>,
 }
 
 impl SavedState {
@@ -52,13 +56,28 @@ impl SavedState {
     pub fn merge(&mut self, other: &SavedState, limit: usize) {
         self.command_history = merge_history(&self.command_history, &other.command_history, limit);
         self.search_history = merge_history(&self.search_history, &other.search_history, limit);
+        self.recent_files = merge_recent(&self.recent_files, &other.recent_files);
     }
 
     /// Returns `true` if there is nothing to keep.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.command_history.is_empty() && self.search_history.is_empty()
+        self.command_history.is_empty()
+            && self.search_history.is_empty()
+            && self.recent_files.is_empty()
     }
+}
+
+/// The most recent files kept.
+pub const RECENT_FILES_LIMIT: usize = 100;
+
+/// A file opened recently.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SavedRecentFile {
+    /// Its absolute path on the local machine.
+    pub path: String,
+    /// When it was last opened, in seconds since the Unix epoch.
+    pub time: u64,
 }
 
 /// One history entry kept between sessions.
@@ -96,16 +115,57 @@ pub fn merge_history(
     newer: &[SavedHistoryEntry],
     limit: usize,
 ) -> Vec<SavedHistoryEntry> {
-    let mut all: Vec<&SavedHistoryEntry> = older.iter().chain(newer).collect();
+    merge_by_time(
+        older,
+        newer,
+        limit,
+        |e| (e.text.as_str(), e.separator),
+        |e| e.time,
+    )
+}
+
+/// Merges two lists of recent files as [`merge_history`] merges histories: each path once, at
+/// its latest time, oldest first, and at most [`RECENT_FILES_LIMIT`] of them, the newest.
+///
+/// # Examples
+///
+/// ```
+/// use vied::core::state::{SavedRecentFile, merge_recent};
+///
+/// let file = |path: &str, time| SavedRecentFile { path: path.to_string(), time };
+/// let merged = merge_recent(&[file("/a", 1), file("/b", 2)], &[file("/a", 3)]);
+/// assert_eq!(merged, [file("/b", 2), file("/a", 3)]);
+/// ```
+#[ensures(ret.len() <= RECENT_FILES_LIMIT, "at most the limit of recent files is kept")]
+pub fn merge_recent(older: &[SavedRecentFile], newer: &[SavedRecentFile]) -> Vec<SavedRecentFile> {
+    merge_by_time(
+        older,
+        newer,
+        RECENT_FILES_LIMIT,
+        |f| f.path.as_str(),
+        |f| f.time,
+    )
+}
+
+/// Keeps the newest entry of each key, at most `limit` of them, oldest first; entries of the
+/// same time keep their order, `newer`'s after `older`'s.
+fn merge_by_time<'a, T: Clone, K: Eq + std::hash::Hash>(
+    older: &'a [T],
+    newer: &'a [T],
+    limit: usize,
+    key: impl Fn(&'a T) -> K,
+    time: impl Fn(&T) -> u64,
+) -> Vec<T> {
+    let mut all: Vec<&T> = older.iter().chain(newer).collect();
     // Stable: entries of the same second keep their order.
-    all.sort_by_key(|e| e.time);
-    let mut seen: HashSet<(&str, Option<char>)> = HashSet::new();
-    let mut kept: Vec<SavedHistoryEntry> = Vec::new();
+    all.sort_by_key(|e| time(e));
+    let mut seen: HashSet<K> = HashSet::new();
+    let mut kept: Vec<T> = Vec::new();
     for entry in all.into_iter().rev() {
         if kept.len() >= limit {
             break;
         }
-        if seen.insert((entry.text.as_str(), entry.separator)) {
+        if seen.insert(key(entry)) {
             kept.push(entry.clone());
         }
     }
@@ -153,6 +213,19 @@ mod tests {
     }
 
     #[test]
+    fn recent_files_keep_each_path_once_and_the_newest_hundred() {
+        let file = |i: u64| SavedRecentFile {
+            path: format!("/f{}", i % 150),
+            time: i,
+        };
+        let older: Vec<_> = (0..200).map(file).collect();
+        let merged = merge_recent(&older, &[file(10)]);
+        assert_eq!(merged.len(), RECENT_FILES_LIMIT);
+        assert_eq!(merged.last(), Some(&file(199)));
+        assert!(merged.iter().all(|f| f.time >= 100));
+    }
+
+    #[test]
     fn the_newest_entries_are_kept() {
         let older: Vec<_> = (0..5).map(|i| entry(&i.to_string(), i)).collect();
         let merged = merge_history(&older, &[], 2);
@@ -168,12 +241,23 @@ mod tests {
                 separator: Some('/'),
                 ..entry("foo", 2)
             }],
+            recent_files: Vec::new(),
         };
         let json = serde_json::to_string(&state)?;
         assert_eq!(
             json,
             r#"{"command_history":[{"text":"w","time":1}],"search_history":[{"text":"foo","separator":"/","time":2}]}"#
         );
+        assert_eq!(serde_json::from_str::<SavedState>(&json)?, state);
+        let state = SavedState {
+            recent_files: vec![SavedRecentFile {
+                path: "/a.rs".to_string(),
+                time: 3,
+            }],
+            ..state
+        };
+        let json = serde_json::to_string(&state)?;
+        assert!(json.ends_with(r#","recent_files":[{"path":"/a.rs","time":3}]}"#));
         assert_eq!(serde_json::from_str::<SavedState>(&json)?, state);
         assert_eq!(
             serde_json::from_str::<SavedState>("{}")?,

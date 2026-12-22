@@ -1,0 +1,13 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+te┌ Files ────────────────────── 0/0 ┐  
+~ │>                                 │  
+~ │                                  │  
+~ │                                  │  
+~ │                                  │  
+~ └ vied: cannot list the files: rg──┘  
+ NORMAL a.txt        1,1            All 
+"/p/a.txt" 1L, 4B                       
+cursor: 5,1

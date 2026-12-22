@@ -1,0 +1,26 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+#!/bin/sh                               
+# entry                                 
+name="x"                                
+if [ -n "$name" ]; then                 
+  echo "hi $name"                       
+fi                                      
+ NORMAL /s.sh    sh  1,1            All 
+"/s.sh" 6L, 71B                         
+cursor: 0,0
+aaaaaaaaa...............................
+aaaaaaa.................................
+bbbb.ccc................................
+dd......cdbbbbc....dddd.................
+..bbbb.ccccdbbbbc.......................
+dd......................................
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+........................................
+a: fg Blue bg Reset NONE
+b: fg Cyan bg Reset NONE
+c: fg Red bg Reset NONE
+d: fg Yellow bg Reset NONE
+e: fg Reset bg Reset BOLD | REVERSED

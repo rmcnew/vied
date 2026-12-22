@@ -133,7 +133,7 @@ impl Editor {
 
 /// What `:bdelete` and `:bwipeout` do to a buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Removal {
+pub(super) enum Removal {
     /// `:bdelete`: unload it and take it out of the buffer list.
     Delete,
     /// `:bwipeout`: forget it altogether.
@@ -351,8 +351,12 @@ impl Editor {
 
     /// Goes to `buffer` in the current window, as `:buffer` does (Vim's `set_curbuf()`): the
     /// buffer left behind is unloaded if it has no changes and 'hidden' is off.
-    fn goto_buffer(&mut self, buffer: BufferId, force: bool) {
+    pub(super) fn goto_buffer(&mut self, buffer: BufferId, force: bool) {
         if buffer == self.window.buffer() {
+            return;
+        }
+        // The tree's window shows only the tree.
+        if !self.leave_tree_window() || buffer == self.window.buffer() {
             return;
         }
         if !self.can_abandon(force) {
@@ -483,6 +487,10 @@ impl Editor {
         if target == self.window.buffer() {
             return;
         }
+        // The tree's window shows only the tree.
+        if !self.leave_tree_window() || target == self.window.buffer() {
+            return;
+        }
         let hidden = self.flag_option(OptionId::Hidden);
         if !hidden && self.needs_hiding(self.window.buffer()) {
             self.error("E37: No write since last change (add ! to override)");
@@ -571,7 +579,12 @@ impl Editor {
     /// Deletes or wipes out a buffer (Vim's `do_buffer()` with DOBUF_DEL or DOBUF_WIPE): the
     /// windows showing it close, and a window that cannot close shows another buffer, or an
     /// empty one if no other buffer is listed. Returns `false` if the buffer was not removed.
-    fn remove_buffer(&mut self, buffer: BufferId, removal: Removal, force: bool) -> bool {
+    pub(super) fn remove_buffer(
+        &mut self,
+        buffer: BufferId,
+        removal: Removal,
+        force: bool,
+    ) -> bool {
         let Some(buf) = self.buffers.get(buffer) else {
             return false;
         };

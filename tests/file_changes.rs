@@ -1,5 +1,6 @@
-//! External-change scenarios (plan M1.11, `:help timestamp`): the editor core and the file
-//! service working together on a `MemoryEnv`.
+//! External-change scenarios (plan M1.11, `:help timestamp`), and the file tree's and the
+//! picker's (plan M3.7, M3.8): the editor core, the file service, and the picker service
+//! working together on a `MemoryEnv`.
 //!
 //! Reads and writes go through the file service, as in the editor. Checks call the service's
 //! `check_file` directly, because a check that finds nothing sends no message and the test
@@ -22,7 +23,8 @@ use vied::core::options::{OptionId, OptionStore, OptionValue};
 use vied::env::{EnvHandle, RemoveKind};
 use vied::files::{FileRequest, ServiceConfig, check_file, run_service};
 use vied::persist::SkipList;
-use vied::testing::MemoryEnv;
+use vied::picker::{PickerOptions, PickerRequest};
+use vied::testing::{MemoryEnv, ScriptedProcess};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -36,6 +38,8 @@ struct Harness {
     requests: mpsc::Sender<FileRequest>,
     results: mpsc::Receiver<ServiceMessage>,
     cancel: CancellationToken,
+    picker: std::sync::mpsc::SyncSender<PickerRequest>,
+    picker_results: mpsc::Receiver<ServiceMessage>,
 }
 
 impl Harness {
@@ -59,6 +63,18 @@ impl Harness {
             service,
             cancel.clone(),
         ));
+        // Files are listed with commands through the environment, as in a remote one.
+        let (picker_tx, picker_results) = mpsc::channel(64);
+        let picker_options = PickerOptions {
+            walk_local: false,
+            threads: 1,
+        };
+        let (picker, _thread) = vied::picker::spawn(
+            Arc::new(EnvRegistry::new(env.clone())),
+            tokio::runtime::Handle::current(),
+            picker_tx,
+            picker_options,
+        )?;
         let config = EditorConfig {
             options,
             cwd: Some(EnvPath::new("/project")?),
@@ -71,6 +87,8 @@ impl Harness {
             requests,
             results,
             cancel,
+            picker,
+            picker_results,
         };
         let effects = harness.editor.open(vec![location(PATH)?]);
         harness.settle(effects).await?;
@@ -111,11 +129,35 @@ impl Harness {
                             .await?;
                         waiting += 1;
                     }
+                    Effect::ListTree { location } => {
+                        self.requests
+                            .send(FileRequest::ListTree { location })
+                            .await?;
+                        waiting += 1;
+                    }
+                    Effect::TreeOperation(operation) => {
+                        self.requests
+                            .send(FileRequest::TreeOperation(operation))
+                            .await?;
+                        waiting += 1;
+                    }
                     Effect::ClassifyFile { buffer, location } => {
                         self.requests
                             .send(FileRequest::Classify { buffer, location })
                             .await?;
                         classifying += 1;
+                    }
+                    Effect::PickerOpen { id, feed } => {
+                        self.picker.try_send(PickerRequest::Open { id, feed })?;
+                    }
+                    Effect::PickerQuery { id, query } => {
+                        self.picker.try_send(PickerRequest::Query { id, query })?;
+                    }
+                    Effect::PickerClose { id } => {
+                        self.picker.try_send(PickerRequest::Close { id })?;
+                    }
+                    Effect::PickerPreview(request) => {
+                        self.picker.try_send(PickerRequest::Preview(request))?;
                     }
                     Effect::CheckFile {
                         buffer,
@@ -140,6 +182,8 @@ impl Harness {
                     ServiceMessage::FileLoaded { .. }
                         | ServiceMessage::FileWritten { .. }
                         | ServiceMessage::DirectoryListed { .. }
+                        | ServiceMessage::TreeListed { .. }
+                        | ServiceMessage::TreeOperationDone { .. }
                 ) {
                     waiting -= 1;
                 }
@@ -160,6 +204,19 @@ impl Harness {
             self.settle(effects).await?;
         }
         Ok(all)
+    }
+
+    /// Gives the editor what the picker service publishes until `done` says the editor has
+    /// what the test waits for.
+    async fn picker_until(&mut self, done: impl Fn(&Editor) -> bool) -> TestResult {
+        while !done(&self.editor) {
+            let message = tokio::time::timeout(ANSWER_TIMEOUT, self.picker_results.recv())
+                .await?
+                .ok_or("the picker service stopped")?;
+            let effects = self.editor.handle(Event::Service(message));
+            self.settle(effects).await?;
+        }
+        Ok(())
     }
 
     /// Presses keys without carrying out their effects.
@@ -200,11 +257,17 @@ impl Harness {
             .unwrap_or_default()
     }
 
+    /// Returns the message shown: on the command line, or in the output view when it is too
+    /// long for the command line.
     fn message(&self) -> String {
-        self.editor
-            .message()
-            .map(|m| m.text().to_string())
-            .unwrap_or_default()
+        match self.editor.message() {
+            Some(message) => message.text().to_string(),
+            None => self
+                .editor
+                .output()
+                .map(|output| output.lines().collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default(),
+        }
     }
 
     fn modified(&self) -> bool {
@@ -215,6 +278,32 @@ impl Harness {
 
     fn prompt_message(&self) -> Option<&str> {
         self.editor.prompt().map(|p| p.message.as_str())
+    }
+
+    /// The lines of the file tree in the current window.
+    fn tree(&self) -> Vec<String> {
+        self.editor
+            .current_buffer()
+            .map(|b| b.text().contents().lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    /// Puts the cursor on the line of the file tree that shows `name`.
+    async fn tree_go_to(&mut self, name: &str) -> TestResult {
+        let line = self
+            .tree()
+            .iter()
+            .position(|l| l.trim_start().trim_start_matches(['▸', '▾', ' ']) == name)
+            .ok_or_else(|| format!("{name} is not in the tree: {:?}", self.tree()))?;
+        self.keys(&format!("{}G", line + 1)).await?;
+        Ok(())
+    }
+
+    async fn exists(&self, path: &str) -> bool {
+        match EnvPath::new(path) {
+            Ok(path) => self.env.stat(&path).await.is_ok(),
+            Err(_) => false,
+        }
     }
 }
 
@@ -544,5 +633,249 @@ async fn tab_completes_file_names_listed_by_the_file_service() -> TestResult {
     // A directory that cannot be read completes nothing.
     h.keys("<C-u>e nowhere/<Tab>").await?;
     assert_eq!(h.editor.command_line(), "e nowhere/");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The file tree (plan M3.7).
+// ---------------------------------------------------------------------------------------------
+
+fn project_tree() -> TestResult<MemoryEnv> {
+    let mem = with_file("notes\n")?;
+    for (name, text) in [
+        (".gitignore", "*.log\n!keep.log\nbuild/\n"),
+        ("a.log", ""),
+        ("keep.log", ""),
+        ("build/out.o", ""),
+        ("sub/.gitignore", "secret.txt\n!x.log\n"),
+        ("sub/secret.txt", ""),
+        ("sub/ok.txt", ""),
+        ("sub/x.log", ""),
+        ("sub/deeper/y.log", ""),
+    ] {
+        mem.add_file(&EnvPath::new(format!("/project/{name}"))?, text);
+    }
+    Ok(mem)
+}
+
+#[tokio::test]
+async fn the_tree_lists_lazily_and_follows_nested_gitignore_files() -> TestResult {
+    let mut h = Harness::open(project_tree()?, OptionStore::default()).await?;
+    let effects = h.keys(":Tree<CR>").await?;
+    let listed = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::ListTree { .. }))
+        .count();
+    assert_eq!(listed, 1, "only the root is listed");
+    assert_eq!(
+        h.tree(),
+        ["/project/", "▸ sub/", "  keep.log", "  notes.txt"]
+    );
+    h.tree_go_to("sub/").await?;
+    h.keys("<CR>").await?;
+    // The nested file ignores secret.txt and lets x.log back in; y.log deeper down is
+    // ignored by the root's rule again.
+    assert_eq!(
+        h.tree(),
+        [
+            "/project/",
+            "▾ sub/",
+            "  ▸ deeper/",
+            "    ok.txt",
+            "    x.log",
+            "  keep.log",
+            "  notes.txt"
+        ]
+    );
+    h.tree_go_to("deeper/").await?;
+    h.keys("<CR>").await?;
+    assert_eq!(h.tree().len(), 7, "deeper holds nothing shown");
+    h.keys("I").await?;
+    let shown = h.tree();
+    for name in ["build/", "a.log", "secret.txt", "y.log"] {
+        assert!(
+            shown.iter().any(|l| l.ends_with(name)),
+            "{name} is shown with I: {shown:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tree_operations_change_the_files_and_buffers_follow() -> TestResult {
+    let mut h = Harness::open(project_tree()?, OptionStore::default()).await?;
+    h.keys(":Tree<CR>").await?;
+    // Create a file in a new directory.
+    h.tree_go_to("sub/").await?;
+    h.keys("anew/made.txt<CR>").await?;
+    assert!(h.exists("/project/sub/new/made.txt").await);
+    assert!(
+        h.tree().iter().any(|l| l.ends_with("made.txt")),
+        "{:?}",
+        h.tree()
+    );
+    // Rename the file the other window shows: its buffer takes the new name, and writing
+    // it writes there.
+    h.tree_go_to("notes.txt").await?;
+    h.keys("r<C-u>sub/renamed.txt<CR>").await?;
+    assert!(!h.exists(PATH).await);
+    assert!(h.exists("/project/sub/renamed.txt").await);
+    h.keys("<C-w>lAmore<Esc>:w<CR>").await?;
+    let written = h
+        .env
+        .read_to_end(&EnvPath::new("/project/sub/renamed.txt")?, 1 << 20)
+        .await?;
+    assert_eq!(written, b"notesmore\n");
+    assert!(!h.exists(PATH).await, "nothing is written at the old name");
+    // Copy a directory, then delete the original; the copy stays.
+    h.keys("<C-w>h").await?;
+    h.tree_go_to("new/").await?;
+    h.keys("c").await?;
+    h.tree_go_to("/project/").await?;
+    h.keys("p").await?;
+    assert!(h.exists("/project/new/made.txt").await);
+    h.tree_go_to("sub/").await?;
+    h.keys("d").await?;
+    assert!(
+        h.prompt_message()
+            .is_some_and(|m| m.contains("and everything in it")),
+        "{:?}",
+        h.prompt_message()
+    );
+    h.keys("y").await?;
+    assert!(!h.exists("/project/sub/ok.txt").await);
+    assert!(h.exists("/project/new/made.txt").await);
+    // The buffer of the deleted file had no changes left: it went with it.
+    assert!(h.editor.buffers().filter(|b| b.is_listed()).all(|b| {
+        b.location()
+            .is_none_or(|l| !l.path.to_string().contains("/sub/"))
+    }),);
+    // A failed operation says why.
+    h.tree_go_to("keep.log").await?;
+    h.keys("r<C-u>new<CR>").await?;
+    assert!(h.message().contains("exists"), "{}", h.message());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_rename_onto_an_open_file_changes_no_buffer() -> TestResult {
+    // Regression (M3 review C-1): the buffer of notes.txt took keep.log's name although the
+    // rename failed, so two buffers had one name and `:w!` would have written over keep.log.
+    let mut h = Harness::open(project_tree()?, OptionStore::default()).await?;
+    h.mem
+        .add_file(&EnvPath::new("/project/keep.log")?, "kept\n".to_string());
+    h.keys(":split /project/keep.log<CR>").await?;
+    h.keys(":Tree<CR>").await?;
+    h.tree_go_to("notes.txt").await?;
+    h.keys("r<C-u>keep.log<CR>").await?;
+    assert!(h.message().contains("already exists"), "{}", h.message());
+    assert!(h.exists(PATH).await, "nothing was renamed");
+    let names: Vec<String> = h
+        .editor
+        .buffers()
+        .filter_map(|b| b.location().map(|l| l.path.to_string()))
+        .collect();
+    assert_eq!(
+        names.iter().filter(|n| *n == "/project/keep.log").count(),
+        1,
+        "{names:?}"
+    );
+    assert!(names.iter().any(|n| n == PATH), "{names:?}");
+    // Writing every buffer leaves keep.log as it was.
+    h.keys(":wall!<CR>").await?;
+    let kept = h
+        .env
+        .read_to_end(&EnvPath::new("/project/keep.log")?, 1 << 20)
+        .await?;
+    assert_eq!(kept, b"kept\n");
+    Ok(())
+}
+
+/// Scripts `program` with `args` to write `stdout` and exit with 0.
+fn script(mem: &MemoryEnv, program: &str, args: &[String], stdout: &str) {
+    mem.script_process(ScriptedProcess {
+        program: program.to_string(),
+        args: args.to_vec(),
+        stdout: stdout.to_string().into(),
+        stderr: Default::default(),
+        code: 0,
+        delay: Duration::ZERO,
+    });
+}
+
+/// The picker is open and its source has given everything.
+fn picker_finished(editor: &Editor) -> bool {
+    editor.picker().is_some_and(|p| !p.results().running)
+}
+
+#[tokio::test]
+async fn the_files_picker_lists_with_rg_and_opens_the_file_picked() -> TestResult {
+    let mem = with_file("notes\n")?;
+    mem.add_file(&EnvPath::new("/project/src/lib.rs")?, "pub fn lib() {}\n");
+    let rg = ["--no-config", "--files", "--null"].map(String::from);
+    script(&mem, "rg", &rg, "notes.txt\0src/lib.rs\0");
+    let mut h = Harness::open(mem, OptionStore::default()).await?;
+    h.keys("\\f").await?;
+    h.picker_until(|e| picker_finished(e) && e.picker().is_some_and(|p| p.results().total == 2))
+        .await?;
+    h.keys("lib").await?;
+    h.picker_until(|e| {
+        e.picker()
+            .is_some_and(|p| p.results().matched == 1 && p.query() == "lib")
+    })
+    .await?;
+    // The preview of a file not in a buffer is read by the picker service.
+    h.picker_until(|e| {
+        e.picker()
+            .and_then(|p| p.preview())
+            .is_some_and(|p| p.lines == ["pub fn lib() {}"])
+    })
+    .await?;
+    h.keys("<CR>").await?;
+    assert!(h.editor.picker().is_none());
+    assert_eq!(h.text(), "pub fn lib() {}");
+    let recent: Vec<String> = h
+        .editor
+        .saved_state()
+        .recent_files
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(recent, ["/project/notes.txt", "/project/src/lib.rs"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_grep_goes_to_the_line_picked() -> TestResult {
+    let mem = with_file("notes\n")?;
+    mem.add_file(
+        &EnvPath::new("/project/src/lib.rs")?,
+        "one\ntwo\nlet needle = 1;\n",
+    );
+    let [(rg, _), _] = vied::picker::grep_commands("needle");
+    let args: Vec<String> = rg
+        .arguments()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    script(&mem, "rg", &args, "./src/lib.rs:3:5:let needle = 1;\n");
+    let mut h = Harness::open(mem, OptionStore::default()).await?;
+    h.keys("\\/needle").await?;
+    h.picker_until(|e| {
+        picker_finished(e)
+            && e.picker()
+                .is_some_and(|p| p.query() == "needle" && p.results().total == 1)
+    })
+    .await?;
+    let item = h
+        .editor
+        .picker()
+        .and_then(|p| p.selected_item())
+        .map(|i| i.item.text.clone());
+    assert_eq!(item.as_deref(), Some("src/lib.rs:3: let needle = 1;"));
+    h.keys("<CR>").await?;
+    assert_eq!(h.text(), "one\ntwo\nlet needle = 1;");
+    let cursor = h.editor.window().cursor();
+    assert_eq!((cursor.line.get(), cursor.col.get()), (2, 4));
     Ok(())
 }

@@ -8,7 +8,7 @@ b  foo1
 c  foo2                       
 d  foo3                       
  x foo1                       
- /c.txt [+]           6,8 All 
+ INSERT /c.txt [+]    6,8 All 
 match 1 of 3                  
 cursor: 7,5
 ..............................

@@ -1,0 +1,15 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+>-------x~~$        
+a+b$                
+ /l.txt   1,2-9 Top 
+"/l.txt" 3L, 10B    
+cursor: 8,0
+aaaaaaaa.aaa........
+.a.a................
+bbbbbbbbbbbbbbbbbbbb
+....................
+a: fg Blue bg Reset NONE
+b: fg Reset bg Reset BOLD | REVERSED

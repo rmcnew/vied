@@ -10,6 +10,7 @@
 //! it is (see [`Layout::areas`]). The sizes of the children of a frame add up to the size of
 //! the frame along its direction, and equal it across.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use contracts::*;
@@ -366,6 +367,18 @@ impl Frame {
         }
     }
 
+    /// Whether the frame keeps its width when windows are made the same size (Vim's
+    /// `frame_fixed_width()`): a window in `fixed`, a row with one, or a column of them.
+    fn fixed_width(&self, fixed: &BTreeSet<WindowId>) -> bool {
+        match &self.node {
+            Node::Leaf(w) => fixed.contains(w),
+            Node::Split(Direction::Row, children) => children.iter().any(|c| c.fixed_width(fixed)),
+            Node::Split(Direction::Column, children) => {
+                children.iter().all(|c| c.fixed_width(fixed))
+            }
+        }
+    }
+
     /// The smallest this frame can be along `direction` while `current` gets 'winheight' or
     /// 'winwidth' and every other window 'winminheight' or 'winminwidth' (Vim's
     /// `frame_minheight()` and `frame_minwidth()`). `ends` says where its windows have no
@@ -484,8 +497,17 @@ impl Frame {
     /// it stacks that way, rounded to the nearest cell, and the last frame takes what remains.
     /// Along a split that is not, the frames keep their sizes but the last. With
     /// `only_current`, a frame across the whole area that keeps its size and does not hold the
-    /// current window is left as it is.
-    fn equalize(&mut self, how: Equalizing, top: bool, ends: Ends, width: usize, height: usize) {
+    /// current window is left as it is. Across a row, a frame of `fixed` windows keeps its
+    /// width as far as there is room, and takes no share of the rest (Vim's 'winfixwidth').
+    fn equalize(
+        &mut self,
+        how: Equalizing,
+        fixed: &BTreeSet<WindowId>,
+        top: bool,
+        ends: Ends,
+        width: usize,
+        height: usize,
+    ) {
         self.width = width;
         self.height = height;
         let Node::Split(direction, children) = &mut self.node else {
@@ -502,6 +524,7 @@ impl Frame {
         let mut room = 0;
         let mut current_size = 0;
         let mut has_current = false;
+        let mut fixed_sizes: Vec<Option<isize>> = vec![None; children.len()];
         if equalizing {
             // The last window has no border where the frame reaches an open edge (no
             // separator at the right, no status line at the bottom with 'laststatus' 0), so
@@ -519,17 +542,55 @@ impl Frame {
             total_windows = (least_total + extra) / (least + 1);
             has_current = children.iter().any(|c| c.contains(how.current));
             room = signed(along(direction, width, height)) - wanted_total;
+            let mut current_decided = false;
             if room < 0 {
                 current_size = wanted + room;
                 room = 0;
-            } else if !has_current {
-                current_size = 0;
-            } else if total_windows > 1 && (room + total_windows - 2) / (total_windows - 1) > wanted
-            {
-                current_size = (room + wanted + (total_windows - 1) * (least + 1)) / total_windows;
-                room -= current_size - wanted;
-            } else {
-                current_size = wanted;
+                current_decided = true;
+            } else if direction == Direction::Row {
+                for (i, child) in children.iter().enumerate() {
+                    if !child.fixed_width(fixed) {
+                        continue;
+                    }
+                    let end = ends.child(direction, i, last);
+                    let n = child.min_size(direction, None, &how, end);
+                    let mut size = signed(child.extent(direction));
+                    if child.contains(how.current) {
+                        room += wanted - least;
+                        current_size = 0;
+                        current_decided = true;
+                        // As in Vim's `win_equal_rec()`, the frame's width, separator
+                        // included, is held to 'winwidth', and a fixed frame holding the
+                        // current window takes no windows from the count but the current
+                        // one; `CTRL-W =` then sizes windows as Vim does.
+                        size = size.max(wanted);
+                    } else {
+                        // Its windows take no share of the room.
+                        let open = if i == last { extra } else { 0 };
+                        total_windows -= (n + open) / (least + 1);
+                    }
+                    room -= size - n;
+                    if room < 0 {
+                        size += room;
+                        room = 0;
+                    }
+                    if let Some(slot) = fixed_sizes.get_mut(i) {
+                        *slot = Some(size);
+                    }
+                }
+            }
+            if !current_decided {
+                current_size = if !has_current {
+                    0
+                } else if total_windows > 1
+                    && (room + total_windows - 2) / (total_windows - 1) > wanted
+                {
+                    let size = (room + wanted + (total_windows - 1) * (least + 1)) / total_windows;
+                    room -= size - wanted;
+                    size
+                } else {
+                    wanted
+                };
             }
             if has_current {
                 total_windows -= 1;
@@ -539,10 +600,14 @@ impl Frame {
         for (i, child) in children.iter_mut().enumerate() {
             let end = ends.child(direction, i, last);
             let mut windows = 1;
+            let fixed_size = fixed_sizes.get(i).copied().flatten();
             let size = if i == last {
                 remaining
             } else if !equalizing {
                 signed(child.extent(direction))
+            } else if let Some(size) = fixed_size {
+                windows = 0;
+                size
             } else {
                 let n = child.min_size(direction, None, &how, end);
                 let m = child.min_size(direction, Some(how.current), &how, end);
@@ -574,8 +639,8 @@ impl Frame {
             if !keep {
                 let size = unsigned(size);
                 match direction {
-                    Direction::Column => child.equalize(how, false, end, width, size),
-                    Direction::Row => child.equalize(how, false, end, size, height),
+                    Direction::Column => child.equalize(how, fixed, false, end, width, size),
+                    Direction::Row => child.equalize(how, fixed, false, end, size, height),
                 }
             }
             remaining -= size;
@@ -795,6 +860,9 @@ pub struct Removed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     root: Frame,
+    /// The windows that keep their width when windows are made the same size, as with
+    /// Vim's 'winfixwidth'.
+    fixed_width: BTreeSet<WindowId>,
 }
 
 #[invariant(self.is_valid(), "the frames of a layout fit together")]
@@ -805,6 +873,7 @@ impl Layout {
     pub fn new(window: WindowId, width: usize, height: usize) -> Self {
         Self {
             root: Frame::leaf(window, width.min(MAX_EXTENT), height.min(MAX_EXTENT)),
+            fixed_width: BTreeSet::new(),
         }
     }
 
@@ -950,7 +1019,24 @@ impl Layout {
     fn equalize_with(&mut self, how: Equalizing) {
         let (width, height) = (self.root.width, self.root.height);
         let ends = self.area_ends(how.status);
-        self.root.equalize(how, true, ends, width, height);
+        self.root
+            .equalize(how, &self.fixed_width, true, ends, width, height);
+    }
+
+    /// Makes `window` keep its width when windows are made the same size, or stops it, as
+    /// Vim's 'winfixwidth' does.
+    pub fn set_fixed_width(&mut self, window: WindowId, fixed: bool) {
+        if fixed {
+            self.fixed_width.insert(window);
+        } else {
+            self.fixed_width.remove(&window);
+        }
+    }
+
+    /// Returns `true` if `window` keeps its width when windows are made the same size.
+    #[must_use]
+    pub fn has_fixed_width(&self, window: WindowId) -> bool {
+        self.fixed_width.contains(&window)
     }
 
     /// Makes room for the status lines that `status` gives the windows at the bottom, which
@@ -1249,6 +1335,7 @@ impl Layout {
             siblings = children.iter().filter_map(Frame::window).collect();
         }
         let next = next.ok_or(LayoutError::UnknownWindow(window))?;
+        self.fixed_width.remove(&window);
         Ok(Removed {
             next,
             direction,
@@ -2237,6 +2324,32 @@ mod tests {
             .unwrap();
         assert_eq!(layout.describe(), "row(1, col(row(2, 3), 4))");
         assert!(layout.is_valid());
+    }
+
+    #[test]
+    fn a_fixed_width_window_keeps_its_width_when_windows_are_made_equal() {
+        // Vim 9.1 in 80x24: `:topleft vertical 30split`, `:setlocal winfixwidth`,
+        // `<C-w>l:vsplit` gives widths [30, 24, 24], and `<C-w>=` keeps them.
+        let mut layout = Layout::new(w(1), 80, 23);
+        layout
+            .split_edge(w(2), Direction::Row, false, Some(30), StatusLines::Always)
+            .unwrap();
+        assert_eq!(widths(&layout), vec![30, 49]);
+        layout.set_fixed_width(w(2), true);
+        assert!(layout.has_fixed_width(w(2)));
+        layout.split(w(1), w(3), split(Direction::Row)).unwrap();
+        assert_eq!(widths(&layout), vec![30, 24, 24]);
+        layout.equalize(None, w(3), ALWAYS);
+        assert_eq!(widths(&layout), vec![30, 24, 24]);
+        // Without it, the window is made the same size as the others.
+        layout.set_fixed_width(w(2), false);
+        layout.equalize(None, w(3), ALWAYS);
+        assert_eq!(widths(&layout), vec![26, 26, 26]);
+        // A closed window is forgotten.
+        layout.set_fixed_width(w(2), true);
+        let prefer = ClosePreference::default();
+        layout.remove(w(2), prefer, StatusLines::Always).unwrap();
+        assert!(!layout.has_fixed_width(w(2)));
     }
 
     #[test]

@@ -196,6 +196,92 @@ pub fn byte_col_at(line: RopeSlice<'_>, want: DisplayCol, tabstop: usize) -> Byt
     last
 }
 
+/// Where a point of a window lands in a line (for the mouse): the byte column of the cell
+/// shown there, and whether the point is past the text of its screen row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellHit {
+    /// The cell's first byte; past the text, the last cell before the point.
+    pub col: ByteCol,
+    /// The point is right of the row's last cell, or below the line's last row.
+    pub past_end: bool,
+}
+
+/// Finds the cell of `line` shown at `row` and display column `col`, laid out as the screen
+/// shows it: wrapped at `width` columns, a wide character that does not fit moving to the
+/// next row, or with `width` `None` on one row from column zero.
+///
+/// # Examples
+///
+/// ```
+/// use ropey::Rope;
+/// use vied::core::text::{ByteCol, CellHit, cell_hit};
+///
+/// let rope = Rope::from_str("abcdef");
+/// let hit = cell_hit(rope.slice(..), 8, Some(4), 1, 1);
+/// assert_eq!(hit, CellHit { col: ByteCol::new(5), past_end: false });
+/// let hit = cell_hit(rope.slice(..), 8, Some(4), 1, 3);
+/// assert_eq!(hit, CellHit { col: ByteCol::new(5), past_end: true });
+/// ```
+#[must_use]
+pub fn cell_hit(
+    line: RopeSlice<'_>,
+    tabstop: usize,
+    width: Option<usize>,
+    row: usize,
+    col: usize,
+) -> CellHit {
+    let width = width.map(|w| w.max(1));
+    let (mut at_row, mut x) = (0, 0);
+    let mut last = None;
+    for cell in LineCells::new(line, tabstop) {
+        let cell_width = cell.width.max(1);
+        if let (Some(width), CellContent::Text(_)) = (width, &cell.content)
+            && x + cell_width.min(width) > width
+        {
+            at_row += 1;
+            x = 0;
+        }
+        if at_row > row {
+            break;
+        }
+        // The rows and columns the cell covers: a tab or a control character's visible form
+        // may go on in the next row.
+        let mut remaining = cell_width;
+        let (mut r, mut cx) = (at_row, x);
+        while remaining > 0 {
+            if let Some(width) = width
+                && cx >= width
+            {
+                r += 1;
+                cx = 0;
+            }
+            let take = width.map_or(remaining, |w| remaining.min(w - cx));
+            if r == row && (cx..cx + take).contains(&col) {
+                return CellHit {
+                    col: cell.byte,
+                    past_end: false,
+                };
+            }
+            cx += take;
+            remaining -= take;
+        }
+        if r > row {
+            // The cell started on the row asked for and went on past it.
+            return CellHit {
+                col: cell.byte,
+                past_end: false,
+            };
+        }
+        last = Some(cell.byte);
+        at_row = r;
+        x = cx;
+    }
+    CellHit {
+        col: last.unwrap_or(ByteCol::ZERO),
+        past_end: true,
+    }
+}
+
 /// Returns the byte column of the first character that is not a space or a tab, or the last
 /// grapheme if the line is all blanks (Vim's `^`).
 #[must_use]

@@ -1,0 +1,26 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+CC = cc                                 
+# build                                 
+all: main.o                             
+        $(CC) -o app main.o             
+.PHONY: all                             
+~                                       
+ NORMAL /Makefile    1,1            All 
+"/Makefile" 5L, 60B                     
+cursor: 0,0
+aa.b.cc.................................
+ddddddd.................................
+aaaa....................................
+........aaaaa...........................
+aaaaaaa.................................
+d.......................................
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+........................................
+a: fg Magenta bg Reset NONE
+b: fg Yellow bg Reset NONE
+c: fg Red bg Reset NONE
+d: fg Blue bg Reset NONE
+e: fg Reset bg Reset BOLD | REVERSED

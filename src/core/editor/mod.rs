@@ -15,6 +15,7 @@ mod cmdcomplete;
 mod cmdedit;
 mod cmdhistory;
 mod cmdline;
+mod display;
 mod excmd;
 mod filecmd;
 mod files;
@@ -25,15 +26,19 @@ mod insert;
 mod linecmd;
 mod listing;
 mod mappings;
+mod mouse;
 mod normal;
 mod operator;
 mod output;
+mod picker;
 mod recovery;
 mod repeat;
 mod search;
 mod setcmd;
 mod shell;
 mod substitute;
+mod syntax;
+mod tree;
 mod view;
 mod visual;
 mod wincmd;
@@ -43,6 +48,7 @@ mod windows;
 mod tests;
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -63,6 +69,7 @@ use crate::core::layout::Window;
 use crate::core::location::{EnvPath, Location};
 use crate::core::marks::{MarkMove, map_mark};
 use crate::core::options::{OptionContext, OptionId, OptionStore, OptionValue};
+use crate::core::presentation::PresentationConfig;
 use crate::core::registers::{
     ClipboardOption, RegisterName, RegisterValue, Registers, WriteReason,
 };
@@ -70,10 +77,13 @@ use crate::core::text::{
     Bias, ByteCol, ChangeSet, DisplayCol, Edit, LineIdx, Position, Text, Transaction, byte_col_at,
     display_col_of, first_non_blank, is_grapheme_boundary, prev_grapheme_boundary,
 };
+use crate::core::theme::ColorDepth;
 
 pub use cmdcomplete::CommandLineMenu;
+pub use display::{CursorShape, Gutter, ListChars, SIGN_WIDTH};
 pub use files::{Prompt, PromptChoice};
 pub use insert::CompletionMenu;
+pub use mouse::MouseTarget;
 pub use output::{MESSAGE_HISTORY, Output};
 pub use repeat::{MAX_MACRO_DEPTH, MAX_TYPEAHEAD, decode_keys, encode_keys};
 pub use shell::DEFAULT_OUTPUT_LIMIT;
@@ -221,6 +231,10 @@ pub struct EditorConfig {
     pub mappings: Vec<MapDefinition>,
     /// The most output a filter, `:r !`, or `:w !` command may give, in bytes (design G28).
     pub shell_output_limit: usize,
+    /// Languages, syntax limits, the theme, and the status line, from the configuration.
+    pub presentation: PresentationConfig,
+    /// The terminal's color depth, which themes are downsampled to.
+    pub color_depth: ColorDepth,
 }
 
 impl Default for EditorConfig {
@@ -244,6 +258,8 @@ impl Default for EditorConfig {
             start_time: 0,
             shell_output_limit: shell::DEFAULT_OUTPUT_LIMIT,
             mappings: Vec::new(),
+            presentation: PresentationConfig::default(),
+            color_depth: ColorDepth::default(),
         }
     }
 }
@@ -417,6 +433,32 @@ pub struct Editor {
     listing_wait: Option<cmdcomplete::ListingWait>,
     /// The id of the last directory listing asked for.
     next_listing: u64,
+    /// Languages, the theme, and the status line.
+    presentation: syntax::Presentation,
+    /// Matching brackets are highlighted (`:help matchparen`).
+    matchparen: bool,
+    /// What a drag of the mouse moves, from the press that started it.
+    mouse_drag: Option<mouse::MouseDrag>,
+    /// The file trees of the tab pages, by the buffer that shows each.
+    trees: HashMap<BufferId, crate::core::tree::FileTree>,
+    /// Whether the file tree is shown, in every tab page.
+    tree_shown: bool,
+    /// The entry `c` in a tree remembered for `p`.
+    tree_clipboard: Option<Location>,
+    /// The entry each tree puts its cursor on once it is listed.
+    tree_reveal: HashMap<BufferId, EnvPath>,
+    /// The directories watched for the trees.
+    tree_watched: HashSet<Location>,
+    /// The line of text the command line asks for.
+    input: Option<tree::InputPrompt>,
+    /// The files opened recently, oldest first, for the picker.
+    recent_files: Vec<crate::core::state::SavedRecentFile>,
+    /// The open picker (design §14.2).
+    picker: Option<crate::core::picker::PickerState>,
+    /// The id the last picker got.
+    next_picker: u64,
+    /// Where the cursor goes in a buffer picked from live grep, once its file is read.
+    picked_position: Option<(BufferId, Position)>,
 }
 
 impl Editor {
@@ -430,6 +472,13 @@ impl Editor {
             buffer.set_number(1);
             buffer
         });
+        let themes_dir = config
+            .config_file
+            .as_ref()
+            .and_then(EnvPath::parent)
+            .and_then(|dir| dir.join(b"themes").ok());
+        let (presentation, theme_error) =
+            syntax::Presentation::new(config.presentation, config.color_depth, themes_dir);
         let mut editor = Self {
             buffers,
             window: Window::new(scratch, 1, 1),
@@ -516,9 +565,26 @@ impl Editor {
             start_time: config.start_time,
             listing_wait: None,
             next_listing: 0,
+            presentation,
+            matchparen: true,
+            mouse_drag: None,
+            trees: HashMap::new(),
+            tree_shown: false,
+            tree_clipboard: None,
+            tree_reveal: HashMap::new(),
+            tree_watched: HashSet::new(),
+            input: None,
+            recent_files: Vec::new(),
+            picker: None,
+            next_picker: 0,
+            picked_position: None,
         };
+        editor.define_default_mappings();
         editor.define_config_mappings(config.mappings);
         editor.layout();
+        if let Some(error) = theme_error {
+            editor.set_message(MessageKind::Error, error.to_string());
+        }
         editor
     }
 
@@ -617,6 +683,7 @@ impl Editor {
             self.run_commands(commands);
         }
         self.collect_journal();
+        self.collect_syntax();
         std::mem::take(&mut self.effects)
     }
 
@@ -674,11 +741,17 @@ impl Editor {
             Event::Terminal(TerminalEvent::Resize { width, height }) => {
                 self.screen_width = width;
                 self.screen_height = height;
+                let rows = self.output_rows();
+                if let Some(output) = self.output.as_mut() {
+                    output.rewrap(usize::from(width), rows);
+                }
+                self.picker_resized();
                 self.layout();
             }
             // Vim checks for changes made by others when it regains focus (`:help timestamp`).
             Event::Terminal(TerminalEvent::FocusGained) => self.check_current_file(),
             Event::Terminal(TerminalEvent::FocusLost) => {}
+            Event::Terminal(TerminalEvent::Mouse(input)) => self.handle_mouse(input),
             Event::Timer(TYPEAHEAD_TIMER) => self.run_typeahead(),
             Event::Timer(CLIPBOARD_TIMER) => self.clipboard_timed_out(),
             Event::Timer(mappings::MAPPING_TIMER) => self.mapping_timed_out(),
@@ -694,8 +767,10 @@ impl Editor {
         }
         if self.exit.is_none() {
             self.run_wanted_check();
+            self.fit_gutters();
         }
         self.collect_journal();
+        self.collect_syntax();
         std::mem::take(&mut self.effects)
     }
 
@@ -919,11 +994,19 @@ impl Editor {
         if kind != MessageKind::Error && self.error_unseen {
             return;
         }
-        self.error_unseen = kind == MessageKind::Error;
         self.message_serial = self.message_serial.wrapping_add(1);
         if history {
             self.message_history.push(kind, &text);
         }
+        if self.message_needs_view(kind, &text) {
+            // Instead of Vim's "Press ENTER" prompt, the whole message is shown in the output
+            // view, where it is seen; the command line is cleared, as after Vim's prompt.
+            self.error_unseen = false;
+            self.message = None;
+            self.open_output([(kind, text)]);
+            return;
+        }
+        self.error_unseen = kind == MessageKind::Error;
         self.message = Some(Message {
             text,
             kind,
@@ -1150,6 +1233,18 @@ impl Editor {
             self.confirm_key(key);
             return;
         }
+        if self.picker.is_some() {
+            self.picker_key(key);
+            // A picker opened with `<C-o>` was that command: once it closes, Insert mode goes
+            // on, in whatever window the pick went to.
+            if self.picker.is_none()
+                && self.mode == Mode::InsertNormal
+                && self.clipboard_wait.is_none()
+            {
+                self.resume_insert();
+            }
+            return;
+        }
         if self.output.is_some() && self.output_key(key) {
             return;
         }
@@ -1184,6 +1279,10 @@ impl Editor {
         self.redraw = true;
         if self.prompt.is_some() || self.confirm.is_some() {
             // A question is answered with one key; pasted text does not answer it.
+            return;
+        }
+        if self.picker.is_some() {
+            self.paste_picker(text);
             return;
         }
         match self.mode {
@@ -1229,6 +1328,7 @@ impl Editor {
             | ServiceMessage::FileChanged { .. }
             | ServiceMessage::FileTouched { .. }
             | ServiceMessage::RecoveryFound { .. }
+            | ServiceMessage::TreeOperationDone { .. }
                 if self.clipboard_wait.is_some() =>
             {
                 self.deferred.push(message);
@@ -1267,10 +1367,22 @@ impl Editor {
                 self.directory_checked(&location, check);
             }
             ServiceMessage::DirectoryListed { id, entries } => self.directory_listed(id, entries),
+            ServiceMessage::TreeListed { location, result } => self.tree_listed(&location, result),
+            ServiceMessage::TreeOperationDone { operation, result } => {
+                self.tree_operation_done(&operation, result);
+            }
+            ServiceMessage::DirectoryChanged { location } => self.tree_directory_changed(location),
+            ServiceMessage::PickerResults(results) => self.picker_results(*results),
+            ServiceMessage::PickerPreview(preview) => self.picker_preview(*preview),
             ServiceMessage::ShellDone { id, result } => self.shell_done(id, result),
             ServiceMessage::Resumed => self.resumed(),
             ServiceMessage::StateLoaded { state, notice } => self.state_loaded(&state, notice),
-            ServiceMessage::ConfigLoaded(update) => self.config_loaded(update),
+            ServiceMessage::ConfigLoaded(update) => self.config_loaded(*update),
+            ServiceMessage::Parsed(result) => self.syntax_parsed(*result),
+            ServiceMessage::Highlighted(result) => self.syntax_highlighted(*result),
+            ServiceMessage::ThemeLoaded { name, path, result } => {
+                self.theme_loaded(&name, &path, result);
+            }
             ServiceMessage::FileClassified {
                 buffer,
                 location,
@@ -1318,6 +1430,7 @@ impl Editor {
             self.reloading.retain(|b| *b != buffer);
             // The changes were discarded.
             self.remove_recovery(buffer);
+            self.restart_syntax(buffer);
         } else {
             let now = self.clock.now();
             if let Some(buf) = self.buffers.get_mut(buffer) {
@@ -1388,7 +1501,12 @@ impl Editor {
             self.info(text);
         }
         if !reload {
+            // After the file's message, as Vim's FileType autocommands run after it, so that
+            // a warning that highlighting is off shows.
+            self.detect_filetype(buffer);
             self.find_recovery(buffer);
+            self.remember_recent(buffer);
+            self.go_to_picked_position(buffer);
         }
         self.redraw = true;
     }
@@ -1455,6 +1573,10 @@ impl Editor {
             ),
         };
         buf.set_load_state(state);
+        if state == LoadState::New {
+            // A new file gets its type from its name (Vim's `BufNewFile`).
+            self.detect_filetype(buffer);
+        }
         if buffer == self.window.buffer() {
             self.set_message(kind, text);
         }
@@ -1765,6 +1887,7 @@ impl Editor {
                 buf.marks_mut().record_change(first.start, textwidth);
             }
         }
+        self.syntax_edited(buffer, change);
         self.window.jumps_mut().map(buffer, change);
         self.window.tags_mut().map(buffer, change);
         self.map_other_windows(buffer, change);

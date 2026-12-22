@@ -538,7 +538,7 @@ mod tests {
         let (mut editor, _) = editor_with("xa\nb\nxc\nxd", 40, 10);
         let _ = keys(&mut editor, ":g/x/p<CR>");
         let output = editor.output().expect("the lines are listed");
-        assert_eq!(output.lines(), ["xa", "xc", "xd"]);
+        assert_eq!(output.lines().collect::<Vec<_>>(), ["xa", "xc", "xd"]);
     }
 
     #[test]

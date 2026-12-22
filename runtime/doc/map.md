@@ -105,6 +105,22 @@ as typed, before mappings apply.
 `<Leader>` in a mapping stands for the key set by `leader` in the configuration, `\` by
 default. It is replaced when the mapping is made.
 
+vied has default mappings of its own, in Normal mode, which `:map` lists with the others:
+
+| Keys | Does |
+|------|------|
+| `<Leader>e` | [`:Tree toggle`](#:Tree-toggle) |
+| `<Leader>E` | [`:Tree reveal`](#:Tree-reveal) |
+| `<Leader>f` | [`:Pick files`](#:Pick) |
+| `<Leader>b` | [`:Pick buffers`](#:Pick) |
+| `<Leader>r` | [`:Pick recent`](#:Pick) |
+| `<Leader>/` | [`:Pick grep`](#:Pick) |
+| `<Leader>:` | [`:Pick commands`](#:Pick) |
+
+A mapping of the same keys takes the place of a default one, and `:mapclear` removes them
+too. `:Config reload` makes them again with the new leader, except for keys another mapping
+uses.
+
 ## Mappings in the configuration file {#config-mappings} {#keymap}
 
 ```toml
@@ -128,6 +144,14 @@ The sections are `normal`, `visual` (Visual and Select), `select`, `operator`, `
 |--------|------|
 | `config.edit` | [`:Config edit`](#:Config-edit) |
 | `config.reload` | [`:Config reload`](#:Config-reload) |
+| `tree.toggle` | [`:Tree toggle`](#:Tree-toggle) |
+| `tree.reveal` | [`:Tree reveal`](#:Tree-reveal) |
+| `picker.files` | [`:Pick files`](#:Pick) |
+| `picker.buffers` | [`:Pick buffers`](#:Pick) |
+| `picker.recent` | [`:Pick recent`](#:Pick) |
+| `picker.grep` | [`:Pick grep`](#:Pick) |
+| `picker.commands` | [`:Pick commands`](#:Pick) |
+| `picker.help` | [`:Pick help`](#:Pick) |
 
 An action is listed as `<Action:name>`. Each entry is checked on its own; a wrong one is
 reported with its file, line, and key, and the others still apply. `:Config reload` replaces
@@ -158,7 +182,16 @@ the mappings the configuration made, and leaves those of mapping commands.
 | `<M-x>` `<A-x>` | with Alt (Meta) |
 | `<D-x>` | with Super (Command) |
 
-Names are matched ignoring case, and modifiers combine (`<C-S-Tab>`). As in Vim, `<C-i>` is
-`<Tab>`, `<C-m>` is `<CR>`, `<C-[>` is `<Esc>`, and `<C-6>` is `<C-^>`, because a terminal
-sends the same for both. In a mapping command, a `<` that does not start a known name stands
-for itself; in the configuration file, an unknown name is an error.
+Names are matched ignoring case, and modifiers combine (`<C-S-Tab>`). As in Vim, `<C-6>` is
+`<C-^>`, because a terminal sends the same for both. In a mapping command, a `<` that does
+not start a known name stands for itself; in the configuration file, an unknown name is an
+error.
+
+{#map-keys-fails} {#kitty-keyboard-protocol} Most terminals also send the same for `<C-i>`
+and `<Tab>`, for `<C-m>` and `<CR>`, and for `<C-[>` and `<Esc>`. vied asks the terminal for
+the kitty keyboard protocol, with which a terminal that has it (kitty, WezTerm, foot, Ghostty,
+and others) sends them differently. Then a mapping of `<C-i>` applies to `<C-i>` alone when
+`<Tab>` has a mapping of its own, and the other way round; a key that no mapping of its own
+takes means what the other means, so `<C-i>` still jumps forward and `<C-m>` still starts a
+new line. On other terminals both keys arrive as `<Tab>`, `<CR>`, or `<Esc>`: a mapping of
+that key applies, and a mapping of `<C-i>`, `<C-m>`, or `<C-[>` only when it has none.

@@ -29,6 +29,8 @@ const MAX_COMPLETIONS: usize = 1_000;
 /// An Insert or Replace session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct InsertSession {
+    /// The buffer typed in.
+    buffer: BufferId,
     entry: InsertEntry,
     count: usize,
     /// Where typing started: `backspace=start` allows deleting before it.
@@ -272,6 +274,7 @@ impl Editor {
         self.mode = if replace { Mode::Replace } else { Mode::Insert };
         let start = self.window.cursor();
         self.insert = Some(InsertSession {
+            buffer: self.window.buffer(),
             entry,
             count,
             start,
@@ -348,6 +351,10 @@ impl Editor {
     pub(super) fn insert_key(&mut self, key: KeyInput) {
         if self.insert.is_none() {
             self.begin_insert(InsertEntry::Before, 1, self.mode == Mode::Replace);
+        }
+        if !self.settle_insert_session() {
+            self.error("E21: Cannot make changes, 'modifiable' is off");
+            return;
         }
         let pending = self
             .insert
@@ -1506,8 +1513,47 @@ impl Editor {
         self.clamp_cursor();
     }
 
-    /// Returns to Insert mode after a `<C-o>` command.
+    /// Fits the Insert-mode session to the current window, whose buffer a command may have
+    /// changed (`<C-o>:e other`, `<C-o><C-w>w`, a pick). In another buffer typing goes on,
+    /// as in Vim, but what belongs to the old buffer's text (a count, a block, the start of
+    /// the insert, autoindent, replaced text) is dropped. A buffer that cannot be changed ends
+    /// the session, without touching the text of either buffer, and the editor is in Normal
+    /// mode; returns `false` then.
+    fn settle_insert_session(&mut self) -> bool {
+        let buffer = self.window.buffer();
+        let cursor = self.window.cursor();
+        if !self.flag_option(OptionId::Modifiable) {
+            if let Some(session) = self.insert.take()
+                && let Some(record) = self.redo_pending.as_mut()
+            {
+                record.inserted = session.keys;
+            }
+            self.mode = Mode::Normal;
+            self.after_command();
+            self.redraw = true;
+            return false;
+        }
+        if let Some(session) = self.insert.as_mut()
+            && session.buffer != buffer
+        {
+            session.buffer = buffer;
+            session.count = 1;
+            session.start = cursor;
+            session.replaced.clear();
+            session.block = None;
+            session.completion = None;
+            session.auto_indent = None;
+            session.eol_before_command = None;
+        }
+        true
+    }
+
+    /// Returns to Insert mode after a `<C-o>` command, unless the command went to a buffer
+    /// that cannot be changed (the file tree, help), which ends Insert mode.
     pub(super) fn resume_insert(&mut self) {
+        if !self.settle_insert_session() {
+            return;
+        }
         self.mode = if self.insert.as_ref().is_some_and(|s| s.replace) {
             Mode::Replace
         } else {
@@ -1656,6 +1702,16 @@ impl Editor {
         };
         self.window
             .set_cursor_keep_curswant(Position::new(line, col));
+    }
+
+    /// Moves the cursor in Insert mode as a cursor key does, for the mouse: a new insert
+    /// starts there for `.` and undo.
+    pub(super) fn insert_moved_to(&mut self, position: Position, curswant: DisplayCol) {
+        self.break_insert();
+        self.window.set_cursor(position, curswant);
+        if let Some(session) = self.insert.as_mut() {
+            session.start = position;
+        }
     }
 
     /// Ends the current insert for `.` and undo, and starts a new one at the cursor.

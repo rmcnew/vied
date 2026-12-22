@@ -1,0 +1,53 @@
+# vied's 16-color theme (`:colorscheme ansi`): only the terminal's own 16 colors and its
+# default foreground and background, so that it suits dark and light terminals alike. It is
+# the default on terminals with 16 colors. See `:help theme-files` for the format.
+
+[groups]
+# Screen elements.
+Normal = {}
+NonText = { fg = "DarkBlue" }
+EndOfBuffer = { fg = "DarkBlue" }
+SpecialKey = { fg = "DarkBlue" }
+Whitespace = { fg = "DarkBlue" }
+LineNr = { fg = "DarkYellow" }
+CursorLineNr = { fg = "DarkYellow", bold = true }
+CursorLine = { underline = true }
+SignColumn = { fg = "DarkCyan" }
+StatusLine = { reverse = true, bold = true }
+StatusLineNC = { reverse = true }
+VertSplit = { reverse = true }
+TabLine = { fg = "Black", bg = "Gray", underline = true }
+TabLineSel = { bold = true }
+TabLineFill = { reverse = true }
+Title = { fg = "DarkMagenta", bold = true }
+ErrorMsg = { fg = "White", bg = "DarkRed" }
+WarningMsg = { fg = "DarkRed" }
+MoreMsg = { fg = "DarkGreen", bold = true }
+ModeMsg = { bold = true }
+Question = { fg = "DarkGreen", bold = true }
+Visual = { reverse = true }
+Search = { fg = "Black", bg = "DarkYellow" }
+IncSearch = { reverse = true }
+MatchParen = { bg = "DarkCyan" }
+Pmenu = { fg = "Black", bg = "DarkMagenta" }
+PmenuSel = { fg = "Black", bg = "Gray" }
+PmenuMatch = { fg = "Black", bg = "DarkMagenta", bold = true }
+PmenuMatchSel = { fg = "Black", bg = "Gray", bold = true }
+Directory = { fg = "DarkBlue", bold = true }
+FloatBorder = { fg = "DarkMagenta" }
+
+# Syntax, with Vim's colors for 8-color terminals.
+Comment = { fg = "DarkBlue" }
+Constant = { fg = "DarkRed" }
+Special = { fg = "DarkMagenta" }
+Identifier = { fg = "DarkCyan" }
+Statement = { fg = "DarkYellow" }
+PreProc = { fg = "DarkMagenta" }
+Type = { fg = "DarkGreen" }
+Underlined = { fg = "DarkMagenta", underline = true }
+Ignore = {}
+Error = { fg = "White", bg = "DarkRed" }
+Todo = { fg = "Black", bg = "DarkYellow" }
+Added = { fg = "DarkGreen" }
+Changed = { fg = "DarkBlue" }
+Removed = { fg = "DarkRed" }

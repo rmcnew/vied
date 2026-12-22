@@ -130,10 +130,17 @@ With `unnamed`, deletes and yanks also go to the `"*` register and `p` without a
 name reads it; with `unnamedplus`, the same with `"+`. With both, yanks go to both and `+`
 is read. See [quote+](#).
 
+### commentstring {#'commentstring'} {#'cms'}
+string (default `/* %s */`), local to buffer
+
+A comment, with `%s` where the text goes. Setting ['filetype'](#) sets it to the language's
+comment (see [config-languages](#)).
+
 ### cursorline {#'cursorline'} {#'cul'} {#'nocursorline'} {#'nocul'}
 boolean (default off), local to window
 
-Reserved: highlights the line of the cursor.
+Highlights the line of the cursor with `CursorLine`, and its number with `CursorLineNr`
+(see [highlight-groups](#)).
 
 ### diffopt {#'diffopt'} {#'dip'}
 string list (default `internal,filler,closeoff,algorithm:histogram`), global
@@ -190,6 +197,13 @@ string list (default `unix,dos`), global
 
 Reserved: the line endings tried when a file is read. vied reads a file as `dos` when every
 line ends in CRLF, else as `unix`.
+
+### filetype {#'filetype'} {#'ft'}
+string (default empty), local to buffer
+
+The buffer's file type, set when its file is read (see [filetype](#)). Setting it gives the
+buffer the language's grammar for highlighting and its defaults for indenting and comments;
+an empty value is plain text. It has no global value: `:setglobal filetype` changes nothing.
 
 ### fixendofline {#'fixendofline'} {#'fixeol'} {#'nofixendofline'} {#'nofixeol'}
 boolean (default on), local to buffer
@@ -278,14 +292,33 @@ window above it that has one; if none has, [E36](#) is given.
 ### list {#'list'} {#'nolist'}
 boolean (default off), local to window
 
-[`:print`](#) shows lines as [`:list`](#) does. Without a `tab:` item in ['listchars'](#),
-the cursor on a tab is at the tab's start, as for a `^I`.
+List mode: tabs, spaces, and line ends show as ['listchars'](#) says, and
+[`:print`](#) shows lines as [`:list`](#) does. Without a `tab:` item in 'listchars', a tab
+shows as `^I` followed by blanks to its width ([vied-differences](#)), and the cursor on a
+tab is at its start.
 
 ### listchars {#'listchars'} {#'lcs'}
 string list (default `tab:> ,trail:-,nbsp:+`), global or local to window
 
-Reserved, but for its `tab:` item (see ['list'](#)): the characters shown for tabs, trailing
-spaces, and the like in list mode.
+The characters shown in list mode (['list'](#)), as `{item}:{characters}` items. Each
+character is a printable one that takes one column. The groups they are drawn with are in
+[highlight-groups](#).
+
+| Item | Shown |
+|------|-------|
+| `eol:c` | after the end of each line |
+| `tab:xy` | for a tab: `x`, then `y` to fill its width |
+| `tab:xyz` | for a tab: `z` last, `x` first if there is room, and `y` between |
+| `space:c` | for every space |
+| `multispace:c...` | for runs of two or more spaces, the characters in turn |
+| `lead:c` | for spaces before the first non-blank, instead of `space` |
+| `leadmultispace:c...` | for those spaces, the characters in turn |
+| `trail:c` | for spaces at the end of a line, instead of the others |
+| `nbsp:c` | for a non-breaking space |
+| `extends:c` | at the right edge, when ['wrap'](#) is off and the line goes on |
+| `precedes:c` | at the left edge, when 'wrap' is off and the line starts before it |
+
+`conceal:c` is accepted and not used.
 
 ### matchpairs {#'matchpairs'} {#'mps'}
 string list (default `(:),{:},[:]`), local to buffer
@@ -313,7 +346,13 @@ with {#E21} "E21: Cannot make changes, 'modifiable' is off". Help buffers have i
 ### mouse {#'mouse'}
 flag list (default `nvi`), global
 
-Reserved: the modes in which the mouse is used.
+The modes in which vied uses the mouse (see [mouse-using](#)): `n` Normal, `v` Visual, `i`
+Insert and Replace, `c` Command-line, `r` the prompt that continues after a listing, `h` all
+of them while the current buffer is help, and `a` all of them. In the other modes, and with
+an empty value, the terminal keeps the mouse for selecting and copying text. vied does
+nothing with the mouse in Command-line mode, at a prompt, in output that waits for a key, or
+in the [picker](#), so the terminal keeps it there too, whatever the value: `c` and `r` are
+accepted, as in Vim, and change nothing.
 
 ### nrformats {#'nrformats'} {#'nf'}
 string list (default `bin,octal,hex`), local to buffer
@@ -326,8 +365,15 @@ start of the line.
 ### number {#'number'} {#'nu'} {#'nonumber'} {#'nonu'}
 boolean (default off), local to window
 
-[`:print`](#) shows lines with their numbers, as [`:number`](#) does. The line numbers on
-the screen are reserved.
+Shows each line's number at its left, and makes [`:print`](#) show lines with their numbers,
+as [`:number`](#) does. The column is wide enough for the largest number and a space, and at
+least ['numberwidth'](#) wide. With ['relativenumber'](#), the cursor's line shows its
+number at the left of the column and the other lines their distance from it.
+
+### numberwidth {#'numberwidth'} {#'nuw'}
+number (default `4`), local to window
+
+The least width of the line-number column, with the space after the numbers: 1 to 20.
 
 ### readonly {#'readonly'} {#'ro'} {#'noreadonly'} {#'noro'}
 boolean (default off), local to buffer
@@ -338,7 +384,9 @@ Changing a buffer with it set shows {#W10} "W10: Warning: Changing a readonly fi
 ### relativenumber {#'relativenumber'} {#'rnu'} {#'norelativenumber'} {#'nornu'}
 boolean (default off), local to window
 
-Reserved: line numbers relative to the cursor line.
+Shows at the left of each line its distance from the cursor's line, which shows 0, so that
+counts for `j` and `k` can be read off. With ['number'](#), see there. Without it, the column
+is as wide as the window's height needs.
 
 ### report {#'report'}
 number (default `2`), global
@@ -379,7 +427,11 @@ The columns of one step of indent for `>`, `<`, `CTRL-T`, and `CTRL-D`; 0 means
 ### showcmd {#'showcmd'} {#'sc'} {#'noshowcmd'} {#'nosc'}
 boolean (default on), global
 
-Reserved: the keys of a command being typed are shown at the right of the last line.
+Shows at the right of the last line the keys of a command being typed, and keys that wait
+for a longer mapping. In Visual mode it shows the size of the selection: the characters of a
+selection within a line, with its bytes after a `-` when they differ (`2-6`); the lines of a
+selection over several lines or a linewise one; and for a block its lines and columns
+(`3x4`).
 
 ### showmode {#'showmode'} {#'smd'} {#'noshowmode'} {#'nosmd'}
 boolean (default on), global
@@ -405,7 +457,10 @@ The least number of columns kept left and right of the cursor when ['wrap'](#) i
 ### signcolumn {#'signcolumn'} {#'scl'}
 string (default `auto`), local to window
 
-Reserved: when to show the sign column: `auto`, `no`, `yes`, or `number`.
+When to show the sign column, two columns at the left of the window: `yes` always, `no`
+never, `auto` when the buffer has signs, and `number` in the line-number column, or as
+`auto` when there is none. The signs are the [marks](#mark-motions) on each line, at most
+two, lowercase ones first.
 
 ### smartcase {#'smartcase'} {#'scs'} {#'nosmartcase'} {#'noscs'}
 boolean (default off), global
@@ -435,6 +490,12 @@ boolean (default on), global
 Commands that move to another line, such as `G`, `gg`, `CTRL-D`, and `CTRL-F`, put the cursor
 on the first non-blank of the line. When it is off, they keep its column.
 
+### synmaxcol {#'synmaxcol'} {#'smc'}
+number (default `3000`), local to buffer
+
+Syntax highlighting stops this many bytes into a line; the rest of the line shows as plain
+text. 0 sets no limit. See [syntax](#).
+
 ### tabstop {#'tabstop'} {#'ts'}
 number (default `8`), local to buffer
 
@@ -456,6 +517,22 @@ vied waits until the keys decide the mapping.
 number (default `1000`), global
 
 The milliseconds to wait for the rest of a mapped key sequence.
+
+### title {#'title'} {#'notitle'}
+boolean (default off), global
+
+Sets the terminal window's title to the file name, a `+` when the buffer has changes, the
+file's directory, and "vied": `main.rs + (~/src) - vied`. Control characters, and the
+characters that the screen shows in hex (such as the bidirectional controls), are left out,
+and the title is cut to ['titlelen'](#). The title the terminal had is put back when vied
+exits.
+
+### titlelen {#'titlelen'}
+number (default `85`), global
+
+The widest the title may be, in percent of the screen's columns; a longer title has `...` in
+place of its middle. 0 sets no limit, though vied never writes a title wider than 256
+columns.
 
 ### ttimeoutlen {#'ttimeoutlen'} {#'ttm'}
 number (default `50`), global

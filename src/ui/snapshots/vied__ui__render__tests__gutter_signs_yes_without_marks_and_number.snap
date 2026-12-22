@@ -1,0 +1,24 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+    1 one               
+    2 two               
+    3 three             
+    4 four              
+    5 five              
+    6 six               
+ NORMAL /g.txt  4,1 All 
+"/g.txt" 6L, 27B        
+cursor: 6,3
+aabbbb..................
+aabbbb..................
+aabbbb..................
+aabbbb..................
+aabbbb..................
+aabbbb..................
+cccccccccccccccccccccccc
+........................
+a: fg Cyan bg Reset NONE
+b: fg Yellow bg Reset NONE
+c: fg Reset bg Reset BOLD | REVERSED

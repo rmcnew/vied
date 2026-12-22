@@ -100,16 +100,19 @@ shortcoming.
 
 ### 2.4 Project status
 
-The project is at an early stage. Milestones M0 (foundations), M1 (core editing), and M2 (ex
-commands and layout) of the [implementation plan](plans/implementation_plan_2026-12-16.md) are
-done: the library and a thin binary; the environment abstraction, file loading, and
-configuration; the terminal UI and the event loop; an editor with Vim's modes,
-operator/motion grammar, registers (with the system clipboard), macros, marks, an undo tree,
-safe saves in any supported encoding, external-change detection, and crash recovery; and ex
-commands with ranges, Perl-syntax search and substitute, `:set`, key mappings, windows, tab
-pages, the buffer list, shell commands and filters, `:help`, and command-line history kept
-between sessions. Most of the features above beyond Vim's core are planned rather than
-implemented. The core technology stack is decided (see
+The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
+commands and layout), and M3 (presentation and navigation) of the
+[implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
+thin binary; the environment abstraction, file loading, and configuration; the terminal UI
+and the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the
+system clipboard), macros, marks, an undo tree, safe saves in any supported encoding,
+external-change detection, and crash recovery; ex commands with ranges, Perl-syntax search
+and substitute, `:set`, key mappings, windows, tab pages, the buffer list, shell commands and
+filters, `:help`, and command-line history kept between sessions; and tree-sitter syntax
+highlighting for twenty languages, themes, the status line and gutter, the mouse, the file
+tree, and the fuzzy finder (the picker). Of the features above beyond Vim's core, the file
+browser and the fuzzy finder are implemented; the others are planned. The core technology
+stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
 first code that needs them is written.
 Consequences for agents:
@@ -131,7 +134,7 @@ Consequences for agents:
 | [`Cargo.toml`](Cargo.toml) / [`Cargo.lock`](Cargo.lock) | Crate manifest and locked dependency graph (edition 2024). `Cargo.lock` is committed. |
 | [`clippy.toml`](clippy.toml) | Clippy configuration (allows `.unwrap()` / `.expect()` in tests while banning them in production code). |
 | [`src/`](src/) | The library ([`src/lib.rs`](src/lib.rs), one module per subsystem) and the thin binary ([`src/main.rs`](src/main.rs)). Rendering snapshots live in [`src/ui/snapshots/`](src/ui/snapshots/). |
-| [`runtime/`](runtime/) | Files built into the binary: the help pages in [`runtime/doc/`](runtime/doc/), Markdown with `{#tag}` targets, which `:help` shows. |
+| [`runtime/`](runtime/) | Files built into the binary: the help pages in [`runtime/doc/`](runtime/doc/), Markdown with `{#tag}` targets, which `:help` shows, and the built-in themes in [`runtime/themes/`](runtime/themes/). |
 | [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), file-change scenarios, and end-to-end tests in a pseudo-terminal. |
 | [`proptest-regressions/`](proptest-regressions/) | Inputs that once failed a property test; `proptest` runs them again before new cases. Committed. |
 | [`benches/`](benches/) | Benchmarks (`divan`): the performance baseline in [`benches/baseline.rs`](benches/baseline.rs). |
@@ -150,8 +153,9 @@ The layout follows `rust-instructions.md` and design §24.1:
 - `src/main.rs`: a thin binary that parses arguments, starts the runtime, and calls
   `vied::app::run`, which sets up and restores the terminal.
 - `src/<module>/mod.rs`: one module per subsystem (see [§8](#8-architecture-principles)):
-  `core/` (pure editor logic), `ui/`, `env/`, `files/`, `config/`, `clipboard/`, `persist/`,
-  and `app/`.
+  `core/` (pure editor logic, including syntax highlighting in `core/syntax/`), `ui/`, `env/`,
+  `files/`, `config/`, `clipboard/`, `persist/`, `picker/`, and `app/`. Workers that run pure
+  core code in the background, such as the syntax worker (`app/syntax.rs`), live in `app/`.
   Modules are created when first needed.
 - `src/testing/`: test fakes and shared test suites (see [§13](#13-testing)).
 - `tests/`: integration tests with descriptive file names.
@@ -183,6 +187,8 @@ Update the table above whenever a top-level file or directory is added.
 - The crate uses **Rust edition 2024**.
 - Required cargo tools: `clippy`, `rustfmt`, and `cargo-audit` (all present in the
   devcontainer).
+- A C and C++ compiler: the tree-sitter grammar crates compile C (and some C++) sources at
+  build time. A clean build of the grammars takes a minute or two; later builds reuse it.
 - If a tool is missing, report it to the user instead of skipping the check that needs it.
 
 ### 4.2 Git hooks
@@ -503,8 +509,8 @@ contract-guarded public interface. Create them as they are needed, not in advanc
   `src/core/` uses `tokio`, `ratatui`, `crossterm`, `std::fs`, `std::process`, `std::net`,
   `std::env`, `std::time::Instant`, `std::time::SystemTime`, `crate::ui`, `crate::app`, or a
   service module; if `src/ui/` uses a service module or `crate::app`; or if a service module
-  (`env`, `files`, `config`, `clipboard`, `persist`, `testing`) uses `crate::ui`, `crate::app`,
-  `ratatui`, or `crossterm`. The core reads time only through `core::clock::Clock`. Plain
+  (`env`, `files`, `config`, `clipboard`, `persist`, `picker`, `testing`) uses `crate::ui`,
+  `crate::app`, `ratatui`, or `crossterm`. The core reads time only through `core::clock::Clock`. Plain
   data that both layers need, such as `EnvId`, `EnvPath`, and `Location`, lives in the core
   (`core::location`).
 
@@ -521,7 +527,7 @@ them without a strong reason.
 | Error types | [`thiserror`](https://docs.rs/thiserror) (2.x) | Rules in [§6.1](#61-error-handling) |
 | Design by Contract | [`contracts`](https://docs.rs/contracts) (0.6.x) | Rules in [§7](#7-design-by-contract) |
 | Text buffer | [`ropey`](https://docs.rs/ropey) (1.6.x) | Built with `default-features = false` (only `simd`), so that `\n` is its only line break (design D32). Store ranges, marks, and cursors as byte offsets; convert to `ropey`'s char indices only at its API boundary. Hand rope clones (O(1)) to background work instead of sharing locks. Design: §5 |
-| Syntax highlighting | [`tree-sitter`](https://docs.rs/tree-sitter) (0.27.x) plus per-language grammar crates | Grammars are compiled in behind Cargo features; loading grammars at runtime would need `unsafe` ([§6.3](#63-unsafe-code)). Grammar crates for the languages listed in design §9.2 may be added; others need approval. Parse in a background worker. Design: §9 |
+| Syntax highlighting | [`tree-sitter`](https://docs.rs/tree-sitter) (0.27.x) plus per-language grammar crates | Grammars are compiled in, each behind a `lang-*` Cargo feature (the default `lang-all` enables them all); loading grammars at runtime would need `unsafe` ([§6.3](#63-unsafe-code)). Grammar crates for the languages listed in design §9.2 may be added; others need approval, and updates are reviewed ([§16](#16-git-commits-and-pull-requests)). Queries come from the grammar crates. Parse in the syntax worker (`app::syntax`); the core runs highlight queries for a frame within a match limit and a time budget. Design: §9 |
 | Configuration | [`serde`](https://docs.rs/serde) (1.x) with [`toml`](https://docs.rs/toml) (1.x) | TOML files only; reject unknown keys (`deny_unknown_fields`) and report errors with file, line, and key path. Design: §17 |
 | SSH | [`openssh`](https://docs.rs/openssh) (0.11.x) with [`openssh-sftp-client`](https://docs.rs/openssh-sftp-client) (0.15.x) | Uses the system `ssh` with native multiplexing and `KnownHosts::Strict`; file I/O over SFTP. Build remote commands with `arg` (shell-escaped), never `raw_arg` with untrusted text. Design: §10.3 |
 | AI agents | [`agent-client-protocol`](https://docs.rs/agent-client-protocol) (5.x) | `vied` is an ACP client only, on stable protocol v1. Agents run in the project's environment. Design: §16 |
@@ -529,8 +535,9 @@ them without a strong reason.
 "Design" refers to the sections of
 [`designs/initial_design_2026-12-13.md`](designs/initial_design_2026-12-13.md).
 
-Licenses: MIT or MIT/Apache-2.0 for most crates, Apache-2.0 for `agent-client-protocol`, and
-MPL-2.0 for `contracts`; all are compatible with AGPL-3.0. Versions listed are those current
+Licenses: MIT or MIT/Apache-2.0 for most crates, Apache-2.0 for `agent-client-protocol`,
+MPL-2.0 for `contracts`, and the WTFPL for `tree-sitter-gitcommit`; all are compatible with
+AGPL-3.0. Versions listed are those current
 when the decision was made; use the version in `Cargo.lock` once the crate is added.
 
 ### 8.4 Terminal UI with ratatui
@@ -553,7 +560,10 @@ when the decision was made; use the version in `Cargo.lock` once the crate is ad
   characters. Convert them to a visible form (for example, Vim-style `^[`) before drawing, so
   that file content is shown faithfully.
 - **Never write to stdout directly** while the TUI is active (no `println!`). All output goes
-  through ratatui; diagnostics go to a log file.
+  through ratatui; diagnostics go to a log file. The one exception is `ui::chrome`, whose
+  escape sequences (the terminal title, the cursor shape, mouse reporting, and the keyboard
+  protocol) are written between frames; the title's text drops control characters and is
+  length-limited, because it is not drawn in ratatui's cells.
 
 ---
 
@@ -589,6 +599,9 @@ when the decision was made; use the version in `Cargo.lock` once the crate is ad
   clipboard, the crash-recovery journal writer) runs on a named `std::thread` of its own. It
   takes requests from a bounded `std::sync::mpsc::sync_channel` (the loop uses `try_send`) and
   replies on the loop's tokio channel with `blocking_send`. It never runs inside the runtime.
+  The picker service (`src/picker/`) runs the same way, because `nucleo`'s `tick()` blocks; it
+  starts its asynchronous work (listing files through the environment, previews) on a runtime
+  `Handle` it is given, and keeps every task it starts cancellable.
 - Keep CPU-bound data parallelism off the async executor threads (`spawn_blocking`, or
   `rayon` if it is approved as a dependency).
 
@@ -794,7 +807,9 @@ AI providers. Treat every boundary as hostile.
 - **Rendering tests** draw into ratatui's `TestBackend` and compare the screen with `insta`
   snapshots in `src/ui/snapshots/`; they never need a real terminal. Review every new or
   changed snapshot before committing it; CI fails on unreviewed snapshots
-  (`INSTA_UPDATE=no`).
+  (`INSTA_UPDATE=no`). Call `Editor::prepare_draw` before drawing, as the event loop does, so
+  that highlights and other per-frame state are current. Each built-in grammar has a snapshot
+  of a sample file (`syntax_<language>`).
 - **Test fakes** (`MemoryEnv`, scripted processes, and later a fake language server and a fake
   ACP agent) live in [`src/testing/`](src/testing/), compiled for the crate's own tests and
   with the non-default `test-util` feature, and hidden from the documentation. Because
@@ -813,7 +828,8 @@ AI providers. Treat every boundary as hostile.
   For writes, `MemoryEnv::fail_write_at` injects a failure at each step of a safe write; the
   original file must survive with no temporary file left.
 - **File scenarios.** [`tests/file_changes.rs`](tests/file_changes.rs) runs the editor core
-  with the real file service over `MemoryEnv`: writes, reloads, and changes made by others.
+  with the real file service over `MemoryEnv`: writes, reloads, and changes made by others. It
+  also runs the picker service, with scripted `rg` processes for the files and grep sources.
 - **End-to-end tests** in [`tests/pty.rs`](tests/pty.rs) run the real binary in a
   pseudo-terminal (`portable-pty`) with a temporary home and XDG directories. They check what
   is on screen through the harness's screen model, because ratatui writes only the cells that
@@ -845,7 +861,9 @@ AI providers. Treat every boundary as hostile.
   follow the production rules (no `unwrap` or `expect`). Startup time, keystroke-to-frame
   latency, and resident memory are measured through the pseudo-terminal by an ignored test,
   `measure_startup_latency_and_memory` in [`tests/pty.rs`](tests/pty.rs); run it in release
-  mode with `--ignored --nocapture`. The baseline is recorded in the implementation plan.
+  mode with `--ignored --nocapture`. The baseline is recorded in the implementation plan, with
+  the M3 measurements of highlighting, typing in a highlighted 1,000,000-line file, and the
+  picker's first results from 100,000 files.
 - **Regex tests** cover pathological patterns, and check that hitting the backtrack limit
   produces an error rather than a hang.
 - **Test names describe behavior**, for example `dw_at_end_of_line_deletes_to_newline`.
@@ -950,6 +968,10 @@ Notes:
 - All changes are reviewed by the code owners listed in [`CODEOWNERS`](CODEOWNERS).
 - Pull request descriptions summarize the change, explain the motivation, list how it was
   verified, and call out any intentional Vim deviations, new dependencies, or contract changes.
+- A change that updates a tree-sitter grammar crate gets its own review of the grammar's
+  changes: its C sources are compiled into vied but are outside `cargo audit`'s coverage
+  (design §24.2), and a changed query changes how that language is highlighted (check its
+  rendering snapshot).
 - Contributions are licensed under AGPL-3.0 (see [`LICENSE`](LICENSE)). Do not copy code from
   sources with incompatible licenses.
 
@@ -978,6 +1000,8 @@ Notes:
       Perl-style constructs before substituting.
 - [ ] No new dependency outside the core stack without user approval; licenses are AGPL-3.0
       compatible.
+- [ ] Updated tree-sitter grammar crates had their changes reviewed
+      ([§16](#16-git-commits-and-pull-requests)).
 - [ ] Documentation (README, this guide) reflects the change.
 - [ ] All six commands in [§15](#15-verification-commands) pass with no warnings.
 

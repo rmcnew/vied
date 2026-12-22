@@ -13,8 +13,8 @@ use crate::core::registers::{RegisterKind, RegisterName};
 use crate::core::text::{LineIdx, Position};
 use crate::core::undo::{TimeStep, UndoSeq};
 
-use super::Editor;
 use super::excmd::ExCall;
+use super::{Editor, MessageKind};
 
 impl Editor {
     /// The text `:marks` and `:jumps` show for a position: its line without leading blanks
@@ -249,22 +249,23 @@ impl Editor {
                 return;
             }
         }
-        let all: Vec<String> = self.message_history.texts().map(str::to_string).collect();
         let keep = if call.addr_count > 0 {
             call.line2
         } else {
-            all.len()
+            usize::MAX
         };
-        let lines = all
-            .get(all.len().saturating_sub(keep)..)
-            .unwrap_or(&[])
-            .to_vec();
-        // `:messages` lists even a single message in the output view, not as a new message.
-        if lines.len() == 1 {
-            self.output = Some(super::Output::new(lines));
-            self.redraw = true;
-        } else {
-            self.show_output(lines);
+        let lines: Vec<(MessageKind, String)> = self
+            .message_history
+            .latest(keep)
+            .map(|(kind, text)| (kind, text.to_string()))
+            .collect();
+        if let Some(run) = self.global.as_mut() {
+            // `:g` shows what its commands print together when it ends.
+            run.output.extend(lines.into_iter().map(|(_, text)| text));
+        } else if !lines.is_empty() {
+            // Even a single message is listed in the output view, not shown as a new message;
+            // errors keep their color.
+            self.open_output(lines);
         }
     }
 

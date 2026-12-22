@@ -5,6 +5,7 @@ mod decode;
 mod encode;
 mod load;
 mod service;
+mod tree;
 mod watch;
 mod write;
 

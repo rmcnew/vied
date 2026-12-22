@@ -131,9 +131,56 @@ pub(super) fn editor_with_files(config: EditorConfig, names: &[&str]) -> Editor 
     editor
 }
 
+/// Runs the parse jobs among `effects` as the syntax worker would, gives the editor their
+/// results, and does the same for the jobs those lead to; returns the other effects.
+pub(super) fn run_parses(editor: &mut Editor, effects: Vec<Effect>) -> Vec<Effect> {
+    let mut parsers = crate::core::syntax::Parsers::default();
+    let mut pending = effects;
+    let mut others = Vec::new();
+    while let Some(effect) = pending.pop() {
+        let Effect::Parse(job) = effect else {
+            others.push(effect);
+            continue;
+        };
+        let tree = crate::core::syntax::parse(
+            &mut parsers,
+            &job.text,
+            job.grammar,
+            job.tree.as_ref(),
+            &job.languages,
+            &mut || false,
+        )
+        .map_err(|_| crate::core::syntax::ParseFailure::Stale);
+        let result = crate::core::syntax::SyntaxResult {
+            buffer: job.buffer,
+            generation: job.generation,
+            revision: job.revision,
+            tree,
+        };
+        pending.extend(editor.handle(Event::Service(ServiceMessage::Parsed(Box::new(result)))));
+    }
+    others
+}
+
 /// The text of the message shown, or an empty string.
 pub(super) fn message_text(editor: &Editor) -> &str {
-    editor.message().map_or("", |m| m.text())
+    match editor.message() {
+        Some(message) => message.text(),
+        None => editor
+            .output()
+            .and_then(|output| output.lines().last())
+            .unwrap_or(""),
+    }
+}
+
+/// Returns the message shown: on the command line, or in the output view when it is too
+/// long for the command line.
+pub(super) fn shown_message(editor: &Editor) -> Option<String> {
+    editor.message().map(|m| m.text().to_string()).or_else(|| {
+        editor
+            .output()
+            .map(|o| o.lines().collect::<Vec<_>>().join("\n"))
+    })
 }
 
 /// Runs ex command `command` and returns what it printed: the lines of output, or the
@@ -141,7 +188,7 @@ pub(super) fn message_text(editor: &Editor) -> &str {
 pub(super) fn printed(editor: &mut Editor, command: &str) -> Vec<String> {
     run(editor, &format!(":{command}<CR>"));
     let lines = match editor.output() {
-        Some(output) => output.lines().to_vec(),
+        Some(output) => output.lines().map(str::to_string).collect(),
         None => vec![message_text(editor).to_string()],
     };
     if editor.output().is_some() {
@@ -685,7 +732,7 @@ mod m1 {
     }
 
     fn message(editor: &Editor) -> Option<String> {
-        editor.message().map(|m| m.text().to_string())
+        shown_message(editor)
     }
 
     fn resumes(effects: &[Effect]) -> bool {
@@ -1271,6 +1318,29 @@ mod m1 {
         assert_eq!(contents(&editor), "abc", "not the answer waited for");
         let _ = editor.handle(clipboard_answer(second, "new"));
         assert_eq!(contents(&editor), "anewbc");
+    }
+
+    #[test]
+    fn insert_mode_does_not_resume_in_a_buffer_that_cannot_be_changed() {
+        // Regression (M3 review H-1): resuming after `<C-o>` did not check 'modifiable'.
+        let (mut editor, _) = editor_with("one", 40, 10);
+        let _ = keys(&mut editor, "ia<C-o>:set nomodifiable<CR>");
+        assert_eq!(editor.mode(), Mode::Normal);
+        assert!(editor.insert.is_none());
+        let _ = keys(&mut editor, "x");
+        assert_eq!(contents(&editor), "aone", "nothing more is typed");
+    }
+
+    #[test]
+    fn an_insert_session_never_types_into_another_window() {
+        // Regression (M3 review H-1): an Insert session must not go on in, or repeat its text
+        // into, a window it was not started in. Leaving the window ends it.
+        let (mut editor, _) = editor_with("one", 40, 10);
+        let _ = keys(&mut editor, ":new<CR>3ia<C-o><C-w>j");
+        assert_eq!(editor.mode(), Mode::Normal);
+        assert!(editor.insert.is_none());
+        let _ = keys(&mut editor, "<Esc>");
+        assert_eq!(contents(&editor), "one");
     }
 
     #[test]
