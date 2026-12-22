@@ -1235,6 +1235,14 @@ impl Editor {
         }
         if self.picker.is_some() {
             self.picker_key(key);
+            // A picker opened with `<C-o>` was that command: once it closes, Insert mode goes
+            // on, in whatever window the pick went to.
+            if self.picker.is_none()
+                && self.mode == Mode::InsertNormal
+                && self.clipboard_wait.is_none()
+            {
+                self.resume_insert();
+            }
             return;
         }
         if self.output.is_some() && self.output_key(key) {

@@ -68,7 +68,9 @@ pub struct LineHighlights {
     pub first: usize,
     /// The spans of each line, from the first, in order.
     pub lines: Vec<Vec<HighlightSpan>>,
-    /// Every match was found: neither the match limit nor `stop` cut the work short.
+    /// `stop` did not cut the work short. A line with more matches in progress at once than
+    /// [`MATCH_LIMIT`] may miss some captures either way; doing it again would miss the
+    /// same.
     pub complete: bool,
 }
 
@@ -106,6 +108,17 @@ pub fn highlight_lines(
     lines: StdRange<LineIdx>,
     stop: &mut dyn FnMut() -> bool,
 ) -> LineHighlights {
+    highlight_lines_within(tree, text, lines, stop, MATCH_LIMIT)
+}
+
+/// [`highlight_lines`] with at most `match_limit` matches in progress at once.
+fn highlight_lines_within(
+    tree: &SyntaxTree,
+    text: &Text,
+    lines: StdRange<LineIdx>,
+    stop: &mut dyn FnMut() -> bool,
+    match_limit: u32,
+) -> LineHighlights {
     let last = text.len_lines();
     let first = lines.start.get().min(last);
     let end_line = lines.end.get().clamp(first, last);
@@ -131,7 +144,7 @@ pub fn highlight_lines(
     // Collect the captures of every layer that covers the range.
     let mut captures: Vec<(usize, usize, Priority, HighlightKey)> = Vec::new();
     let mut cursor = QueryCursor::new();
-    cursor.set_match_limit(MATCH_LIMIT);
+    cursor.set_match_limit(match_limit);
     for (index, layer) in tree.layers().iter().enumerate() {
         if !layer.overlaps(start, end) {
             continue;
@@ -184,27 +197,39 @@ pub fn highlight_lines(
             let Ok(capture_id) = u16::try_from(capture.index) else {
                 continue;
             };
-            let order = captures.len();
-            captures.push((
-                node_start.max(start),
-                node_end.min(end),
-                Priority {
-                    layer: index,
-                    smaller: Reverse(node_end - node_start),
-                    pattern: m.pattern_index,
-                    order,
-                },
-                HighlightKey {
-                    grammar: layer.grammar(),
-                    capture: capture_id,
-                },
-            ));
+            let key = HighlightKey {
+                grammar: layer.grammar(),
+                capture: capture_id,
+            };
+            let (from, to) = (node_start.max(start), node_end.min(end));
+            // A node of an injected layer can span the host's text between two of the
+            // layer's ranges (a comment across the `>` of a Markdown block quote): it
+            // highlights only the parts inside the ranges.
+            for (piece_start, piece_end) in clip_to_ranges(layer.ranges(), from, to) {
+                let order = captures.len();
+                captures.push((
+                    piece_start,
+                    piece_end,
+                    Priority {
+                        layer: index,
+                        smaller: Reverse(node_end - node_start),
+                        pattern: m.pattern_index,
+                        order,
+                    },
+                    key,
+                ));
+            }
         }
         drop(found);
-        if stopped || cursor.did_exceed_match_limit() {
-            result.complete = false;
+        if cursor.did_exceed_match_limit() {
+            tracing::trace!(
+                grammar = layer.grammar().name(),
+                first,
+                "a highlight query reached its match limit"
+            );
         }
         if stopped {
+            result.complete = false;
             break;
         }
     }
@@ -284,6 +309,27 @@ pub fn highlight_lines(
         }
     }
     result
+}
+
+/// The parts of the bytes `start..end` inside `ranges`, which are in order and do not
+/// overlap; all of them when `ranges` is empty (the root layer, which covers everything).
+fn clip_to_ranges(
+    ranges: &[tree_sitter::Range],
+    start: usize,
+    end: usize,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let whole = ranges.is_empty().then_some((start, end));
+    let first = ranges.partition_point(|r| r.end_byte <= start);
+    let parts = ranges
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(move |r| r.start_byte < end)
+        .map(move |r| (start.max(r.start_byte), end.min(r.end_byte)));
+    whole
+        .into_iter()
+        .chain(parts)
+        .filter(|(from, to)| from < to)
 }
 
 /// Adds a span, joining it to the one before when they meet and have the same key.
@@ -417,6 +463,82 @@ mod tests {
             "{:?}",
             lines[1]
         );
+    }
+
+    #[test]
+    fn an_injected_node_never_highlights_the_host_text_between_its_ranges() {
+        // Regression (M3 review H-4): a C comment across lines of a Markdown block quote
+        // highlighted the `> ` between its lines, which the C layer does not parse.
+        if !Grammar::Markdown.is_built_in() || !Grammar::C.is_built_in() {
+            return;
+        }
+        let text = Text::from("> ```c\n> /* a\n> b */\n> ```\n");
+        let tree = parse(
+            &mut Parsers::default(),
+            &text,
+            Grammar::Markdown,
+            None,
+            &Languages::default(),
+            &mut || false,
+        )
+        .expect("parses");
+        let c = tree
+            .layers()
+            .iter()
+            .find(|l| l.grammar() == Grammar::C)
+            .expect("a C layer");
+        assert!(c.ranges().len() > 1, "{:?}", c.ranges());
+        let all = highlight_lines(&tree, &text, LineIdx::new(0)..LineIdx::new(4), &mut || {
+            false
+        });
+        let spans = all.lines.get(2).expect("line 3");
+        let c_spans: Vec<_> = spans
+            .iter()
+            .filter(|s| s.key.grammar == Grammar::C)
+            .map(|s| (s.start, s.end))
+            .collect();
+        assert_eq!(c_spans, [(2, 6)], "only `b */` is C: {spans:?}");
+    }
+
+    #[test]
+    fn highlights_cut_by_the_match_limit_are_complete() {
+        // Regression (M3 review H-3): they were incomplete, so that the core sent the lines
+        // to the syntax worker, which found the same under the same limit.
+        if !Grammar::Rust.is_built_in() {
+            return;
+        }
+        let text = Text::from("fn f() { let x = g(1, \"a\\n\"); }\n");
+        let tree = parse(
+            &mut Parsers::default(),
+            &text,
+            Grammar::Rust,
+            None,
+            &Languages::default(),
+            &mut || false,
+        )
+        .expect("parses");
+        let lines = LineIdx::new(0)..LineIdx::new(1);
+        let limited = highlight_lines_within(&tree, &text, lines.clone(), &mut || false, 1);
+        assert!(limited.complete);
+        assert!(!highlight_lines_within(&tree, &text, lines, &mut || true, 1).complete);
+    }
+
+    #[test]
+    fn clipping_keeps_the_parts_inside_the_ranges() {
+        let range = |start: usize, end: usize| tree_sitter::Range {
+            start_byte: start,
+            end_byte: end,
+            start_point: tree_sitter::Point::new(0, start),
+            end_point: tree_sitter::Point::new(0, end),
+        };
+        let ranges = [range(2, 5), range(8, 10), range(12, 20)];
+        let clip = |s, e| clip_to_ranges(&ranges, s, e).collect::<Vec<_>>();
+        assert_eq!(clip(0, 30), [(2, 5), (8, 10), (12, 20)]);
+        assert_eq!(clip(3, 9), [(3, 5), (8, 9)]);
+        assert_eq!(clip(5, 8), []);
+        assert_eq!(clip(13, 14), [(13, 14)]);
+        assert_eq!(clip(20, 25), []);
+        assert_eq!(clip_to_ranges(&[], 3, 9).collect::<Vec<_>>(), [(3, 9)]);
     }
 
     #[test]

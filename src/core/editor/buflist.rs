@@ -355,6 +355,10 @@ impl Editor {
         if buffer == self.window.buffer() {
             return;
         }
+        // The tree's window shows only the tree.
+        if !self.leave_tree_window() || buffer == self.window.buffer() {
+            return;
+        }
         if !self.can_abandon(force) {
             self.error("E37: No write since last change (add ! to override)");
             return;
@@ -481,6 +485,10 @@ impl Editor {
             },
         };
         if target == self.window.buffer() {
+            return;
+        }
+        // The tree's window shows only the tree.
+        if !self.leave_tree_window() || target == self.window.buffer() {
             return;
         }
         let hidden = self.flag_option(OptionId::Hidden);

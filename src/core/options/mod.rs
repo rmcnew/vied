@@ -582,7 +582,7 @@ options! {
         description: "Put a new vertical split right of the current window." },
     SynMaxCol { name: "synmaxcol", short: Some("smc"), kind: Number, scope: Buffer,
         default: DefaultValue::Number(3_000), rule: Rule::Range(0, i64::MAX),
-        description: "Display column after which syntax highlighting stops; 0 for none." },
+        description: "Byte of a line after which syntax highlighting stops; 0 for none." },
     StartOfLine { name: "startofline", short: Some("sol"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Move to the first non-blank after G, gg, and scrolling commands." },

@@ -608,11 +608,32 @@ fn resolve(raw: &HashMap<String, StyleSpec>, key: &str, depth: usize) -> Style {
             resolve(raw, &target, depth + 1)
         }
         Some(spec) => spec.style,
+        None if key.starts_with('@') => resolve_capture(raw, key, depth),
         None => match default_link(key) {
             Some(next) => resolve(raw, &normalize(next), depth + 1),
             None => Style::PLAIN,
         },
     }
+}
+
+/// A capture with no entry of its own, as [`Theme::capture`] styles it: like its longest
+/// dotted prefix that has an entry, else by the attributes or the group that its longest
+/// prefix with either has by default.
+fn resolve_capture(raw: &HashMap<String, StyleSpec>, key: &str, depth: usize) -> Style {
+    let prefixes =
+        || std::iter::successors(Some(key), |p| p.rsplit_once('.').map(|(head, _)| head));
+    if let Some(prefix) = prefixes().skip(1).find(|p| raw.contains_key(*p)) {
+        return resolve(raw, prefix, depth + 1);
+    }
+    for prefix in prefixes() {
+        if let Some((_, attributes)) = CAPTURE_ATTRIBUTES.iter().find(|(c, _)| *c == prefix) {
+            return Style::PLAIN.with(*attributes);
+        }
+        if let Some(group) = default_link(prefix) {
+            return resolve(raw, &normalize(group), depth + 1);
+        }
+    }
+    Style::PLAIN
 }
 
 impl fmt::Display for Style {
@@ -649,6 +670,32 @@ pub use parse::{FieldError, NamedStyles, StyleFields, parse_style_table, style_f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_to_a_capture_finds_its_style_as_the_capture_does() {
+        // Regression (M3 review L-1): a link to a capture with no entry of its own, such as
+        // `@function.call` or `@markup.strong`, gave no style.
+        let source = "[groups]\n\
+            Function = { fg = 1 }\n\
+            \"@string\" = { fg = 2 }\n\
+            \"@function.builtin\" = { link = \"@function.call\" }\n\
+            Mine = { link = \"@markup.strong.x\" }\n\
+            Quoted = { link = \"@string.special.path\" }\n";
+        let theme = Theme::parse("t", source, "t.toml", ColorDepth::Indexed256).expect("parses");
+        assert_eq!(theme.capture("function.call").fg, Some(Color::Indexed(1)));
+        assert_eq!(
+            theme.capture("function.builtin"),
+            theme.capture("function.call")
+        );
+        assert_eq!(theme.lookup_group("Mine"), theme.capture("markup.strong.x"));
+        assert!(
+            theme
+                .lookup_group("Mine")
+                .attributes
+                .contains(Attributes::BOLD)
+        );
+        assert_eq!(theme.lookup_group("Quoted").fg, Some(Color::Indexed(2)));
+    }
 
     #[test]
     fn every_built_in_theme_parses_at_every_depth_and_styles_every_group() {

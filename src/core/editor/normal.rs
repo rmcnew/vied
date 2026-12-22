@@ -179,6 +179,12 @@ impl Editor {
         if buffer == self.window.buffer() || !self.buffers.contains_key(buffer) {
             return Ok(false);
         }
+        if !self.leave_tree_window() {
+            return Err(());
+        }
+        if buffer == self.window.buffer() {
+            return Ok(false);
+        }
         let hidden = self.flag_option(OptionId::Hidden);
         if !hidden && self.needs_hiding(self.window.buffer()) {
             self.error("E37: No write since last change (add ! to override)");
@@ -445,11 +451,14 @@ impl Editor {
     /// Goes to a place in the jump list; one in another buffer edits that buffer, as Vim's
     /// `buflist_getfile()` does, so the buffer left must be hidden or unchanged (E37).
     fn go_to_jump(&mut self, jump: Jump) {
+        // The tree's window shows only the tree.
+        if jump.buffer != self.window.buffer()
+            && (!self.buffers.contains_key(jump.buffer) || !self.leave_tree_window())
+        {
+            self.fail();
+            return;
+        }
         if jump.buffer != self.window.buffer() {
-            if !self.buffers.contains_key(jump.buffer) {
-                self.fail();
-                return;
-            }
             let hidden = self.flag_option(OptionId::Hidden);
             if !hidden && self.needs_hiding(self.window.buffer()) {
                 self.error("E37: No write since last change (add ! to override)");

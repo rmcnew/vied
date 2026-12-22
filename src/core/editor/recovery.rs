@@ -62,12 +62,37 @@ impl Editor {
     }
 
     /// Records whether a buffer's file is on the persistence skip list.
+    ///
+    /// A buffer with changes whose file got another name (`:file {name}`, a rename in the
+    /// file tree) had its edits journaled under the old name, and its new name was not
+    /// journaled while unclassified. A batch for the new name, even with no records, makes
+    /// the persist service write a snapshot there and drop the data of the old name, so that
+    /// the changes can be recovered under the name the buffer now has.
     pub(super) fn file_classified(&mut self, buffer: BufferId, location: &Location, skip: bool) {
-        if let Some(buf) = self.buffers.get_mut(buffer)
-            && buf.location() == Some(location)
-        {
-            buf.set_skip_listed(skip);
+        let Some(buf) = self.buffers.get_mut(buffer) else {
+            return;
+        };
+        if buf.location() != Some(location) {
+            return;
         }
+        let first = !buf.is_classified();
+        buf.set_skip_listed(skip);
+        // Transactions waiting to be journaled go out with the new name at the end of this
+        // event anyway.
+        if !first || !buf.is_modified() || buf.has_journal() {
+            return;
+        }
+        let (records, seq) = buf.take_journal();
+        self.effects.push(Effect::Journal(Box::new(JournalBatch {
+            buffer,
+            location: location.clone(),
+            fingerprint: buf.file().fingerprint,
+            records,
+            text: buf.text().clone(),
+            seq,
+            resync: false,
+            skip_listed: skip,
+        })));
     }
 
     /// Asks for recovery data once a buffer's file has been read (or found missing).
@@ -485,6 +510,46 @@ mod tests {
         // Asked once: entering the window again does not ask again.
         let effects = keys(&mut editor, "<C-w>k<C-w>j");
         assert_eq!(find_request(&effects), None);
+    }
+
+    #[test]
+    fn a_buffer_with_changes_is_journaled_under_its_new_name_once_classified() {
+        // Regression (M3 review C-1): after a rename, the changes stayed journaled under the
+        // old name until the next edit, so a crash left them where the new name never finds
+        // them.
+        let (mut editor, buffer) = open("abc");
+        let effects = keys(&mut editor, "x");
+        assert_eq!(journals(&effects).len(), 1);
+        let effects = keys(&mut editor, ":file /test/renamed.txt<CR>");
+        assert!(journals(&effects).is_empty(), "not before it is classified");
+        let renamed = location("/test/renamed.txt");
+        let effects = editor.handle(Event::Service(ServiceMessage::FileClassified {
+            buffer,
+            location: renamed.clone(),
+            skip_listed: false,
+        }));
+        let batches = journals(&effects);
+        let batch = batches.first().expect("a batch for the new name");
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batch.location, renamed);
+        assert!(batch.records.is_empty(), "the text goes as a snapshot");
+        assert_eq!(batch.text.contents(), "bc");
+        assert_eq!(batch.seq, 1);
+        // Told again, or for a buffer without changes, nothing more is written.
+        let effects = editor.handle(Event::Service(ServiceMessage::FileClassified {
+            buffer,
+            location: renamed,
+            skip_listed: false,
+        }));
+        assert!(journals(&effects).is_empty());
+        let (mut editor, buffer) = open("abc");
+        let _ = keys(&mut editor, ":file /test/clean.txt<CR>");
+        let effects = editor.handle(Event::Service(ServiceMessage::FileClassified {
+            buffer,
+            location: location("/test/clean.txt"),
+            skip_listed: false,
+        }));
+        assert!(journals(&effects).is_empty());
     }
 
     #[test]

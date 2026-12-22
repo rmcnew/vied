@@ -1314,8 +1314,8 @@ Rendering is a pure function of editor state (`AGENTS.md` §8.4). Each frame:
 **Gutter:** sign column (diagnostic signs take priority over Git signs, which take priority
 over marks), then line numbers (`number`, `relativenumber`, or both).
 
-**Long lines:** only the visible part of a line is processed; highlighting stops at
-`synmaxcol` (default 3000) display columns.
+**Long lines:** only the visible part of a line is processed; highlighting stops
+`synmaxcol` (default 3000) bytes into the line, as in Vim.
 
 **Redraw policy:** state changes set dirty flags; the loop renders once per event batch, and
 at most once per frame interval.
@@ -1412,16 +1412,25 @@ extensions > shebang line > plain text. Modelines are not used for detection by 
   with `Tree::edit`, and reparses by reading chunks directly from the rope. The new tree
   (cheap to clone) goes back to the core tagged with its revision. Each buffer has at most one
   pending parse, newest wins. A parse of a few changes stops when a newer job for its buffer
-  arrives; a first parse runs to the end, and the core brings its older tree up to date with
-  the edits made since, so that a long first parse is never wasted.
+  arrives; a first parse runs to the end unless the buffer's grammar changes, and the core asks
+  for no other parse of the buffer meanwhile: it brings the first tree up to date with the
+  edits made since and then reparses only what changed, so that a long first parse is never
+  wasted or repeated. Parses and highlight jobs run on separate lanes, so that a long parse
+  never holds up the highlights a frame waits for.
 - **Highlighting** runs highlight queries only over the visible lines of each window, while
   the core prepares a frame, with a match limit and a time budget (G13 of the implementation
-  plan). Lines it has no time for keep their previous spans and go to the syntax worker. Spans
-  are cached per buffer and line for the revision and tree they were computed with. Where
+  plan). Lines it has no time for keep their previous spans and go to the syntax worker, which
+  keeps every range of lines asked for the newest text and tree of a buffer (windows on one
+  buffer ask for different lines). A line that reaches the match limit keeps the captures
+  found within it. Spans are cached per buffer and line for the revision and tree they were
+  computed with. Where
   captures overlap, the last pattern in the query wins, as in tree-sitter's own highlighter;
   Neovim's `@spell`, `@nospell`, and `@conceal` captures are not highlights.
 - **Injections** (code fences in Markdown, `<script>` in HTML) are parsed as additional layers
-  for configured language pairs, at most three levels deep.
+  for configured language pairs, at most three levels deep. The buffer's language says what
+  its text injects, and an injected layer follows the built-in language of its grammar; an
+  injected layer highlights only the ranges it parses. Injection queries have the same match
+  limit as highlight queries and stop when the parse does.
 - **Native code:** grammar crates compile C (and some C++) sources at build time, so
   building vied requires a C toolchain ([§24.2](#242-dependencies)).
 
@@ -1991,8 +2000,10 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 
 - Errors include the file, line, column, and key path, and appear as messages after startup.
 - `:Config edit` opens the user configuration; `:Config reload` reads it again and applies
-  `[editor]` (as `:set` does), `leader`, and `[keymap.*]`, whose mappings replace the ones
-  the configuration gave before. The other sections apply when vied starts.
+  `[editor]` (as `:set` does), `leader`, `[keymap.*]`, whose mappings replace the ones the
+  configuration gave before, `[languages]`, `[syntax]`, `[theme]`, and `[statusline]`. New
+  languages or `[syntax]` limits parse every buffer again, and a buffer with no file type
+  gets the one a new rule gives it. The other sections apply when vied starts.
 
 ---
 

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use crate::core::buffer::{BufferId, LoadState};
+use crate::core::buffer::{Buffer, BufferId, LoadState};
 use crate::core::event::Effect;
 use crate::core::ex::commands;
 use crate::core::keymap::{Key, KeyInput, NamedAction};
@@ -394,10 +394,16 @@ impl Editor {
                 if !self.window_for_opening(how) {
                     return;
                 }
-                if line.is_some() {
+                // A jump within the file shown is a jump of its own; opening another file
+                // sets the previous context mark itself.
+                let here = self.current_buffer().and_then(Buffer::location) == Some(&location);
+                if here && line.is_some() {
                     self.set_pcmark();
                 }
-                self.edit_location(location);
+                // When the file cannot be opened (E37 without 'hidden'), the cursor stays.
+                if !self.open_location(location) {
+                    return;
+                }
                 if let Some(line) = line {
                     let position =
                         Position::new(LineIdx::new(line), ByteCol::new(col.unwrap_or_default()));
@@ -689,6 +695,75 @@ mod tests {
         );
         let _ = keys(&mut editor, "<CR>");
         assert_eq!(editor.window().cursor().line, LineIdx::new(3));
+    }
+
+    #[test]
+    fn picking_the_file_shown_keeps_its_buffer_as_it_is() {
+        // Regression (M3 review H-2): picking a line of the file shown ran `:e` on it, which
+        // refused with E37 when it had changes and read it again, losing its undo history,
+        // when it had none.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let buffer = editor.window().buffer();
+        let _ = keys(&mut editor, "Ox<Esc>");
+        let _ = keys(&mut editor, "\\/");
+        let _ = publish(
+            &mut editor,
+            vec![file_item("/test/a.txt", Some(1), Some(2))],
+        );
+        let effects = keys(&mut editor, "<CR>");
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::LoadFile { .. })),
+            "not read again"
+        );
+        assert_eq!(message_text(&editor), "");
+        assert_eq!(editor.window().buffer(), buffer);
+        assert!(editor.buffer(buffer).is_some_and(Buffer::is_modified));
+        assert_eq!(
+            editor.window().cursor(),
+            Position::new(LineIdx::new(1), ByteCol::new(2))
+        );
+        let _ = keys(&mut editor, "''");
+        assert_eq!(
+            editor.window().cursor().line,
+            LineIdx::new(0),
+            "the jump can be undone"
+        );
+        // Without changes, the buffer keeps its history.
+        let _ = keys(&mut editor, "u");
+        assert!(editor.buffer(buffer).is_some_and(|b| !b.is_modified()));
+        let _ = keys(&mut editor, "\\f");
+        let _ = publish(&mut editor, vec![file_item("/test/a.txt", None, None)]);
+        let effects = keys(&mut editor, "<CR>");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::LoadFile { .. })));
+        let _ = keys(&mut editor, "<C-r>");
+        assert!(editor.buffer(buffer).is_some_and(Buffer::is_modified));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_leaves_the_cursor_where_it_was() {
+        // Regression (M3 review H-2): after E37 the cursor went to the line picked in the
+        // file that stayed, and the previous context mark was overwritten.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let buffer = editor.window().buffer();
+        let _ = keys(&mut editor, ":set nohidden<CR>Ox<Esc>Ggg");
+        let _ = keys(&mut editor, "\\/");
+        let _ = publish(
+            &mut editor,
+            vec![file_item("/test/b.txt", Some(5), Some(1))],
+        );
+        let _ = keys(&mut editor, "<CR>");
+        assert!(message_text(&editor).starts_with("E37"));
+        assert_eq!(editor.window().buffer(), buffer);
+        assert_eq!(
+            editor.window().cursor(),
+            Position::new(LineIdx::new(0), ByteCol::new(0))
+        );
+        let _ = keys(&mut editor, "''");
+        assert_eq!(
+            editor.window().cursor().line,
+            LineIdx::new(1),
+            "the previous context mark is the one set before"
+        );
     }
 
     #[test]

@@ -528,7 +528,7 @@ struct WindowLook<'a> {
     /// `Normal`, and on the cursor line `CursorLine` on top.
     normal: theme::Style,
     cursor_line: Option<(LineIdx, theme::Style)>,
-    /// Display columns highlighted by syntax: 'synmaxcol', 0 for all.
+    /// Bytes of a line highlighted by syntax: 'synmaxcol', 0 for all.
     synmaxcol: usize,
     list: Option<ListChars>,
     paren: Option<(Position, Position)>,
@@ -555,17 +555,11 @@ struct CellMarks {
 }
 
 impl WindowLook<'_> {
-    /// Merges the layers of a cell at display column `at` (design §8.2).
-    fn cell(
-        &self,
-        line: LineIdx,
-        at: usize,
-        syntax: Option<theme::Style>,
-        marks: CellMarks,
-    ) -> Style {
+    /// Merges the layers of a cell (design §8.2).
+    fn cell(&self, line: LineIdx, syntax: Option<theme::Style>, marks: CellMarks) -> Style {
         let theme = self.look.theme;
         let mut layers = Layers::new(self.base(line));
-        if let Some(style) = syntax.filter(|_| self.synmaxcol == 0 || at < self.synmaxcol) {
+        if let Some(style) = syntax {
             layers.set(HighlightLayer::Syntax, style);
         }
         if let Some(group) = marks.special {
@@ -757,14 +751,24 @@ fn draw_window(
             );
         }
         line_spans.clear();
+        // Syntax highlighting stops 'synmaxcol' bytes into the line, as in Vim.
+        let highlighted = match window_look.synmaxcol {
+            0 => len,
+            limit => len.min(limit),
+        };
         if let Some(spans) = buffer.syntax().spans(line.get()) {
-            line_spans.extend(spans.iter().filter(|span| span.start < len).map(|span| {
-                (
-                    span.start,
-                    span.end.min(len),
-                    editor.capture_style(span.key),
-                )
-            }));
+            line_spans.extend(
+                spans
+                    .iter()
+                    .filter(|span| span.start < highlighted)
+                    .map(|span| {
+                        (
+                            span.start,
+                            span.end.min(highlighted),
+                            editor.capture_style(span.key),
+                        )
+                    }),
+            );
         }
         if let Some((start, group)) = editor.tree_line_style(shown.window.buffer(), line.get())
             && start < len
@@ -853,7 +857,7 @@ fn draw_window(
                 selected: eol_selected,
                 ..CellMarks::default()
             };
-            let style = window_look.cell(line, x, None, marks);
+            let style = window_look.cell(line, None, marks);
             let symbol = eol_char.map_or_else(
                 || " ".to_string(),
                 |c| sanitize(&c.to_string()).into_owned(),
@@ -899,8 +903,7 @@ fn draw_window(
                             }
                         }
                         if let Some(sx) = col(rect, x) {
-                            let style =
-                                window_look.cell(line, cell.col.get(), span, marks(cell.col.get()));
+                            let style = window_look.cell(line, span, marks(cell.col.get()));
                             let shown =
                                 form.as_ref().map_or(grapheme.as_ref(), |(s, _)| s.as_str());
                             let shown = sanitize(shown);
@@ -938,7 +941,7 @@ fn draw_window(
                             }
                             if let Some(sx) = col(rect, x) {
                                 let at = cell.col.get() + index;
-                                let style = window_look.cell(line, at, span, marks(at));
+                                let style = window_look.cell(line, span, marks(at));
                                 let piece = pieces.get(index).map_or_else(
                                     || " ".to_string(),
                                     |c| sanitize(&c.to_string()).into_owned(),
@@ -1012,7 +1015,7 @@ fn draw_window(
                 match &cell.content {
                     CellContent::Text(grapheme) if start >= left && end <= left + width => {
                         if let Some(sx) = col(rect, start - left) {
-                            let style = window_look.cell(line, start, span, marks(start));
+                            let style = window_look.cell(line, span, marks(start));
                             let shown =
                                 form.as_ref().map_or(grapheme.as_ref(), |(s, _)| s.as_str());
                             let shown = sanitize(shown);
@@ -1037,7 +1040,6 @@ fn draw_window(
                             if let Some(sx) = col(rect, c - left) {
                                 let style = window_look.cell(
                                     line,
-                                    c,
                                     None,
                                     CellMarks {
                                         special: Some(Group::NonText),
@@ -1062,7 +1064,7 @@ fn draw_window(
                         };
                         for c in first..last {
                             if let Some(sx) = col(rect, c - left) {
-                                let style = window_look.cell(line, c, span, marks(c));
+                                let style = window_look.cell(line, span, marks(c));
                                 let piece = pieces.get(c - start).map_or_else(
                                     || " ".to_string(),
                                     |p| sanitize(&p.to_string()).into_owned(),
@@ -1995,6 +1997,42 @@ mod tests {
             let shown = style_map(&editor);
             insta::assert_snapshot!(format!("syntax_{filetype}"), shown);
         }
+    }
+
+    #[test]
+    #[cfg(feature = "lang-rust")]
+    fn synmaxcol_counts_bytes_as_in_vim() {
+        // Regression (M3 review L-3): it counted display columns, where its help and Vim
+        // count bytes. `é` takes two bytes and one column: with 'synmaxcol' 12, the string
+        // is highlighted to its second `é` (bytes 11 and 12), not its third (column 11).
+        let text = "let s = \"\u{e9}\u{e9}\u{e9}\u{e9}\";";
+        let colors = |synmaxcol: i64| {
+            let editor = editor(
+                text,
+                "/s.rs",
+                30,
+                4,
+                &[(OptionId::SynMaxCol, OptionValue::Number(synmaxcol))],
+            );
+            let (width, height) = editor.screen_size();
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("test backend");
+            let frame = terminal.draw(|frame| draw(frame, &editor)).expect("draw");
+            (0..16u16)
+                .map(|x| frame.buffer.cell((x, 0)).map(|c| c.fg))
+                .collect::<Vec<_>>()
+        };
+        let all = colors(0);
+        let string = all[8];
+        assert_ne!(string, all[7], "the string has a color of its own");
+        assert!(all[8..=13].iter().all(|&c| c == string), "{all:?}");
+        let cut = colors(12);
+        assert_eq!(cut[..=10], all[..=10], "bytes 0 to 11 are highlighted");
+        assert_eq!(
+            cut[11], all[7],
+            "the third `\u{e9}` (bytes 13 and 14) is not"
+        );
+        assert_eq!(cut[13], all[7]);
     }
 
     #[test]

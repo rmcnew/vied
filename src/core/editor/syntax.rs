@@ -317,14 +317,21 @@ impl Editor {
         let languages = &self.presentation.languages;
         let limits = &self.presentation.limits;
         for (buffer, buf) in &mut self.buffers {
-            let (syntax, text, revision) = buf.syntax_parts();
-            if syntax.grammar().is_none() {
+            if buf.syntax().grammar().is_none() {
                 continue;
             }
+            // The buffer's language says what its text injects: `javascriptreact` and
+            // `javascript` share a grammar but not their rules.
+            let language = match buf.options().get(OptionId::FileType) {
+                Some(OptionValue::String(name)) if !name.is_empty() => languages.get(name),
+                _ => None,
+            };
+            let (syntax, text, revision) = buf.syntax_parts();
             let context = JobContext {
                 buffer,
                 languages,
                 limits,
+                language,
             };
             if let Some(job) = syntax.job(text, revision, context) {
                 self.effects.push(Effect::Parse(Box::new(job)));
@@ -439,18 +446,24 @@ impl Editor {
 
     /// Takes the presentation part of a reloaded configuration: its languages, limits, status
     /// line, and theme with its overrides replace the current ones. Every buffer is parsed
-    /// again when the languages changed.
+    /// again when the languages or the `[syntax]` limits changed, and a buffer with no file
+    /// type gets the one a new rule gives its file.
     pub(super) fn presentation_loaded(&mut self, config: PresentationConfig) -> Option<String> {
         let depth = self.presentation.depth;
         let themes_dir = self.presentation.themes_dir.clone();
         let (presentation, error) = Presentation::new(config, depth, themes_dir);
         let languages_changed = presentation.languages != self.presentation.languages;
+        let limits_changed = presentation.limits != self.presentation.limits;
         self.presentation = presentation;
-        if languages_changed {
+        if languages_changed || limits_changed {
             let buffers: Vec<BufferId> = self.buffers.keys().collect();
             for buffer in buffers {
                 if let Some(buf) = self.buffers.get_mut(buffer) {
                     buf.syntax_parts().0.reset();
+                }
+                if languages_changed {
+                    // Sets the grammar of a buffer it finds a file type for.
+                    self.detect_filetype_if_unset(buffer);
                 }
                 self.restart_syntax(buffer);
             }
@@ -683,6 +696,55 @@ mod tests {
             .buffer(buffer)
             .and_then(|b| b.syntax().off().cloned());
         assert!(matches!(off, Some(SyntaxOff::TooLarge { .. })), "{off:?}");
+    }
+
+    #[test]
+    fn reloading_the_configuration_applies_new_limits_and_file_type_rules() {
+        // Regression (M3 review M-6): a reload with other `[syntax]` limits left buffers as
+        // they were, and a new `[languages]` rule did not reach a buffer with no file type.
+        let mut config = EditorConfig::default();
+        config.presentation.syntax.max_line_bytes = 10;
+        let (mut editor, buffer) = editor_on("long.rs", "let s = \"a long line\";\n", config);
+        let off = |editor: &Editor| {
+            editor
+                .buffer(buffer)
+                .and_then(|b| b.syntax().off().cloned())
+        };
+        assert!(matches!(off(&editor), Some(SyntaxOff::LineTooLong { .. })));
+        assert_eq!(
+            editor.presentation_loaded(PresentationConfig::default()),
+            None
+        );
+        assert_eq!(off(&editor), None, "a higher limit turns highlighting on");
+        let mut lower = PresentationConfig::default();
+        lower.syntax.max_line_bytes = 10;
+        assert_eq!(editor.presentation_loaded(lower), None);
+        assert!(
+            matches!(off(&editor), Some(SyntaxOff::LineTooLong { .. })),
+            "a lower limit turns it off"
+        );
+
+        let (mut editor, buffer) =
+            editor_on("main.vied", "fn main() {}\n", EditorConfig::default());
+        let filetype_of = |editor: &Editor| editor.buffer(buffer).map(filetype);
+        assert_eq!(filetype_of(&editor).as_deref(), Some(""));
+        let rule = PresentationConfig {
+            languages: vec![crate::core::syntax::LanguageConfig {
+                name: "rust".to_string(),
+                extensions: vec!["vied".to_string()],
+                ..Default::default()
+            }],
+            ..PresentationConfig::default()
+        };
+        assert_eq!(editor.presentation_loaded(rule), None);
+        assert_eq!(filetype_of(&editor).as_deref(), Some("rust"));
+        assert_eq!(
+            editor
+                .buffer(buffer)
+                .and_then(|b| b.syntax().off().cloned()),
+            None,
+            "it is highlighted"
+        );
     }
 
     fn with_config_file() -> EditorConfig {

@@ -144,6 +144,9 @@ impl Editor {
 
     /// `:ene[w][!]`: edits a new buffer without a name (`:help :enew`).
     pub(super) fn ex_enew(&mut self, call: &ExCall) {
+        if !self.leave_tree_window() {
+            return;
+        }
         let current = self.window.buffer();
         let modified = self.current_buffer().is_some_and(Buffer::is_modified);
         let hidden = self.flag_option(crate::core::options::OptionId::Hidden);

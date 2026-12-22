@@ -155,10 +155,14 @@ pub fn emergency_release() -> String {
 }
 
 /// The title without control characters, which would end the sequence early and let a
-/// file name send its own (design G25). The editor drops them too; the terminal writer does
-/// not rely on it.
+/// file name send its own, or bidirectional and other format characters, which would let it
+/// show a name other than its own (design G15, G25). The editor drops them too; the terminal
+/// writer does not rely on it.
 fn clean_title(title: &str) -> String {
-    title.chars().filter(|c| !c.is_control()).collect()
+    title
+        .chars()
+        .filter(|&c| !c.is_control() && !crate::core::text::is_unprintable(c))
+        .collect()
 }
 
 #[cfg(test)]
@@ -219,5 +223,12 @@ mod tests {
     fn control_characters_never_reach_the_title_sequence() {
         let hostile = "a\u{1b}]0;x\u{7}b\u{9b}c\u{7f}d\u{1b}\\";
         assert_eq!(clean_title(hostile), "a]0;xbcd\\");
+    }
+
+    #[test]
+    fn bidirectional_controls_never_reach_the_title_sequence() {
+        // Regression (M3 review M-1): `invoice<U+202E>txt.sh` showed as `invoicehs.txt`.
+        let hostile = "invoice\u{202e}txt.sh\u{2066}\u{2069}\u{200f}\u{feff}\u{e0041}";
+        assert_eq!(clean_title(hostile), "invoicetxt.sh");
     }
 }

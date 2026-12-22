@@ -402,6 +402,40 @@ impl Languages {
             })
             .and_then(LanguageDef::grammar)
     }
+
+    /// Which languages a layer in `grammar` may inject when it is not the buffer's own
+    /// language: those of the built-in language the grammar was made for (`javascript` for
+    /// the JavaScript grammar, never `javascriptreact`), as the configuration changed it.
+    /// A grammar no built-in language uses takes the rules of the first language that uses
+    /// it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::core::syntax::{Grammar, Injections, LanguageConfig, Languages};
+    ///
+    /// // A language of the user's that uses the HTML grammar changes nothing for HTML.
+    /// let languages = Languages::new(&[LanguageConfig {
+    ///     name: "astro".to_string(),
+    ///     grammar: Some(Grammar::Html),
+    ///     ..LanguageConfig::default()
+    /// }]);
+    /// assert_eq!(languages.grammar_injections(Grammar::Html), languages.get("html").map_or(Injections::None, |l| l.injections().clone()));
+    /// ```
+    #[must_use]
+    pub fn grammar_injections(&self, grammar: Grammar) -> Injections {
+        let own = BUILT_IN
+            .iter()
+            .find(|b| b.grammar == Some(grammar))
+            .and_then(|b| self.languages.get(b.name));
+        own.or_else(|| {
+            self.languages
+                .values()
+                .find(|def| def.grammar == Some(grammar))
+        })
+        .map(|def| def.injections.clone())
+        .unwrap_or_default()
+    }
 }
 
 /// The path without a backup suffix, unless nothing would be left.

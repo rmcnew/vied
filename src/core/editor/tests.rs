@@ -1321,6 +1321,29 @@ mod m1 {
     }
 
     #[test]
+    fn insert_mode_does_not_resume_in_a_buffer_that_cannot_be_changed() {
+        // Regression (M3 review H-1): resuming after `<C-o>` did not check 'modifiable'.
+        let (mut editor, _) = editor_with("one", 40, 10);
+        let _ = keys(&mut editor, "ia<C-o>:set nomodifiable<CR>");
+        assert_eq!(editor.mode(), Mode::Normal);
+        assert!(editor.insert.is_none());
+        let _ = keys(&mut editor, "x");
+        assert_eq!(contents(&editor), "aone", "nothing more is typed");
+    }
+
+    #[test]
+    fn an_insert_session_never_types_into_another_window() {
+        // Regression (M3 review H-1): an Insert session must not go on in, or repeat its text
+        // into, a window it was not started in. Leaving the window ends it.
+        let (mut editor, _) = editor_with("one", 40, 10);
+        let _ = keys(&mut editor, ":new<CR>3ia<C-o><C-w>j");
+        assert_eq!(editor.mode(), Mode::Normal);
+        assert!(editor.insert.is_none());
+        let _ = keys(&mut editor, "<Esc>");
+        assert_eq!(contents(&editor), "one");
+    }
+
+    #[test]
     fn ctrl_o_put_from_the_clipboard_returns_to_insert_mode_after_the_put() {
         // Regression (1.4): Insert mode resumed before the clipboard answered, so the put ran
         // in Insert mode's place. The result is that of the same put from another register.

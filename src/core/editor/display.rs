@@ -348,8 +348,9 @@ impl Editor {
             }
         };
         // Control characters (C0, DEL, C1) would let a file name write escape sequences to
-        // the terminal (design G25).
-        title.retain(|c| !c.is_control());
+        // the terminal, and bidirectional and other format characters would let it show a
+        // name other than its own (design G15, G25).
+        title.retain(|c| !c.is_control() && !crate::core::text::is_unprintable(c));
         let percent = usize::try_from(self.options.number(OptionId::TitleLen, Default::default()))
             .unwrap_or(0);
         let mut limit = TITLE_MAX_WIDTH;
@@ -472,9 +473,20 @@ impl Editor {
     /// Returns `true` if the mouse is used in the current mode (`:help 'mouse'`): `n` for
     /// Normal mode, `v` Visual, `i` Insert and Replace, `c` Command-line, `r` a prompt to
     /// continue, `h` all of them in a help buffer, and `a` all of them. When it is not, the
-    /// terminal keeps the mouse for selecting text.
+    /// terminal keeps the mouse for selecting text. It is not used either where the editor
+    /// does nothing with it: in Command-line mode, at a prompt, in the picker, and in output
+    /// that waits for a key.
     #[must_use]
     pub fn mouse_active(&self) -> bool {
+        // The terminal keeps the mouse where the editor would drop every event.
+        if self.output.is_some()
+            || self.prompt.is_some()
+            || self.confirm.is_some()
+            || self.picker.is_some()
+            || self.mode == Mode::CommandLine
+        {
+            return false;
+        }
         let OptionValue::FlagList(flags) = self.options.get(OptionId::Mouse, Default::default())
         else {
             return false;
@@ -488,15 +500,11 @@ impl Editor {
         if in_help && flags.contains('h') {
             return true;
         }
-        let flag = if self.output().is_some() {
-            'r'
-        } else {
-            match self.mode {
-                Mode::Normal | Mode::InsertNormal => 'n',
-                Mode::Visual(_) => 'v',
-                Mode::Insert | Mode::Replace => 'i',
-                Mode::CommandLine => 'c',
-            }
+        let flag = match self.mode {
+            Mode::Normal | Mode::InsertNormal => 'n',
+            Mode::Visual(_) => 'v',
+            Mode::Insert | Mode::Replace => 'i',
+            Mode::CommandLine => 'c',
         };
         flags.contains(flag)
     }
@@ -517,41 +525,54 @@ impl Editor {
 
 /// Shortens `text` to `room` columns by putting `...` in place of its middle, as Vim's
 /// `trunc_string()` does for the title: the start takes up to half of the room left after
-/// the dots, the end the rest.
+/// the dots, the end the rest. It cuts between grapheme clusters, so that no combining mark
+/// or joined emoji is split; with less than 3 columns of room only dots are left.
 fn truncate_middle(text: &str, room: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
-    let width = |c: char| c.width().unwrap_or(0);
-    if text.chars().map(width).sum::<usize>() <= room {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    if text.width() <= room {
         return text.to_string();
     }
-    let room = room.saturating_sub(3);
+    if room < 3 {
+        return ".".repeat(room);
+    }
+    let room = room - 3;
     let half = room / 2;
     let mut used = 0;
-    let head: String = text
-        .chars()
-        .take_while(|&c| {
-            let fits = used + width(c) <= half;
-            if fits {
-                used += width(c);
-            }
-            fits
-        })
-        .collect();
-    let mut tail: Vec<char> = text
-        .chars()
+    let mut fits = |g: &&str| {
+        let fits = used + g.width() <= half;
+        if fits {
+            used += g.width();
+        }
+        fits
+    };
+    let head_end: usize = text
+        .graphemes(true)
+        .take_while(|g| fits(g))
+        .map(str::len)
+        .sum();
+    let mut fits = |g: &&str| {
+        let fits = used + g.width() <= room;
+        if fits {
+            used += g.width();
+        }
+        fits
+    };
+    let tail_len: usize = text
+        .get(head_end..)
+        .unwrap_or("")
+        .graphemes(true)
         .rev()
-        .take_while(|&c| {
-            let fits = used + width(c) <= room;
-            if fits {
-                used += width(c);
-            }
-            fits
-        })
-        .collect();
-    tail.reverse();
-    let mut shown = head;
+        .take_while(|g| fits(g))
+        .map(str::len)
+        .sum();
+    let mut shown = String::with_capacity(head_end + 3 + tail_len);
+    shown.push_str(text.get(..head_end).unwrap_or(""));
     shown.push_str("...");
-    shown.extend(tail);
+    shown.push_str(
+        text.get(text.len().saturating_sub(tail_len)..)
+            .unwrap_or(""),
+    );
     shown
 }
 
@@ -837,6 +858,49 @@ mod tests {
         assert!(title.starts_with("a]0;pwned31m"), "{title:?}");
         assert_eq!(title.chars().count(), TITLE_MAX_WIDTH, "{title:?}");
         assert!(title.contains("..."));
+    }
+
+    #[test]
+    fn a_file_name_cannot_reorder_or_hide_text_in_the_title() {
+        // Regression (M3 review M-1): bidirectional controls reached the terminal's title.
+        let config = with_option(
+            EditorConfig::default(),
+            OptionId::Title,
+            OptionValue::Bool(true),
+        );
+        let mut editor = Editor::new(config, Arc::new(ManualClock::default()));
+        let name = "/tmp/invoice\u{202e}txt.sh\u{2067}\u{2069}\u{200b}\u{e0041}";
+        let path = EnvPath::new(name).expect("absolute path");
+        let _ = editor.open(vec![Location::local(path)]);
+        let title = editor.title().expect("'title' is on");
+        assert_eq!(title, "invoicetxt.sh (/tmp) - vied");
+    }
+
+    #[test]
+    fn the_title_is_cut_between_grapheme_clusters_and_never_wider_than_its_room() {
+        // Regression (M3 review M-1): it cut between a letter and its combining mark, and
+        // with less than 3 columns gave `...`.
+        use unicode_width::UnicodeWidthStr;
+        let text = "e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}";
+        assert_eq!(truncate_middle(text, 6), text);
+        assert_eq!(truncate_middle(text, 5), "e\u{301}...e\u{301}");
+        assert_eq!(truncate_middle(text, 4), "...e\u{301}");
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        let text = format!("{family}abcdef{family}");
+        let cut = truncate_middle(&text, 7);
+        assert!(cut.width() <= 7, "{cut:?}");
+        assert!(cut.starts_with(family), "{cut:?}");
+        assert!(cut.ends_with(family), "{cut:?}");
+        for room in 0..3 {
+            assert_eq!(truncate_middle("abcdef", room), ".".repeat(room));
+        }
+        assert_eq!(truncate_middle("abcdef", 3), "...");
+        assert_eq!(truncate_middle("abcdef", 5), "a...f");
+        // Wide characters are never cut in half: a 2-column character that does not fit
+        // leaves its column empty.
+        let cut = truncate_middle("日本語の文書", 8);
+        assert!(cut.width() <= 8, "{cut:?}");
+        assert_eq!(cut, "日...書");
     }
 
     #[test]

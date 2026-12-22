@@ -212,7 +212,7 @@ stops the search before. The query is searched for as text, not as a pattern, ig
 unless it has an uppercase letter. Each result is `{file}:{line}: {text}`, with the query
 highlighted in the text. vied runs `rg` (ripgrep), which skips hidden files, binary files,
 and what `.gitignore` files ignore, or `grep -r` where `rg` is not installed, which skips
-binary files and `.git` directories only. The query is passed to them as one argument, never
+binary files, `.git` directories, and devices, FIFOs, and sockets only. The query is passed to them as one argument, never
 through a shell, so no query is read as an option or a command. The results stop at 10,000
 lines.
 

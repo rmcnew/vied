@@ -962,9 +962,16 @@ impl Editor {
         self.edit_target(force, target, encoding, binary);
     }
 
-    /// `:e {file}` for a file already found, as the file tree and the picker open files.
-    pub(super) fn edit_location(&mut self, location: Location) {
-        self.edit_target(false, Some(location), None, None);
+    /// Opens a file already found in the current window, as the file tree and the picker
+    /// do: as `:e {file}`, except that a window already showing the file keeps it as it is,
+    /// rather than reading it again (or refusing with E37 when it has changes). Returns
+    /// `true` if the window shows the file now.
+    pub(super) fn open_location(&mut self, location: Location) -> bool {
+        if self.current_buffer().and_then(Buffer::location) == Some(&location) {
+            return true;
+        }
+        self.edit_target(false, Some(location.clone()), None, None);
+        self.current_buffer().and_then(Buffer::location) == Some(&location)
     }
 
     /// `:e` of `target`, or of the current file again without one.
@@ -975,6 +982,9 @@ impl Editor {
         encoding: Option<Encoding>,
         binary: Option<bool>,
     ) {
+        if target.is_some() && !self.leave_tree_window() {
+            return;
+        }
         let read = |buffer| {
             (encoding.is_some() || binary.is_some()).then_some(ReadOptions {
                 buffer,

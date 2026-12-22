@@ -20,9 +20,12 @@ use std::collections::HashMap;
 use std::fmt;
 use std::ops::ControlFlow;
 
-use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, Range, Tree};
+use tree_sitter::{
+    InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, QueryCursorOptions, Range, Tree,
+};
 
 use super::grammar::{Grammar, GrammarSyntax};
+use super::highlight::MATCH_LIMIT;
 use super::language::{Injections, Languages};
 use super::{SyntaxError, TextChunks};
 use crate::core::text::{ChangeRecord, Text};
@@ -234,6 +237,9 @@ impl Parsers {
 
 /// Parses `text` in `grammar` with its injections, reusing `old`, which must have been edited
 /// to match `text` ([`SyntaxTree::edit`]). `stop` is asked now and then whether to give up.
+/// The text is taken to be in the grammar's own language, whose rules say which languages
+/// it may inject ([`Languages::grammar_injections`]); [`parse_with_injections`] takes the
+/// rules of another language that uses the grammar.
 ///
 /// # Errors
 ///
@@ -263,15 +269,61 @@ pub fn parse(
     languages: &Languages,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<SyntaxTree, ParseError> {
+    let injections = languages.grammar_injections(grammar);
+    parse_with_injections(parsers, text, grammar, &injections, old, languages, stop)
+}
+
+/// Parses `text` as [`parse`] does, for a buffer whose language uses `grammar` and lets it
+/// inject what `injections` says (the buffer's 'filetype' may be one of several languages
+/// that share a grammar). Layers injected into the text follow the rules of their grammar's
+/// own language.
+///
+/// # Errors
+///
+/// Returns [`ParseError::Stopped`] if `stop` returned `true`, and [`ParseError::Grammar`] if
+/// the grammar is not available.
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use vied::core::syntax::{Grammar, Injections, Languages, Parsers, parse_with_injections};
+/// use vied::core::text::Text;
+///
+/// if Grammar::Html.is_built_in() && Grammar::JavaScript.is_built_in() {
+///     let text = Text::from("<script>let x = 1;</script>\n");
+///     let languages = Languages::default();
+///     let tree = parse_with_injections(
+///         &mut Parsers::default(), &text, Grammar::Html, &Injections::None, None, &languages,
+///         &mut || false,
+///     )?;
+///     assert_eq!(tree.layers().len(), 1, "no script layer");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub fn parse_with_injections(
+    parsers: &mut Parsers,
+    text: &Text,
+    grammar: Grammar,
+    injections: &Injections,
+    old: Option<&SyntaxTree>,
+    languages: &Languages,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<SyntaxTree, ParseError> {
     let old = old.filter(|t| t.grammar() == Some(grammar));
-    let root = parse_layer(
+    let Some(root) = parse_layer(
         parsers,
         text,
         grammar,
         &[],
         old.and_then(SyntaxTree::root),
         stop,
-    )?;
+    )?
+    else {
+        // The whole text is always a range tree-sitter takes.
+        return Err(ParseError::Stopped);
+    };
     let mut layers = vec![Layer {
         grammar,
         tree: root,
@@ -290,9 +342,18 @@ pub fn parse(
         if host.depth >= MAX_DEPTH {
             continue;
         }
-        let (host_grammar, depth) = (host.grammar, host.depth);
-        let injections = find_injections(host, text, languages)?;
-        for (injected, ranges) in injections {
+        let depth = host.depth;
+        // The buffer's language decides what the root layer injects; an injected layer
+        // follows its grammar's own language.
+        let nested;
+        let policy = if depth == 0 {
+            injections
+        } else {
+            nested = languages.grammar_injections(host.grammar);
+            &nested
+        };
+        let found = find_injections(host, text, languages, policy, stop)?;
+        for (injected, ranges) in found {
             if layers.len() >= MAX_LAYERS {
                 break;
             }
@@ -312,7 +373,11 @@ pub fn parse(
                     previous.map(Layer::tree),
                     stop,
                 ) {
-                    Ok(tree) => tree,
+                    Ok(Some(tree)) => tree,
+                    // Ranges that tree-sitter refuses leave their text to the host layer;
+                    // parsing the whole text in the injected grammar would hide the host's
+                    // highlights.
+                    Ok(None) => continue,
                     Err(ParseError::Stopped) => return Err(ParseError::Stopped),
                     // An injected grammar that is missing leaves its text plain.
                     Err(ParseError::Grammar(_)) => continue,
@@ -326,12 +391,12 @@ pub fn parse(
                 touched: false,
             });
         }
-        let _ = host_grammar;
     }
     Ok(SyntaxTree { layers })
 }
 
-/// Parses one layer: the whole text, or `ranges` of it.
+/// Parses one layer: the whole text, or `ranges` of it. Returns `None` if tree-sitter refuses
+/// the ranges (out of order or overlapping).
 fn parse_layer(
     parsers: &mut Parsers,
     text: &Text,
@@ -339,13 +404,12 @@ fn parse_layer(
     ranges: &[Range],
     old: Option<&Tree>,
     stop: &mut dyn FnMut() -> bool,
-) -> Result<Tree, ParseError> {
+) -> Result<Option<Tree>, ParseError> {
     let syntax = grammar.syntax()?;
     let old = old.filter(|_| !grammar.reparses_from_scratch());
     let parser = parsers.get(syntax)?;
-    // Ranges that tree-sitter refuses (out of order) are parsed as a whole text.
     if parser.set_included_ranges(ranges).is_err() {
-        let _ = parser.set_included_ranges(&[]);
+        return Ok(None);
     }
     let mut progress = |_: &tree_sitter::ParseState| {
         if stop() {
@@ -361,7 +425,7 @@ fn parse_layer(
         Some(options),
     );
     match tree {
-        Some(tree) => Ok(tree),
+        Some(tree) => Ok(Some(tree)),
         None => {
             // A stopped parse would otherwise resume where it stopped on the next call.
             parser.reset();
@@ -370,27 +434,25 @@ fn parse_layer(
     }
 }
 
-/// The injections a layer's injection query finds: each injected grammar with the ranges it
-/// parses, in the order of the text. Injections of one pattern marked
-/// `injection.combined` share one layer.
+/// The injections a layer's injection query finds, as `policy` allows them: each injected
+/// grammar with the ranges it parses, in the order of the text. Injections of one pattern
+/// marked `injection.combined` share one layer. The query stops at [`MATCH_LIMIT`] matches in
+/// progress, as highlight queries do, and when `stop` says so.
 fn find_injections(
     host: &Layer,
     text: &Text,
     languages: &Languages,
+    policy: &Injections,
+    stop: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<(Grammar, Vec<Range>)>, ParseError> {
     let syntax = host.grammar.syntax()?;
     let Some(query) = syntax.injections() else {
         return Ok(Vec::new());
     };
-    let policy = languages
-        .iter()
-        .find(|def| def.grammar() == Some(host.grammar))
-        .map(|def| def.injections().clone())
-        .unwrap_or_default();
-    if policy == Injections::None {
+    if *policy == Injections::None {
         return Ok(Vec::new());
     }
-    let allowed = |grammar: Grammar| match &policy {
+    let allowed = |grammar: Grammar| match policy {
         Injections::None => false,
         Injections::Any => true,
         Injections::Only(names) => names
@@ -399,7 +461,19 @@ fn find_injections(
     };
     let captures = syntax.injection_captures();
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(query, host.tree.root_node(), TextChunks(text));
+    cursor.set_match_limit(MATCH_LIMIT);
+    let mut stopped = false;
+    let mut progress = |_: &tree_sitter::QueryCursorState| {
+        if stop() {
+            stopped = true;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let options = QueryCursorOptions::new().progress_callback(&mut progress);
+    let mut matches =
+        cursor.matches_with_options(query, host.tree.root_node(), TextChunks(text), options);
     let mut found: Vec<(Grammar, Vec<Range>)> = Vec::new();
     // Combined layers by pattern and grammar: their index in `found`.
     let mut combined: HashMap<(usize, Grammar), usize> = HashMap::new();
@@ -444,6 +518,10 @@ fn find_injections(
         } else {
             found.push((grammar, ranges));
         }
+    }
+    drop(matches);
+    if stopped {
+        return Err(ParseError::Stopped);
     }
     for (_, ranges) in &mut found {
         ranges.sort_by_key(|r| r.start_byte);
@@ -603,6 +681,112 @@ mod tests {
         let tree = parse_fresh(&text, Grammar::Html);
         let grammars: Vec<Grammar> = tree.layers().iter().map(Layer::grammar).collect();
         assert_eq!(grammars, [Grammar::Html, Grammar::Css, Grammar::JavaScript]);
+    }
+
+    #[test]
+    fn a_language_of_the_users_on_a_grammar_leaves_that_grammars_own_language_alone() {
+        // Regression (M3 review H-4): injection rules were looked up by grammar in name
+        // order, so `[languages.astro] grammar = "html"` took `<script>` and `<style>` away
+        // from every HTML file.
+        use crate::core::syntax::LanguageConfig;
+        if !Grammar::Html.is_built_in() || !Grammar::JavaScript.is_built_in() {
+            return;
+        }
+        let languages = Languages::new(&[LanguageConfig {
+            name: "astro".to_string(),
+            grammar: Some(Grammar::Html),
+            extensions: vec!["astro".to_string()],
+            ..LanguageConfig::default()
+        }]);
+        let text = Text::from("<script>let x = 1;</script>\n");
+        let grammars = |tree: &SyntaxTree| -> Vec<Grammar> {
+            tree.layers().iter().map(Layer::grammar).collect()
+        };
+        let tree = parse(
+            &mut Parsers::default(),
+            &text,
+            Grammar::Html,
+            None,
+            &languages,
+            &mut || false,
+        )
+        .expect("parses");
+        assert_eq!(grammars(&tree), [Grammar::Html, Grammar::JavaScript]);
+        // The user's language follows its own rules, which inject nothing.
+        let astro = languages
+            .get("astro")
+            .map(|l| l.injections().clone())
+            .expect("astro is defined");
+        assert_eq!(astro, Injections::None);
+        let tree = parse_with_injections(
+            &mut Parsers::default(),
+            &text,
+            Grammar::Html,
+            &astro,
+            None,
+            &languages,
+            &mut || false,
+        )
+        .expect("parses");
+        assert_eq!(grammars(&tree), [Grammar::Html]);
+    }
+
+    #[test]
+    fn ranges_tree_sitter_refuses_leave_the_text_to_the_host() {
+        // Regression (M3 review H-4): refused ranges were parsed as the whole text, which
+        // then showed in the injected language.
+        if !Grammar::JavaScript.is_built_in() {
+            return;
+        }
+        let text = Text::from("let a = 1;\nlet b = 2;\n");
+        let range = |start: usize, end: usize| Range {
+            start_byte: start,
+            end_byte: end,
+            start_point: Point::new(0, start),
+            end_point: Point::new(0, end),
+        };
+        let backwards = [range(11, 21), range(0, 10)];
+        let mut parsers = Parsers::default();
+        let parsed = parse_layer(
+            &mut parsers,
+            &text,
+            Grammar::JavaScript,
+            &backwards,
+            None,
+            &mut || false,
+        );
+        assert!(matches!(parsed, Ok(None)), "{parsed:?}");
+        // The parser takes good ranges after that.
+        let parsed = parse_layer(
+            &mut parsers,
+            &text,
+            Grammar::JavaScript,
+            &[range(0, 10)],
+            None,
+            &mut || false,
+        )
+        .expect("parses")
+        .expect("ranges in order");
+        assert_eq!(parsed.root_node().end_byte(), 10);
+    }
+
+    #[test]
+    fn the_injection_query_stops_when_asked() {
+        // Regression (M3 review H-4): it had no match limit and never asked `stop`, so a
+        // parse past its time could not end while the query ran.
+        if !Grammar::Markdown.is_built_in() || !Grammar::Rust.is_built_in() {
+            return;
+        }
+        let source = "Some *text*.\n\n```rust\nfn main() {}\n```\n\n".repeat(2_000);
+        let text = Text::from(source.as_str());
+        let tree = parse_fresh(&text, Grammar::Markdown);
+        let root = tree.layers().first().expect("a root layer");
+        let languages = Languages::default();
+        let all = find_injections(root, &text, &languages, &Injections::Any, &mut || false)
+            .expect("finds");
+        assert!(all.len() > 2_000, "{}", all.len());
+        let stopped = find_injections(root, &text, &languages, &Injections::Any, &mut || true);
+        assert_eq!(stopped.err(), Some(ParseError::Stopped));
     }
 
     #[test]

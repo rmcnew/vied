@@ -350,7 +350,9 @@ The modes in which vied uses the mouse (see [mouse-using](#)): `n` Normal, `v` V
 Insert and Replace, `c` Command-line, `r` the prompt that continues after a listing, `h` all
 of them while the current buffer is help, and `a` all of them. In the other modes, and with
 an empty value, the terminal keeps the mouse for selecting and copying text. vied does
-nothing with the mouse in Command-line mode or at a prompt.
+nothing with the mouse in Command-line mode, at a prompt, in output that waits for a key, or
+in the [picker](#), so the terminal keeps it there too, whatever the value: `c` and `r` are
+accepted, as in Vim, and change nothing.
 
 ### nrformats {#'nrformats'} {#'nf'}
 string list (default `bin,octal,hex`), local to buffer
@@ -520,7 +522,8 @@ The milliseconds to wait for the rest of a mapped key sequence.
 boolean (default off), global
 
 Sets the terminal window's title to the file name, a `+` when the buffer has changes, the
-file's directory, and "vied": `main.rs + (~/src) - vied`. Control characters are left out,
+file's directory, and "vied": `main.rs + (~/src) - vied`. Control characters, and the
+characters that the screen shows in hex (such as the bidirectional controls), are left out,
 and the title is cut to ['titlelen'](#). The title the terminal had is put back when vied
 exits.
 

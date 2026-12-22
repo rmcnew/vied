@@ -415,22 +415,28 @@ impl Editor {
     }
 
     /// A file operation ended: buffers follow a rename or a deletion, and the directories it
-    /// changed are listed again.
+    /// changed are listed again. A failed operation changes no buffer: a rename either
+    /// happens or not, and buffers of files a failed deletion left are kept with them.
     pub(super) fn tree_operation_done(
         &mut self,
         operation: &TreeOperation,
         result: Result<(), String>,
     ) {
-        if let Err(reason) = result {
-            self.error(format!("vied: {reason}"));
-        }
         let env = match operation {
             TreeOperation::Create { location, .. } | TreeOperation::Remove { location, .. } => {
                 location.env
             }
             TreeOperation::Rename { from, .. } | TreeOperation::Copy { from, .. } => from.env,
         };
-        // Even a failed operation may have done part of its work.
+        if let Err(reason) = result {
+            self.error(format!("vied: {reason}"));
+            // A failed copy or deletion of a directory may have done part of its work, which
+            // the listings show.
+            for dir in operation.changed_directories() {
+                self.tree_directory_changed(Location { env, path: dir });
+            }
+            return;
+        }
         match operation {
             TreeOperation::Rename { from, to } => {
                 self.buffers_follow_rename(from, to);
@@ -689,8 +695,16 @@ impl Editor {
             return;
         }
         if self.window_for_opening(how) {
-            self.edit_location(location);
+            let _ = self.open_location(location);
         }
+    }
+
+    /// Before a command shows another buffer in the current window (`:e`, `:b`, `CTRL-^`, a
+    /// jump to another file), leaves the tree's window for the window a file opened from the
+    /// tree goes to: the tree's window shows only the tree. Returns `false` if there is no
+    /// such window and none could be made; the command then does nothing.
+    pub(super) fn leave_tree_window(&mut self) -> bool {
+        !self.in_tree_buffer() || self.window_for_opening(OpenIn::Window)
     }
 
     /// Makes the window that a file opened from the tree or the picker goes to, as `how`
@@ -1393,6 +1407,203 @@ mod tests {
         let buf = editor.buffer(buffer).expect("kept");
         assert_eq!(buf.location(), Some(&local("/test/docs/b.txt")));
         assert!(!buf.is_not_edited(), "it is the same file");
+    }
+
+    #[test]
+    fn a_failed_operation_leaves_the_buffers_alone() {
+        // Regression (M3 review C-1): a failed rename renamed the buffer anyway, and a failed
+        // deletion deleted the buffers of files that were still there.
+        let mut editor = editor_with_files(files_config(), &["a.txt", "src/main.rs"]);
+        let a = editor
+            .buffers
+            .iter()
+            .find(|(_, b)| b.location() == Some(&local("/test/a.txt")))
+            .map(|(id, _)| id)
+            .expect("a.txt has a buffer");
+        let main = editor
+            .buffers
+            .iter()
+            .find(|(_, b)| b.location() == Some(&local("/test/src/main.rs")))
+            .map(|(id, _)| id)
+            .expect("main.rs has a buffer");
+        press(&mut editor, ":Tree<CR>");
+        let failed = |editor: &mut Editor, operation: TreeOperation| {
+            let message = ServiceMessage::TreeOperationDone {
+                operation,
+                result: Err("/test/src/main.rs already exists".to_string()),
+            };
+            let effects = editor.handle(Event::Service(message));
+            let relisted = effects.iter().any(|e| matches!(e, Effect::ListTree { .. }));
+            settle(editor, effects);
+            relisted
+        };
+        let relisted = failed(
+            &mut editor,
+            TreeOperation::Rename {
+                from: local("/test/a.txt"),
+                to: local("/test/src/main.rs"),
+            },
+        );
+        assert!(relisted, "the listings show what the operation did");
+        assert_eq!(
+            editor.buffer(a).and_then(Buffer::location),
+            Some(&local("/test/a.txt"))
+        );
+        assert_eq!(
+            editor.buffer(main).and_then(Buffer::location),
+            Some(&local("/test/src/main.rs")),
+            "two buffers never have one name"
+        );
+        let message = crate::core::editor::tests::message_text(&editor);
+        assert_eq!(message, "vied: /test/src/main.rs already exists");
+        assert!(
+            !editor
+                .message_history
+                .texts()
+                .any(|m| m.contains("renamed")),
+            "no success is reported"
+        );
+        failed(
+            &mut editor,
+            TreeOperation::Remove {
+                location: local("/test/src"),
+                directory: true,
+            },
+        );
+        assert!(editor.buffer(main).is_some_and(Buffer::is_listed));
+        assert!(
+            !editor
+                .message_history
+                .texts()
+                .any(|m| m.contains("deleted"))
+        );
+    }
+
+    #[test]
+    fn renaming_a_buffer_with_changes_moves_its_recovery_data() {
+        // Regression (M3 review C-1): the changes stayed journaled under the old name.
+        let mut editor = started();
+        let buffer = editor.window.buffer();
+        press(&mut editor, "ix<Esc>:Tree<CR>");
+        let renamed = local("/test/docs/b.txt");
+        let effects = done(
+            &mut editor,
+            TreeOperation::Rename {
+                from: local("/test/a.txt"),
+                to: renamed.clone(),
+            },
+        );
+        assert!(effects.iter().any(
+            |e| matches!(e, Effect::ClassifyFile { buffer: b, location } if *b == buffer && *location == renamed)
+        ));
+        let effects = editor.handle(Event::Service(ServiceMessage::FileClassified {
+            buffer,
+            location: renamed.clone(),
+            skip_listed: false,
+        }));
+        assert!(
+            effects.iter().any(
+                |e| matches!(e, Effect::Journal(batch) if batch.buffer == buffer && batch.location == renamed)
+            ),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn opening_the_file_shown_from_the_tree_keeps_its_changes() {
+        // Regression (M3 review H-2): it ran `:e` on the file, which refused with E37.
+        let mut editor = started();
+        let buffer = editor.window.buffer();
+        press(&mut editor, "ix<Esc>:Tree<CR>");
+        go_to(&mut editor, "/test/a.txt");
+        let effects = press(&mut editor, "<CR>");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::LoadFile { .. })));
+        assert_eq!(crate::core::editor::tests::message_text(&editor), "");
+        assert_eq!(editor.window.buffer(), buffer);
+        assert!(editor.buffer(buffer).is_some_and(Buffer::is_modified));
+    }
+
+    #[test]
+    fn commands_that_show_another_buffer_never_take_the_trees_window() {
+        // Regression (M3 review M-3): typed in the tree, they showed the buffer in the tree's
+        // window, which kept the tree's width, and `:Tree` then made a second tree.
+        let cases: [(&str, Option<&str>); 8] = [
+            (":e /test/a.txt<CR>", Some("/test/a.txt")),
+            (":b 1<CR>", Some("/test/a.txt")),
+            (":bn<CR>", Some("/test/a.txt")),
+            ("<C-^>", None),
+            (":enew<CR>", None),
+            ("<C-o>", None),
+            ("'A", Some("/test/a.txt")),
+            (":bfirst<CR>", Some("/test/a.txt")),
+        ];
+        for (command, file) in cases {
+            let mut editor = started();
+            press(&mut editor, "mA:e /test/src/main.rs<CR>:Tree<CR>");
+            assert!(editor.in_tree_buffer());
+            press(&mut editor, command);
+            let message = crate::core::editor::tests::message_text(&editor);
+            assert!(!message.starts_with('E'), "{command}: {message}");
+            let trees = |editor: &Editor| {
+                editor
+                    .screen_windows()
+                    .iter()
+                    .filter(|w| {
+                        editor
+                            .buffer(w.window.buffer())
+                            .is_some_and(|b| b.kind() == BufferKind::Tree)
+                    })
+                    .map(|w| w.area.width)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(trees(&editor), [TREE_WIDTH], "{command}");
+            assert_eq!(window_widths(&editor).len(), 2, "{command}");
+            if let Some(file) = file {
+                assert!(!editor.in_tree_buffer(), "{command}");
+                assert_eq!(current_file(&editor).as_deref(), Some(file), "{command}");
+            }
+            press(&mut editor, ":Tree<CR>");
+            assert!(
+                trees(&editor).is_empty(),
+                "{command}: `:Tree` closes the tree"
+            );
+            assert_eq!(window_widths(&editor).len(), 1, "{command}");
+            press(&mut editor, ":Tree<CR>");
+            assert!(editor.in_tree_buffer(), "{command}");
+            assert_eq!(trees(&editor), [TREE_WIDTH], "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_typed_with_ctrl_o_never_starts_insert_mode_in_the_tree() {
+        // Regression (M3 review H-1): `<C-o><C-w>h` went back to Insert mode in the tree, and
+        // `<C-o><Leader>e` left the editor in Insert-Normal mode there, where tree keys did
+        // not work.
+        use crate::core::edit::Mode;
+        let mut editor = started();
+        press(&mut editor, ":Tree<CR><C-w>l");
+        press(&mut editor, "ix<C-o><C-w>h");
+        assert!(editor.in_tree_buffer());
+        assert_eq!(editor.mode(), Mode::Normal);
+        assert!(editor.insert.is_none());
+        go_to(&mut editor, "/test/src");
+        press(&mut editor, "o");
+        assert_eq!(tree_lines(&editor)[2], "▾ src/", "tree keys work");
+
+        let mut editor = started();
+        press(&mut editor, "ix<C-o><Bslash>e");
+        assert!(editor.in_tree_buffer());
+        assert_eq!(editor.mode(), Mode::Normal);
+        go_to(&mut editor, "/test/src");
+        press(&mut editor, "o");
+        assert_eq!(tree_lines(&editor)[2], "▾ src/");
+        press(&mut editor, "<C-w>l");
+        assert!(
+            editor
+                .current_buffer()
+                .is_some_and(|b| b.text().contents().starts_with('x')),
+            "what was typed stays in the file's buffer"
+        );
     }
 
     #[test]

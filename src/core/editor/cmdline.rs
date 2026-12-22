@@ -154,7 +154,9 @@ impl Editor {
         let Some(buffer) = found else {
             return false;
         };
-        if !self.go_to_buffer_window(buffer) {
+        // The tree's window shows only the tree.
+        if !self.go_to_buffer_window(buffer) && self.leave_tree_window() {
+            let current = self.window.buffer();
             let leave = if unload
                 || !(self.flag_option(OptionId::Hidden)
                     || self.buffers.get(current).is_some_and(Buffer::is_modified))

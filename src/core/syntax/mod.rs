@@ -28,7 +28,7 @@ pub use state::{
     BufferSyntax, HighlightJob, HighlightResult, JobContext, ParseFailure, ParseJob, SyntaxLimits,
     SyntaxOff, SyntaxResult,
 };
-pub use tree::{Layer, ParseError, Parsers, SyntaxTree, input_edit, parse};
+pub use tree::{Layer, ParseError, Parsers, SyntaxTree, input_edit, parse, parse_with_injections};
 
 use tree_sitter::{Node, TextProvider};
 

@@ -85,7 +85,10 @@ current buffer, as `:edit!` does.
 Reads the configuration file again in the background and, once it has been read, sets the
 options of `[editor]` (globally and in the current buffer and window, as `:set` does), the
 leader, and the mappings of `[keymap.<mode>]`, which replace the mappings the configuration
-made before. Mappings made with `:map` and the other commands stay. The message is
+made before. Mappings made with `:map` and the other commands stay. It also takes the
+languages, the `[syntax]` limits, the theme, and the status line: new languages or limits
+highlight every buffer again, and a buffer with no file type gets the one a new rule gives
+its file. The message is
 "Configuration reloaded", or the first error with the number of others (all are in the log).
 
 vied's own commands, such as `:Config`, start with a capital letter and take a subcommand.

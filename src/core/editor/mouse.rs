@@ -95,14 +95,11 @@ impl Editor {
     /// Handles a mouse event, when 'mouse' is on for the mode and nothing waits for keys or
     /// covers the windows (the picker).
     pub(super) fn handle_mouse(&mut self, input: MouseInput) {
+        // `mouse_active` is false where the mouse does nothing: Command-line mode, prompts,
+        // the picker, and output that waits for a key.
         if !self.mouse_active()
             || self.holds_input()
             || self.waits_for_mapping()
-            || self.output.is_some()
-            || self.prompt.is_some()
-            || self.confirm.is_some()
-            || self.picker.is_some()
-            || self.mode == Mode::CommandLine
             || !self.parser.pending_keys().is_empty()
         {
             return;
@@ -158,7 +155,8 @@ impl Editor {
                     self.exit_visual();
                 }
                 if window != self.tab.current {
-                    if self.mode.is_insert() {
+                    // Insert mode, and a command typed with `<C-o>` in it, end there.
+                    if self.insert.is_some() {
                         self.leave_insert(true);
                     }
                     let _ = self.enter_window(window);
@@ -174,7 +172,8 @@ impl Editor {
             }
             MouseTarget::StatusLine { window } => {
                 if window != self.tab.current {
-                    if self.mode.is_insert() {
+                    // Insert mode, and a command typed with `<C-o>` in it, end there.
+                    if self.insert.is_some() {
                         self.leave_insert(true);
                     }
                     if self.visual.is_some() {
@@ -221,7 +220,8 @@ impl Editor {
                     return;
                 };
                 if self.visual.is_none() {
-                    if self.mode.is_insert() {
+                    // Insert mode, and a command typed with `<C-o>` in it, end there.
+                    if self.insert.is_some() {
                         self.leave_insert(true);
                     }
                     self.visual = Some(VisualState {
@@ -478,6 +478,53 @@ mod tests {
     }
 
     #[test]
+    fn a_click_in_another_window_ends_a_command_typed_with_ctrl_o() {
+        // Regression (M3 review H-1): Insert mode went on in the window clicked, even in a
+        // help window, which cannot be changed.
+        let (mut editor, _) = editor_with(&numbered(30), 40, 20);
+        keys(&mut editor, ":help<CR><C-w>j");
+        assert!(!editor.in_help_buffer());
+        keys(&mut editor, "Ax<C-o>");
+        assert_eq!(editor.mode(), Mode::InsertNormal);
+        let help = editor
+            .screen_windows()
+            .iter()
+            .find(|w| w.area.window != editor.window_id())
+            .map(|w| w.area.y)
+            .expect("the help window");
+        click(&mut editor, 2, u16::try_from(help + 1).expect("row"));
+        assert!(editor.in_help_buffer());
+        assert_eq!(editor.mode(), Mode::Normal);
+        assert!(
+            editor.insert.is_none(),
+            "the session ended where it was typed"
+        );
+        keys(&mut editor, "j");
+        assert_eq!(editor.mode(), Mode::Normal, "no Insert mode in help");
+        keys(&mut editor, "<C-w>j");
+        assert_eq!(
+            editor
+                .text()
+                .map(|t| t.line(LineIdx::new(0)).map(|l| l.to_string())),
+            Some(Some("line 1x".to_string()))
+        );
+    }
+
+    #[test]
+    fn dragging_after_ctrl_o_ends_insert_mode_before_selecting() {
+        // Regression (M3 review H-1): the Insert session was left behind under Visual mode.
+        let (mut editor, _) = editor_with("hello world\nsecond", 40, 10);
+        keys(&mut editor, "ia<C-o>");
+        mouse(&mut editor, MouseAction::Press(MouseButton::Left), 2, 0);
+        mouse(&mut editor, MouseAction::Drag(MouseButton::Left), 4, 1);
+        mouse(&mut editor, MouseAction::Release(MouseButton::Left), 4, 1);
+        assert_eq!(editor.mode(), Mode::Visual(VisualKind::Char));
+        assert!(editor.insert.is_none());
+        keys(&mut editor, "<Esc>");
+        assert_eq!(editor.mode(), Mode::Normal);
+    }
+
+    #[test]
     fn a_click_in_another_window_makes_it_current() {
         let (mut editor, _) = editor_with(&numbered(30), 40, 12);
         keys(&mut editor, ":split<CR>");
@@ -565,6 +612,38 @@ mod tests {
         mouse(&mut editor, MouseAction::ScrollUp, 3, 2);
         mouse(&mut editor, MouseAction::ScrollDown, 3, 2);
         assert_eq!(editor.window().top_line().get(), 3);
+    }
+
+    #[test]
+    fn the_terminal_keeps_the_mouse_wherever_the_editor_would_drop_its_events() {
+        // Regression (M3 review M-4): with 'mouse' set, the mouse was captured at a prompt, in
+        // the picker, in Command-line mode, and in output waiting for a key, where every event
+        // is dropped, so that the terminal could not select text there.
+        let (mut editor, _) = editor_with("one\ntwo\nthree\n", 40, 10);
+        keys(&mut editor, ":set mouse=a<CR>");
+        assert!(editor.mouse_active());
+        keys(&mut editor, ":");
+        assert!(!editor.mouse_active(), "Command-line mode");
+        keys(&mut editor, "<Esc>:3,1d<CR>");
+        assert!(editor.prompt().is_some());
+        assert!(!editor.mouse_active(), "a prompt");
+        keys(&mut editor, "<Esc>:%s/o/0/c<CR>");
+        assert!(editor.confirm.is_some());
+        assert!(!editor.mouse_active(), "a confirmation");
+        keys(&mut editor, "q:Pick buffers<CR>");
+        assert!(editor.picker.is_some());
+        assert!(!editor.mouse_active(), "the picker");
+        keys(&mut editor, "<Esc>:set all<CR>");
+        assert!(editor.output().is_some());
+        assert!(!editor.mouse_active(), "output waiting for a key");
+        // A click there changes nothing, and once it is gone the mouse is used again.
+        click(&mut editor, 2, 1);
+        assert!(editor.output().is_some());
+        keys(&mut editor, "q");
+        assert!(editor.output().is_none());
+        assert!(editor.mouse_active());
+        click(&mut editor, 2, 1);
+        assert_eq!(cursor(&editor), (1, 2));
     }
 
     #[test]

@@ -757,6 +757,40 @@ async fn tree_operations_change_the_files_and_buffers_follow() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_failed_rename_onto_an_open_file_changes_no_buffer() -> TestResult {
+    // Regression (M3 review C-1): the buffer of notes.txt took keep.log's name although the
+    // rename failed, so two buffers had one name and `:w!` would have written over keep.log.
+    let mut h = Harness::open(project_tree()?, OptionStore::default()).await?;
+    h.mem
+        .add_file(&EnvPath::new("/project/keep.log")?, "kept\n".to_string());
+    h.keys(":split /project/keep.log<CR>").await?;
+    h.keys(":Tree<CR>").await?;
+    h.tree_go_to("notes.txt").await?;
+    h.keys("r<C-u>keep.log<CR>").await?;
+    assert!(h.message().contains("already exists"), "{}", h.message());
+    assert!(h.exists(PATH).await, "nothing was renamed");
+    let names: Vec<String> = h
+        .editor
+        .buffers()
+        .filter_map(|b| b.location().map(|l| l.path.to_string()))
+        .collect();
+    assert_eq!(
+        names.iter().filter(|n| *n == "/project/keep.log").count(),
+        1,
+        "{names:?}"
+    );
+    assert!(names.iter().any(|n| n == PATH), "{names:?}");
+    // Writing every buffer leaves keep.log as it was.
+    h.keys(":wall!<CR>").await?;
+    let kept = h
+        .env
+        .read_to_end(&EnvPath::new("/project/keep.log")?, 1 << 20)
+        .await?;
+    assert_eq!(kept, b"kept\n");
+    Ok(())
+}
+
 /// Scripts `program` with `args` to write `stdout` and exit with 0.
 fn script(mem: &MemoryEnv, program: &str, args: &[String], stdout: &str) {
     mem.script_process(ScriptedProcess {

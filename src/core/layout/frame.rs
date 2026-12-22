@@ -559,6 +559,10 @@ impl Frame {
                         room += wanted - least;
                         current_size = 0;
                         current_decided = true;
+                        // As in Vim's `win_equal_rec()`, the frame's width, separator
+                        // included, is held to 'winwidth', and a fixed frame holding the
+                        // current window takes no windows from the count but the current
+                        // one; `CTRL-W =` then sizes windows as Vim does.
                         size = size.max(wanted);
                     } else {
                         // Its windows take no share of the room.

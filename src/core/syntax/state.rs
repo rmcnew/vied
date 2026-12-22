@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::highlight::{HighlightSpan, LineHighlights, highlight_lines};
-use super::language::Languages;
+use super::language::{Injections, LanguageDef, Languages};
 use super::tree::SyntaxTree;
 use super::{Grammar, SyntaxError};
 use crate::core::buffer::{BufferId, Revision};
@@ -108,6 +108,10 @@ pub struct JobContext<'a> {
     pub languages: &'a Arc<Languages>,
     /// The limits.
     pub limits: &'a SyntaxLimits,
+    /// The buffer's language (its 'filetype'), whose rules say what the text injects; for
+    /// `None`, or a language of another grammar, the grammar's own language says
+    /// ([`Languages::grammar_injections`]).
+    pub language: Option<&'a LanguageDef>,
 }
 
 /// A request to parse a buffer, for the syntax worker.
@@ -121,6 +125,8 @@ pub struct ParseJob {
     pub revision: Revision,
     /// The grammar.
     pub grammar: Grammar,
+    /// Which languages the buffer's language lets the text inject.
+    pub injections: Injections,
     /// The text.
     pub text: Text,
     /// The previous tree, edited to match the text.
@@ -350,24 +356,34 @@ impl BufferSyntax {
         false
     }
 
-    /// Returns a job to parse the text at `revision`, unless highlighting is off or a job
-    /// for that revision was already made.
+    /// Returns a job to parse the text at `revision`, unless highlighting is off, a job for
+    /// that revision was already made, or the first parse still runs: its tree is brought up
+    /// to date with the edits made since, and the next job then reparses only what changed,
+    /// where a second parse from nothing would repeat the first.
     pub fn job(
         &mut self,
         text: &Text,
         revision: Revision,
         context: JobContext<'_>,
     ) -> Option<ParseJob> {
-        if self.off.is_some() || self.requested == Some(revision) {
+        if self.off.is_some()
+            || self.requested == Some(revision)
+            || (self.tree.is_none() && self.requested.is_some())
+        {
             return None;
         }
         let grammar = self.grammar?;
         self.requested = Some(revision);
+        let injections = match context.language {
+            Some(language) if language.grammar() == Some(grammar) => language.injections().clone(),
+            _ => context.languages.grammar_injections(grammar),
+        };
         Some(ParseJob {
             buffer: context.buffer,
             generation: self.generation,
             revision,
             grammar,
+            injections,
             text: text.clone(),
             tree: self.tree.clone(),
             languages: Arc::clone(context.languages),
@@ -381,9 +397,16 @@ impl BufferSyntax {
         if result.generation != self.generation || self.off.is_some() {
             return false;
         }
+        // A first parse that brings no tree lets the next job start over.
+        let first = self.tree.is_none();
         let mut tree = match result.tree {
             Ok(tree) => tree,
-            Err(ParseFailure::Stale) => return false,
+            Err(ParseFailure::Stale) => {
+                if first {
+                    self.requested = None;
+                }
+                return false;
+            }
             Err(ParseFailure::TimedOut) => {
                 self.disable(SyntaxOff::TimedOut);
                 return true;
@@ -394,6 +417,9 @@ impl BufferSyntax {
             }
         };
         if result.revision < self.base || self.parsed.is_some_and(|p| result.revision < p) {
+            if first {
+                self.requested = None;
+            }
             return false;
         }
         for (_, record) in self.edits.iter().filter(|(r, _)| *r > result.revision) {
@@ -519,11 +545,6 @@ impl BufferSyntax {
                 .insert(highlights.first + offset, Arc::from(spans));
         }
     }
-
-    /// Forgets the cached highlights, for a new theme.
-    pub fn clear_highlights(&mut self) {
-        self.cache = HighlightCache::default();
-    }
 }
 
 /// Checks the size of the text and the length of `lines` against the limits.
@@ -555,7 +576,7 @@ fn over_limits(text: &Text, lines: Range<usize>, limits: &SyntaxLimits) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::syntax::{Parsers, parse};
+    use crate::core::syntax::{Parsers, parse, parse_with_injections};
     use crate::core::text::{ByteIdx, Edit, Transaction};
 
     fn context<'a>(languages: &'a Arc<Languages>, limits: &'a SyntaxLimits) -> JobContext<'a> {
@@ -563,6 +584,7 @@ mod tests {
             buffer: BufferId::default(),
             languages,
             limits,
+            language: None,
         }
     }
 
@@ -571,10 +593,11 @@ mod tests {
             buffer: job.buffer,
             generation: job.generation,
             revision: job.revision,
-            tree: parse(
+            tree: parse_with_injections(
                 &mut Parsers::default(),
                 &job.text,
                 job.grammar,
+                &job.injections,
                 job.tree.as_ref(),
                 &job.languages,
                 &mut || false,
@@ -611,6 +634,47 @@ mod tests {
         .root()
         .map(|t| t.root_node().to_sexp())
         .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_job_carries_the_injection_rules_of_the_buffers_language() {
+        // Regression (M3 review H-4): the worker looked the rules up by grammar, in name
+        // order, so that `injections` set for `javascriptreact` never applied (`javascript`,
+        // with the same grammar, comes first).
+        use crate::core::syntax::{Injections, LanguageConfig};
+        if !Grammar::JavaScript.is_built_in() {
+            return;
+        }
+        let css = Injections::Only(vec!["css".to_string()]);
+        let languages = Arc::new(Languages::new(&[LanguageConfig {
+            name: "javascriptreact".to_string(),
+            injections: Some(css.clone()),
+            ..LanguageConfig::default()
+        }]));
+        let limits = SyntaxLimits::default();
+        let text = Text::from("let x = 1;\n");
+        let job = |language: Option<&str>| {
+            let mut state = BufferSyntax::default();
+            state.set_grammar(
+                Some(Grammar::JavaScript),
+                &text,
+                Revision::default(),
+                &limits,
+            );
+            let context = JobContext {
+                language: language.and_then(|name| languages.get(name)),
+                ..context(&languages, &limits)
+            };
+            state
+                .job(&text, Revision::default(), context)
+                .expect("a job")
+                .injections
+        };
+        assert_eq!(job(Some("javascriptreact")), css);
+        assert_eq!(job(Some("javascript")), Injections::None);
+        // A language of another grammar, or none: the grammar's own language's rules.
+        assert_eq!(job(Some("rust")), Injections::None);
+        assert_eq!(job(None), Injections::None);
     }
 
     #[test]
@@ -659,25 +723,25 @@ mod tests {
         let first = state
             .job(&text, r0, context(&languages, &limits))
             .expect("a job");
-        // The text changes while the first parse runs.
+        // The text changes while the first parse runs. Regression (M3 review H-3): a second
+        // parse from nothing followed the first, and repeated it.
         let records = insert(&mut text, 0, "struct S;\n");
         let r1 = r0.next();
         assert!(!state.edited(&records, &text, r1, &limits));
-        let second = state.job(&text, r1, context(&languages, &limits));
-        assert!(second.is_some());
+        assert!(state.job(&text, r1, context(&languages, &limits)).is_none());
         assert!(state.parsed(run(&first)));
         // The old tree, edited: the struct is not parsed yet, but the function moved.
         let root = state.tree().and_then(SyntaxTree::root).expect("a tree");
         let function = root.root_node().child(0).expect("a child");
         assert_eq!(function.kind(), "function_item");
         assert_eq!(function.start_byte(), 10);
-        // The second parse brings it up to date.
-        let second = second.expect("a job");
+        // The second parse reparses what changed, and brings it up to date.
+        let second = state
+            .job(&text, r1, context(&languages, &limits))
+            .expect("a job");
         assert_eq!(second.revision, r1);
-        assert!(state.parsed(run(&ParseJob {
-            tree: state.tree().cloned(),
-            ..second
-        })));
+        assert!(second.is_incremental());
+        assert!(state.parsed(run(&second)));
         assert_eq!(sexp(&state), Some(fresh(&text)));
     }
 
@@ -692,14 +756,21 @@ mod tests {
         let mut state = BufferSyntax::default();
         let r0 = Revision::default();
         state.set_grammar(Some(Grammar::Rust), &text, r0, &limits);
-        let first = state
+        let initial = state
             .job(&text, r0, context(&languages, &limits))
             .expect("a job");
+        assert!(state.parsed(run(&initial)));
         let records = insert(&mut text, 0, "x");
         let r1 = r0.next();
         assert!(!state.edited(&records, &text, r1, &limits));
-        let second = state
+        let first = state
             .job(&text, r1, context(&languages, &limits))
+            .expect("a job");
+        let records = insert(&mut text, 0, "y");
+        let r2 = r1.next();
+        assert!(!state.edited(&records, &text, r2, &limits));
+        let second = state
+            .job(&text, r2, context(&languages, &limits))
             .expect("a job");
         // The newer result arrives first; the older one is then dropped.
         assert!(state.parsed(run(&second)));
@@ -707,18 +778,29 @@ mod tests {
         assert!(!state.parsed(run(&first)));
         assert_eq!(state.version(), version);
         // A result for a grammar set before is dropped.
-        state.set_grammar(Some(Grammar::Rust), &text, r1, &limits);
+        state.set_grammar(Some(Grammar::Rust), &text, r2, &limits);
         assert!(!state.parsed(run(&second)));
-        // A stopped job changes nothing.
+        // A stopped job changes nothing, and a first parse that brings no tree lets the next
+        // job start over.
         let job = state
-            .job(&text, r1, context(&languages, &limits))
+            .job(&text, r2, context(&languages, &limits))
             .expect("a job");
+        let records = insert(&mut text, 0, "z");
+        let r3 = r2.next();
+        assert!(!state.edited(&records, &text, r3, &limits));
+        assert!(state.job(&text, r3, context(&languages, &limits)).is_none());
         assert!(!state.parsed(SyntaxResult {
             buffer: job.buffer,
             generation: job.generation,
             revision: job.revision,
             tree: Err(ParseFailure::Stale),
         }));
+        let again = state
+            .job(&text, r3, context(&languages, &limits))
+            .expect("a job");
+        assert!(!again.is_incremental());
+        assert!(state.parsed(run(&again)));
+        assert_eq!(sexp(&state), Some(fresh(&text)));
     }
 
     #[test]

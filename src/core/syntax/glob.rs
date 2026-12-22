@@ -19,67 +19,68 @@
 /// ```
 #[must_use]
 pub fn glob_matches(pattern: &str, path: &str) -> bool {
-    if pattern.contains('/') {
+    // Characters, not bytes: `?` and `[...]` take one character of the name, however many
+    // bytes it has in UTF-8. File-type detection runs once per file, so the copies are cheap.
+    let pattern: Vec<char> = pattern.chars().collect();
+    if pattern.contains(&'/') {
+        let text: Vec<char> = path.chars().collect();
         // A relative pattern matches the end of the path at a component boundary.
-        if pattern.starts_with('/') || pattern.starts_with('*') {
-            return matches(pattern.as_bytes(), path.as_bytes());
+        if matches!(pattern.first(), Some('/' | '*')) {
+            return matches(&pattern, &text);
         }
-        let bytes = path.as_bytes();
         return std::iter::once(0)
             .chain(
-                bytes
-                    .iter()
+                text.iter()
                     .enumerate()
-                    .filter(|&(_, &b)| b == b'/')
+                    .filter(|&(_, &c)| c == '/')
                     .map(|(i, _)| i + 1),
             )
             .any(|start| {
-                bytes
-                    .get(start..)
-                    .is_some_and(|rest| matches(pattern.as_bytes(), rest))
+                text.get(start..)
+                    .is_some_and(|rest| matches(&pattern, rest))
             });
     }
     let name = path.rsplit('/').next().unwrap_or(path);
-    matches(pattern.as_bytes(), name.as_bytes())
+    let text: Vec<char> = name.chars().collect();
+    matches(&pattern, &text)
 }
 
 /// Matches a whole text against a pattern, backtracking to the last star tried.
-fn matches(pattern: &[u8], text: &[u8]) -> bool {
+fn matches(pattern: &[char], text: &[char]) -> bool {
     let (mut p, mut t) = (0usize, 0usize);
     // Where to resume after a failed match: the pattern after the last star, and the text
     // after what that star took.
     let mut resume: Option<(usize, usize)> = None;
-    while t < text.len() {
-        let c = text.get(t).copied().unwrap_or(0);
+    while let Some(&c) = text.get(t) {
         match pattern.get(p).copied() {
-            Some(b'*') => {
-                while pattern.get(p) == Some(&b'*') {
+            Some('*') => {
+                while pattern.get(p) == Some(&'*') {
                     p += 1;
                 }
                 resume = Some((p, t));
                 continue;
             }
-            Some(b'?') if c != b'/' => {
+            Some('?') if c != '/' => {
                 p += 1;
                 t += 1;
                 continue;
             }
-            Some(b'[') => {
+            Some('[') => {
                 if let Some((found, next)) = class(pattern, p, c)
                     && found
-                    && c != b'/'
+                    && c != '/'
                 {
                     p = next;
                     t += 1;
                     continue;
                 }
             }
-            Some(b'\\') if pattern.get(p + 1) == Some(&c) => {
+            Some('\\') if pattern.get(p + 1) == Some(&c) => {
                 p += 2;
                 t += 1;
                 continue;
             }
-            Some(literal) if literal == c && literal != b'\\' => {
+            Some(literal) if literal == c && literal != '\\' => {
                 p += 1;
                 t += 1;
                 continue;
@@ -96,7 +97,7 @@ fn matches(pattern: &[u8], text: &[u8]) -> bool {
             None => return false,
         }
     }
-    while pattern.get(p) == Some(&b'*') {
+    while pattern.get(p) == Some(&'*') {
         p += 1;
     }
     p == pattern.len()
@@ -104,34 +105,34 @@ fn matches(pattern: &[u8], text: &[u8]) -> bool {
 
 /// Tests `c` against the character class that starts at `pattern[start]` (a `[`). Returns
 /// whether it matched and where the pattern continues, or `None` for an unclosed class,
-/// which then matches nothing.
-fn class(pattern: &[u8], start: usize, c: u8) -> Option<(bool, usize)> {
+/// which then matches nothing. A `\` makes the next character literal, at either end of a
+/// range.
+fn class(pattern: &[char], start: usize, c: char) -> Option<(bool, usize)> {
+    // The character at `i`, with a `\` before it taken off, and where the class goes on.
+    let item = |i: usize| match *pattern.get(i)? {
+        '\\' => pattern.get(i + 1).map(|&e| (e, i + 2)),
+        other => Some((other, i + 1)),
+    };
     let mut i = start + 1;
-    let negated = matches!(pattern.get(i), Some(b'!' | b'^'));
+    let negated = matches!(pattern.get(i), Some('!' | '^'));
     if negated {
         i += 1;
     }
     let mut found = false;
     let mut first = true;
     loop {
-        let b = *pattern.get(i)?;
-        if b == b']' && !first {
+        if *pattern.get(i)? == ']' && !first {
             return Some((found != negated, i + 1));
         }
         first = false;
-        let low = if b == b'\\' {
-            i += 1;
-            *pattern.get(i)?
-        } else {
-            b
-        };
-        if pattern.get(i + 1) == Some(&b'-') && pattern.get(i + 2).is_some_and(|&h| h != b']') {
-            let high = *pattern.get(i + 2)?;
+        let (low, next) = item(i)?;
+        if pattern.get(next) == Some(&'-') && pattern.get(next + 1).is_some_and(|&h| h != ']') {
+            let (high, after) = item(next + 1)?;
             found |= (low..=high).contains(&c);
-            i += 3;
+            i = after;
         } else {
             found |= low == c;
-            i += 1;
+            i = next;
         }
     }
 }
@@ -183,6 +184,41 @@ mod tests {
             "**/systemd/*.service",
             "/usr/lib/systemd/a.service"
         ));
+    }
+
+    #[test]
+    fn question_marks_and_classes_take_one_character_however_many_bytes_it_has() {
+        // Regression (M3 review M-5): they took one byte, so that `?` never matched `ä`
+        // (two bytes) and `[ä]` matched the first byte of `ö`.
+        let cases: &[(&str, &str, bool)] = &[
+            ("?.rs", "ä.rs", true),
+            ("??.rs", "ä.rs", false),
+            ("[ä]?.rs", "ö.rs", false),
+            ("[ä].rs", "ä.rs", true),
+            ("[ä].rs", "ö.rs", false),
+            ("[!ä].rs", "ö.rs", true),
+            ("[à-å].rs", "ä.rs", true),
+            ("[à-å].rs", "ö.rs", false),
+            ("?", "日", true),
+            ("*本?", "日本語", true),
+            ("\\日*", "日本", true),
+            ("/home/?/x", "/home/é/x", true),
+        ];
+        for &(pattern, path, expected) in cases {
+            assert_eq!(glob_matches(pattern, path), expected, "{pattern} ~ {path}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_character_can_end_a_range() {
+        // Regression (M3 review M-5): `[a-\-]` took `\` as the end of the range.
+        assert!(glob_matches("x[+-\\-]", "x,"));
+        assert!(glob_matches("x[+-\\-]", "x-"));
+        assert!(!glob_matches("x[+-\\-]", "x\\"));
+        assert!(!glob_matches("x[+-\\-]", "x]"));
+        assert!(glob_matches("x[\\]-a]", "x^"));
+        assert!(glob_matches("x[\\]]", "x]"));
+        assert!(!glob_matches("x[\\]", "x\\"));
     }
 
     #[test]

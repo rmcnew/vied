@@ -206,6 +206,14 @@ impl Editor {
                 // An action is a command of its own: a partly typed command is dropped.
                 self.parser.reset();
                 self.run_named_action(*action);
+                // Typed with `<C-o>`, it is that command; a picker it opened ends it when it
+                // closes.
+                if self.mode == Mode::InsertNormal
+                    && self.picker.is_none()
+                    && self.clipboard_wait.is_none()
+                {
+                    self.resume_insert();
+                }
             }
         }
     }

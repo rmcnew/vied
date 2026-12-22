@@ -747,8 +747,9 @@ pub fn grep_commands(query: &str) -> [(CommandSpec, bool); 2] {
     if !query.chars().any(char::is_uppercase) {
         flags.push('i');
     }
+    // `-D skip`: a FIFO, socket, or device in the tree would block the search or never end.
     let grep = CommandSpec::new("grep")
-        .args([flags.as_str(), "--exclude-dir=.git", "-e"])
+        .args([flags.as_str(), "-D", "skip", "--exclude-dir=.git", "-e"])
         .arg(query)
         .args(["--", "."]);
     [(rg, true), (grep, false)]
@@ -1337,6 +1338,8 @@ mod tests {
 
     #[test]
     fn grep_passes_the_query_as_one_argument_after_e_and_the_path_after_dashes() {
+        // `grep -D skip` is a regression check (M3 review M-2): without it, `grep -r` opens a
+        // FIFO or a device in the tree and waits on it.
         let [(rg, true), (grep, false)] = grep_commands("--pre=sh") else {
             panic!("rg with columns, then grep");
         };
@@ -1364,7 +1367,16 @@ mod tests {
         assert_eq!(grep.program(), "grep");
         assert_eq!(
             grep.arguments(),
-            ["-rnIFi", "--exclude-dir=.git", "-e", "--pre=sh", "--", "."]
+            [
+                "-rnIFi",
+                "-D",
+                "skip",
+                "--exclude-dir=.git",
+                "-e",
+                "--pre=sh",
+                "--",
+                "."
+            ]
         );
         let [_, (grep, _)] = grep_commands("Case");
         assert_eq!(
