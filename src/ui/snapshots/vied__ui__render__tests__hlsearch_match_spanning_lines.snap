@@ -7,7 +7,7 @@ none
 xab                           
 ab                            
 cd ab                         
- /s.txt               1,7 All 
+ NORMAL /s.txt        1,7 All 
 /b\n.*                   [1/3]
 cursor: 6,0
 ......Y.......................

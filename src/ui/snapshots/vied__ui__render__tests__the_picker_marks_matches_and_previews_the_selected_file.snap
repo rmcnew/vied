@@ -1,0 +1,39 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+fn main() {                                                             
+    ┌ Files ──────────── 3/120 ... ┐┌ src/main.rs ─────────────────┐    
+}   │> ma                          ││1 fn main() {                 │    
+    │>src/main.rs                  ││2         let x = 1;          │    
+~   │ evil^[[2Jname.md             ││3 }                           │    
+~   │ <es/not/fit/in/the/box/map.rs││4                             │    
+~   │                              ││                              │    
+~   │                              ││                              │    
+~   │                              ││                              │    
+~   └──────────────────────────────┘└──────────────────────────────┘    
+ NORMAL src/main.rs               rust  utf-8[unix]  1,1            All 
+"/p/src/main.rs" 4L, 26B                                                
+cursor: 9,2
+aa.bbbbcc.c.............................................................
+....cdddddddcccccccccccccccccccccccccdddddddddddddcccccccccccccccccc....
+c...cee............................ccaaaa.bbbbcc.c.................c....
+....cfffffggfffffffffffffffffffffffccaa........aaa.....cc..........c....
+h...c.i............................ccaac...........................c....
+h...c........................ii....ccaa............................c....
+h...c..............................cc..............................c....
+h...c..............................cc..............................c....
+h...c..............................cc..............................c....
+h...cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc....
+jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj
+........................................................................
+a: fg Yellow bg Reset NONE
+b: fg Cyan bg Reset NONE
+c: fg Magenta bg Reset NONE
+d: fg Magenta bg Reset BOLD
+e: fg Green bg Reset BOLD
+f: fg Black bg Gray NONE
+g: fg Black bg Gray BOLD
+h: fg Blue bg Reset NONE
+i: fg Black bg Magenta BOLD
+j: fg Reset bg Reset BOLD | REVERSED

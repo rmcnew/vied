@@ -19,6 +19,7 @@ use crate::core::keymap::{
     NamedAction, NotationContext, format_keys, parse_map_keys,
 };
 use crate::core::options::OptionId;
+use crate::core::picker::PickerSource;
 
 use super::Editor;
 use super::excmd::ExCall;
@@ -37,6 +38,17 @@ const MAP_ARGUMENTS: &[&str] = &[
     "<script>",
     "<expr>",
     "<unique>",
+];
+
+/// vied's default Normal-mode mappings, each `<Leader>` and a key (design Appendix A).
+const DEFAULT_MAPPINGS: &[(char, NamedAction)] = &[
+    ('e', NamedAction::TreeToggle),
+    ('E', NamedAction::TreeReveal),
+    ('f', NamedAction::PickerFiles),
+    ('b', NamedAction::PickerBuffers),
+    ('r', NamedAction::PickerRecent),
+    ('/', NamedAction::PickerGrep),
+    (':', NamedAction::PickerCommands),
 ];
 
 /// What the typeahead gives next, after mappings.
@@ -87,19 +99,21 @@ impl Editor {
         self.end_mapping_wait();
         // A key is used: the count of mappings in a row starts again (Vim's `mapdepth`).
         self.map_depth = 0;
+        // Keys no mapping took mean what they mean on a terminal without keyboard
+        // enhancements: `<C-i>` is `<Tab>` (`:help map-keys-fails`).
         match self.typeahead.next() {
             None => Input::None,
-            Some(Next::Typed(Typed::Key(key))) => Input::Typed(key),
+            Some(Next::Typed(Typed::Key(key))) => Input::Typed(key.simplified()),
             Some(Next::Typed(Typed::Paste(text))) => Input::Paste(text),
-            Some(Next::Stuffed(key, depth)) => Input::Stuffed(key, depth),
+            Some(Next::Stuffed(key, depth)) => Input::Stuffed(key.simplified(), depth),
         }
     }
 
     /// The mode whose mappings apply to the next key, or `None` where keys are never mapped:
-    /// at a question, and for a key that completes a command (the character after `f`, the
-    /// register after `"` or `<C-r>`, a key after `<C-v>`).
+    /// at a question, in the picker, and for a key that completes a command (the character
+    /// after `f`, the register after `"` or `<C-r>`, a key after `<C-v>`).
     fn mapping_mode(&self) -> Option<MapMode> {
-        if self.prompt.is_some() || self.confirm.is_some() {
+        if self.prompt.is_some() || self.confirm.is_some() || self.picker.is_some() {
             return None;
         }
         match self.mode {
@@ -126,6 +140,9 @@ impl Editor {
     /// gives a meaning in Insert mode.
     fn maps_first_key(&self, mode: MapMode, key: KeyInput) -> bool {
         if self.output.is_some() && self.output_takes_key(key) {
+            return false;
+        }
+        if mode == MapMode::Normal && self.tree_takes_key(key) {
             return false;
         }
         match mode {
@@ -251,10 +268,48 @@ impl Editor {
     }
 
     /// Runs a mapping's named action.
-    fn run_named_action(&mut self, action: NamedAction) {
+    pub(super) fn run_named_action(&mut self, action: NamedAction) {
         match action {
             NamedAction::ConfigEdit => self.config_edit(false),
             NamedAction::ConfigReload => self.config_reload(),
+            NamedAction::TreeToggle => self.tree_toggle(),
+            NamedAction::TreeReveal => self.tree_reveal(),
+            NamedAction::PickerFiles => self.open_picker(PickerSource::Files),
+            NamedAction::PickerBuffers => self.open_picker(PickerSource::Buffers),
+            NamedAction::PickerRecent => self.open_picker(PickerSource::Recent),
+            NamedAction::PickerGrep => self.open_picker(PickerSource::Grep),
+            NamedAction::PickerCommands => self.open_picker(PickerSource::Commands),
+            NamedAction::PickerHelp => self.open_picker(PickerSource::Help),
+        }
+    }
+
+    /// Defines vied's default mappings (design Appendix A) with the current leader, in place
+    /// of the ones defined before. Keys that another mapping uses keep it.
+    pub(super) fn define_default_mappings(&mut self) {
+        self.keymaps.remove_origin(MapOrigin::Default);
+        let normal = ModeSet::of(MapMode::Normal);
+        for &(key, action) in DEFAULT_MAPPINGS {
+            let lhs: Vec<KeyInput> = [self.leader, KeyInput::char(key)]
+                .into_iter()
+                .map(KeyInput::canonical)
+                .collect();
+            let taken = self
+                .keymaps
+                .list(normal, &lhs)
+                .iter()
+                .any(|m| m.lhs() == lhs.as_slice());
+            if taken {
+                continue;
+            }
+            let _ = self.keymaps.define(MapDefinition {
+                modes: normal,
+                lhs,
+                rhs: MapRhs::Action(action),
+                remap: false,
+                nowait: false,
+                unique: false,
+                origin: MapOrigin::Default,
+            });
         }
     }
 
@@ -279,11 +334,14 @@ impl Editor {
         }
         self.leader = update.leader;
         self.keymaps.remove_origin(MapOrigin::Config);
+        self.define_default_mappings();
         self.define_config_mappings(update.mappings);
-        if update.errors.is_empty() {
+        let mut errors = update.errors;
+        errors.extend(self.presentation_loaded(update.presentation));
+        if errors.is_empty() {
             self.info("Configuration reloaded");
         } else {
-            self.report_errors(&update.errors);
+            self.report_errors(&errors);
         }
         self.redraw = true;
     }
@@ -455,6 +513,31 @@ mod tests {
         })
     }
 
+    fn typed(editor: &mut Editor, key: KeyInput) {
+        let _ = editor.handle(Event::Terminal(TerminalEvent::Key(key)));
+    }
+
+    #[test]
+    fn keys_the_terminal_tells_apart_mean_the_same_unless_mapped_apart() {
+        let (mut editor, _) = editor_with("one\ntwo\nthree", 40, 10);
+        // Unmapped, `<C-m>` is `<CR>`.
+        typed(&mut editor, KeyInput::ctrl('m'));
+        assert_eq!(editor.window().cursor().line.get(), 1);
+        keys(
+            &mut editor,
+            ":nnoremap <lt>C-m> gg<CR>:nnoremap <lt>CR> G<CR>",
+        );
+        typed(&mut editor, KeyInput::key(crate::core::keymap::Key::Enter));
+        assert_eq!(editor.window().cursor().line.get(), 2);
+        typed(&mut editor, KeyInput::ctrl('m'));
+        assert_eq!(editor.window().cursor().line.get(), 0);
+        // In Insert mode `<C-i>` inserts a tab, as `<Tab>` does.
+        keys(&mut editor, "i");
+        typed(&mut editor, KeyInput::ctrl('i'));
+        keys(&mut editor, "<Esc>");
+        assert_eq!(contents(&editor).lines().next(), Some("\tone"));
+    }
+
     #[test]
     fn an_ambiguous_prefix_waits_for_timeoutlen_then_applies_the_shorter_mapping() {
         let (mut editor, _) = editor_with("abc def", 40, 10);
@@ -519,9 +602,19 @@ mod tests {
         );
         assert_eq!(
             printed(&mut editor, "map"),
-            ["   Q             dd", "n  <C-K>       * x"]
-                .map(String::from)
-                .to_vec()
+            [
+                "   Q             dd",
+                "n  \\:          * <Action:picker.commands>",
+                "n  \\/          * <Action:picker.grep>",
+                "n  \\r          * <Action:picker.recent>",
+                "n  \\b          * <Action:picker.buffers>",
+                "n  \\f          * <Action:picker.files>",
+                "n  \\E          * <Action:tree.reveal>",
+                "n  \\e          * <Action:tree.toggle>",
+                "n  <C-K>       * x"
+            ]
+            .map(String::from)
+            .to_vec()
         );
         assert_eq!(printed(&mut editor, "map!"), ["i  jk            <Esc>"]);
         assert_eq!(printed(&mut editor, "nmap Q"), ["   Q             dd"]);
@@ -614,9 +707,12 @@ mod tests {
                 "<Space>l",
                 MapRhs::Keys(parse_keys("~", NotationContext::default()).expect("valid")),
             )],
+            presentation: Default::default(),
             errors: Vec::new(),
         };
-        let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(update)));
+        let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(
+            update,
+        ))));
         assert_eq!(message_text(&editor), "Configuration reloaded");
         assert!(
             editor
@@ -624,12 +720,23 @@ mod tests {
                 .flag(OptionId::Number, editor.option_context())
         );
         assert_eq!(editor.leader(), KeyInput::char(' '));
-        // `Q` came from the old configuration; `X` from a command stays.
+        // `Q` came from the old configuration; `X` from a command stays; the default
+        // mappings follow the new leader.
         assert_eq!(
             printed(&mut editor, "nmap"),
-            ["n  <Space>l    * ~", "n  X           * dd"]
-                .map(String::from)
-                .to_vec()
+            [
+                "n  <Space>l    * ~",
+                "n  <Space>:    * <Action:picker.commands>",
+                "n  <Space>/    * <Action:picker.grep>",
+                "n  <Space>r    * <Action:picker.recent>",
+                "n  <Space>b    * <Action:picker.buffers>",
+                "n  <Space>f    * <Action:picker.files>",
+                "n  <Space>E    * <Action:tree.reveal>",
+                "n  <Space>e    * <Action:tree.toggle>",
+                "n  X           * dd"
+            ]
+            .map(String::from)
+            .to_vec()
         );
         keys(&mut editor, "<Space>l");
         assert_eq!(contents(&editor), "Bcd");
@@ -652,9 +759,12 @@ mod tests {
             options: Vec::new(),
             leader: KeyInput::char('\\'),
             mappings: Vec::new(),
+            presentation: Default::default(),
             errors: vec!["c:1:1: one".into(), "c:2:1: two".into()],
         };
-        let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(update)));
+        let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(
+            update,
+        ))));
         assert_eq!(
             message_text(&editor),
             "c:1:1: one (and 1 more; see the log)"
@@ -674,6 +784,35 @@ mod tests {
             message_text(&editor),
             "vied: the configuration file is not known"
         );
+    }
+
+    #[test]
+    fn mappings_of_the_user_replace_the_default_leader_mappings() {
+        let config = super::super::EditorConfig {
+            mappings: vec![config_definition(
+                "\\f",
+                MapRhs::Keys(parse_keys("x", NotationContext::default()).expect("valid")),
+            )],
+            ..super::super::EditorConfig::default()
+        };
+        let (mut editor, _) = editor_with_config("abcd", config);
+        keys(&mut editor, "\\f");
+        assert_eq!(contents(&editor), "bcd", "the configuration's \\f deletes");
+        assert!(editor.picker().is_none(), "the default \\f opens no picker");
+        keys(&mut editor, ":nnoremap \\b ~<CR>\\b");
+        assert_eq!(
+            contents(&editor),
+            "Bcd",
+            "a :map of \\b replaces the default"
+        );
+        assert!(editor.picker().is_none());
+        keys(&mut editor, ":nunmap \\b<CR>\\b");
+        assert!(
+            editor.picker().is_none(),
+            "an unmapped default stays unmapped"
+        );
+        keys(&mut editor, "\\r");
+        assert!(editor.picker().is_some(), "the other defaults remain");
     }
 
     #[test]

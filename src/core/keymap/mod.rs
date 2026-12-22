@@ -163,6 +163,28 @@ impl KeyInput {
         }
     }
 
+    /// Returns the key as mappings store and look it up: [simplified](Self::simplified), but
+    /// for the keys that a terminal with the kitty keyboard protocol tells apart from others,
+    /// which stay as they are: `<C-i>` (else `<Tab>`), `<C-m>` (else `<CR>`), and `<C-[>`
+    /// (else `<Esc>`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::core::keymap::{Key, KeyInput};
+    ///
+    /// assert_eq!(KeyInput::ctrl('i').canonical(), KeyInput::ctrl('i'));
+    /// assert_eq!(KeyInput::char('\t').canonical(), KeyInput::key(Key::Tab));
+    /// assert_eq!(KeyInput::ctrl('5').canonical(), KeyInput::ctrl(']'));
+    /// ```
+    #[must_use]
+    pub fn canonical(self) -> Self {
+        if self.modifiers == Modifiers::CTRL && matches!(self.key, Key::Char('i' | 'm' | '[')) {
+            return self;
+        }
+        self.simplified()
+    }
+
     /// Returns the key as a terminal without keyboard enhancements sends it, which is how
     /// mappings compare keys (Vim's simplified keys, `:help map-keys-fails`): `<C-i>` is
     /// `<Tab>`, `<C-m>` is `<CR>`, `<C-[>` is `<Esc>`, `<C-4>` to `<C-7>` are `<C-\>`,
@@ -359,7 +381,7 @@ pub fn parse_keys(
 /// (`:help map-special-chars`): key notation, except that a `<...>` sequence that names no
 /// key is typed as it is written, and `CTRL-V` makes the next character literal. A `CTRL-V`
 /// at the end is kept in a left-hand side (`lhs`) and dropped from a right-hand side. The keys
-/// are [simplified](KeyInput::simplified).
+/// are [canonical](KeyInput::canonical).
 ///
 /// # Examples
 ///
@@ -378,7 +400,7 @@ pub fn parse_map_keys(text: &str, context: NotationContext, lhs: bool) -> Vec<Ke
             let after = rest.get(c.len_utf8()..).unwrap_or("");
             match after.chars().next() {
                 Some(next) => {
-                    keys.push(KeyInput::char(next).simplified());
+                    keys.push(KeyInput::char(next).canonical());
                     rest = after.get(next.len_utf8()..).unwrap_or("");
                 }
                 None => {
@@ -393,11 +415,11 @@ pub fn parse_map_keys(text: &str, context: NotationContext, lhs: bool) -> Vec<Ke
         if c == '<'
             && let Ok(Some((key, consumed))) = parse_bracketed(rest, context)
         {
-            keys.push(key.simplified());
+            keys.push(key.canonical());
             rest = rest.get(consumed..).unwrap_or("");
             continue;
         }
-        keys.push(KeyInput::char(c).simplified());
+        keys.push(KeyInput::char(c).canonical());
         rest = rest.get(c.len_utf8()..).unwrap_or("");
     }
     keys

@@ -238,7 +238,9 @@ impl Editor {
                 // Edit anyway: the persist service reports the edits as unprotected.
                 _ => {}
             },
-            PromptPurpose::FileChanged { .. } | PromptPurpose::BackwardsRange { .. } => {}
+            PromptPurpose::FileChanged { .. }
+            | PromptPurpose::BackwardsRange { .. }
+            | PromptPurpose::TreeDelete { .. } => {}
         }
     }
 
@@ -418,10 +420,7 @@ mod tests {
     }
 
     fn message(editor: &Editor) -> String {
-        editor
-            .message()
-            .map(|m| m.text().to_string())
-            .unwrap_or_default()
+        super::super::tests::shown_message(editor).unwrap_or_default()
     }
 
     fn journals(effects: &[Effect]) -> Vec<&JournalBatch> {

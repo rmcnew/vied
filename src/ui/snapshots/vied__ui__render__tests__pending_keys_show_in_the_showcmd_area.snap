@@ -4,6 +4,6 @@ expression: screen(&editor)
 ---
 x                             
 ~                             
- /p.txt               1,1 All 
+ NORMAL /p.txt        1,1 All 
 "/p.txt" 1L, 1B    12g        
 cursor: 0,0

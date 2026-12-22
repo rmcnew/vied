@@ -29,7 +29,7 @@ const MAX_COMPLETIONS: usize = 300;
 
 impl Editor {
     /// The help, rendered when first needed.
-    fn help_index(&mut self) -> &HelpIndex {
+    pub(super) fn help_index(&mut self) -> &HelpIndex {
         self.help.get_or_insert_with(HelpIndex::new)
     }
 

@@ -1,0 +1,13 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+f(a[0], {b})        
+ /m.txt     1,2 All 
+"/m.txt" 1L, 12B    
+cursor: 1,0
+.a.........a........
+bbbbbbbbbbbbbbbbbbbb
+....................
+a: fg Reset bg Cyan NONE
+b: fg Reset bg Reset BOLD | REVERSED

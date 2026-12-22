@@ -5,6 +5,11 @@
 //! `core::text::LineCells`, which turns non-printable characters into visible forms, and every
 //! other text goes through [`sanitize`](super::sanitize), so nothing from a file or another
 //! program reaches the terminal raw.
+//!
+//! Colors come from the theme's highlight groups. Each cell of a window's text gets the
+//! layers of design §8.2 in order ([`Layers`]): the text and the cursor line, syntax
+//! highlighting (up to 'synmaxcol'), search matches, the matching bracket, and the Visual
+//! selection.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -14,66 +19,107 @@ use ratatui::style::{Color, Modifier, Style};
 use super::sanitize::{sanitize, sanitize_tail, sanitize_to_width, wrap_to_width};
 use crate::core::buffer::{BufferKind, LoadState};
 use crate::core::edit::{Mode, VisualKind};
-use crate::core::editor::{Editor, MessageKind, Output, Prompt, ScreenWindow, Selection, TabLabel};
-use crate::core::options::OptionId;
+use crate::core::editor::{
+    Editor, Gutter, ListChars, MessageKind, Output, Prompt, ScreenWindow, Selection, TabLabel,
+};
+use crate::core::location::EnvId;
+use crate::core::options::{OptionId, OptionValue};
+use crate::core::presentation::StatusComponent;
 use crate::core::search::LineMatches;
 use crate::core::text::{
     ByteCol, CellContent, DisplayCell, DisplayCol, LineCells, LineIdx, Position, Text,
     display_col_of, line_width, tab_width,
 };
+use crate::core::theme::{self, Attributes, Group, HighlightLayer, Layers, Theme};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Style of visible forms of non-printable characters (Vim's `SpecialKey`).
-const SPECIAL: Style = Style::new().fg(Color::Blue);
-/// Style of the `~` lines after the end of the buffer (Vim's `EndOfBuffer`).
-const END_OF_BUFFER: Style = Style::new().fg(Color::Blue);
-/// Style of the current window's status line (Vim's `StatusLine`).
-const STATUS_LINE: Style = Style::new()
-    .add_modifier(Modifier::REVERSED)
-    .add_modifier(Modifier::BOLD);
-/// Style of the other windows' status lines (Vim's `StatusLineNC`).
-const STATUS_LINE_NC: Style = Style::new().add_modifier(Modifier::REVERSED);
-/// Style of the separator between windows side by side (Vim's `VertSplit`).
-const VERT_SPLIT: Style = Style::new().add_modifier(Modifier::REVERSED);
-/// Style of the labels of the other tab pages (Vim's `TabLine`).
-const TAB_LINE: Style = Style::new()
-    .fg(Color::Black)
-    .bg(Color::Gray)
-    .add_modifier(Modifier::UNDERLINED);
-/// Style of the current tab page's label (Vim's `TabLineSel`).
-const TAB_LINE_SEL: Style = Style::new().add_modifier(Modifier::BOLD);
-/// Style of the rest of the tab line (Vim's `TabLineFill`).
-const TAB_LINE_FILL: Style = Style::new().add_modifier(Modifier::REVERSED);
-/// Style of the window count in a tab label (Vim's `Title`).
-const TITLE: Style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
-/// Style of error messages (Vim's `ErrorMsg`).
-const ERROR: Style = Style::new().fg(Color::White).bg(Color::Red);
-/// Style added to the Visual selection (Vim's `Visual`).
-const VISUAL: Style = Style::new().add_modifier(Modifier::REVERSED);
-/// Style of matches of the last search pattern with 'hlsearch' (Vim's `Search`).
-const SEARCH: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
-/// Style of the match an incremental search shows (Vim's `IncSearch`).
-const INC_SEARCH: Style = Style::new().add_modifier(Modifier::REVERSED);
 /// Lines searched for 'hlsearch' matches above and below the window, so that matches that
 /// start there and reach into it are found (design §7.4).
 const HLSEARCH_MARGIN: usize = 50;
 /// The most text searched for 'hlsearch' matches in one frame.
 const HLSEARCH_MAX_BYTES: usize = 1024 * 1024;
-/// Style of warnings and questions (Vim's `WarningMsg`).
-const WARNING: Style = Style::new().fg(Color::Red);
-/// Style of the more-prompt and the hit-enter prompt (Vim's `MoreMsg` and `Question`).
-const MORE_MSG: Style = Style::new().fg(Color::Green).add_modifier(Modifier::BOLD);
-/// Style of the mode message (Vim's `ModeMsg`).
-const MODE_MSG: Style = Style::new().add_modifier(Modifier::BOLD);
-/// Style of the completion popup (Vim's `Pmenu`).
-const PMENU: Style = Style::new().fg(Color::Black).bg(Color::Magenta);
-/// Style of the selected completion (Vim's `PmenuSel`).
-const PMENU_SEL: Style = Style::new().fg(Color::Black).bg(Color::Gray);
 /// The narrowest completion popup (Vim's default 'pumwidth').
 const PMENU_MIN_WIDTH: usize = 15;
 
 /// Width of the `showcmd` area at the right of the command line, as in Vim.
 const SHOWCMD_WIDTH: u16 = 11;
+
+/// The theme's styles for a frame: every group on top of `Normal`, so that a group without a
+/// background shows the text's.
+pub(super) struct Look<'a> {
+    pub(super) theme: &'a Theme,
+    pub(super) normal: theme::Style,
+}
+
+impl<'a> Look<'a> {
+    fn new(theme: &'a Theme) -> Self {
+        Look {
+            theme,
+            normal: theme.group(Group::Normal),
+        }
+    }
+
+    /// A group's style on top of `Normal`, for merging.
+    pub(super) fn group(&self, group: Group) -> theme::Style {
+        self.normal.patch(self.theme.group(group))
+    }
+
+    /// A group's style on top of `Normal`, for drawing.
+    pub(super) fn style(&self, group: Group) -> Style {
+        tui(self.group(group))
+    }
+}
+
+/// Converts a theme style to a ratatui style that sets every color and attribute, so that
+/// nothing from a cell's earlier style shows through.
+pub(super) fn tui(style: theme::Style) -> Style {
+    let mut add = Modifier::empty();
+    for (attribute, modifier) in [
+        (Attributes::BOLD, Modifier::BOLD),
+        (Attributes::ITALIC, Modifier::ITALIC),
+        (Attributes::UNDERLINE, Modifier::UNDERLINED),
+        (Attributes::STRIKETHROUGH, Modifier::CROSSED_OUT),
+        (Attributes::REVERSE, Modifier::REVERSED),
+        (Attributes::DIM, Modifier::DIM),
+    ] {
+        if style.attributes.contains(attribute) {
+            add |= modifier;
+        }
+    }
+    Style::new()
+        .fg(tui_color(style.fg))
+        .bg(tui_color(style.bg))
+        .add_modifier(add)
+        .remove_modifier(Modifier::all().difference(add))
+}
+
+/// Converts a theme color; the 16 ANSI colors become ratatui's named ones, which terminals
+/// draw from their own palette.
+fn tui_color(color: Option<theme::Color>) -> Color {
+    match color {
+        None | Some(theme::Color::Reset) => Color::Reset,
+        Some(theme::Color::Indexed(index)) => match index {
+            0 => Color::Black,
+            1 => Color::Red,
+            2 => Color::Green,
+            3 => Color::Yellow,
+            4 => Color::Blue,
+            5 => Color::Magenta,
+            6 => Color::Cyan,
+            7 => Color::Gray,
+            8 => Color::DarkGray,
+            9 => Color::LightRed,
+            10 => Color::LightGreen,
+            11 => Color::LightYellow,
+            12 => Color::LightBlue,
+            13 => Color::LightMagenta,
+            14 => Color::LightCyan,
+            15 => Color::White,
+            n => Color::Indexed(n),
+        },
+        Some(theme::Color::Rgb(r, g, b)) => Color::Rgb(r, g, b),
+    }
+}
 
 /// What drawing the window found out, for the status line and the cursor.
 #[derive(Debug, Clone, Copy, Default)]
@@ -84,38 +130,51 @@ struct WindowView {
 }
 
 /// Draws the editor into a frame: the tab line, each window of the current tab page with its
-/// separator and status line, and the command line.
+/// separator and status line, the command line, and the picker over them when it is open.
 pub fn draw(frame: &mut Frame<'_>, editor: &Editor) {
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
         return;
     }
+    let look = Look::new(editor.theme());
     let command_row = area.bottom() - 1;
     let buf = frame.buffer_mut();
     if let Some(labels) = editor.tab_labels() {
-        draw_tab_line(buf, Rect::new(area.x, area.y, area.width, 1), &labels);
+        draw_tab_line(
+            buf,
+            Rect::new(area.x, area.y, area.width, 1),
+            &labels,
+            &look,
+        );
     }
     let mut view = WindowView::default();
     let mut text_bottom = command_row;
+    let vert_split = look.style(Group::VertSplit);
     for window in editor.screen_windows() {
         let a = window.area;
         let rect = screen_rect(area, a.x, a.y, a.width, a.height);
-        let drawn = draw_window(buf, rect, editor, &window);
+        let drawn = draw_window(buf, rect, editor, &window, &look);
         if a.separator {
             let x = screen_rect(area, a.x + a.width, a.y, 1, a.height);
             for y in x.top()..x.bottom() {
-                put(buf, x.x, y, "|", VERT_SPLIT);
+                put(buf, x.x, y, "|", vert_split);
             }
         }
         if a.status_line {
             let status = screen_rect(area, a.x, a.y + a.height, a.width, 1);
-            draw_status_line(buf, status, editor, &window, &drawn);
+            draw_status_line(buf, status, editor, &window, &drawn, &look);
             if a.separator {
                 let corner = screen_rect(area, a.x + a.width, a.y + a.height, 1, 1);
                 if a.status_connected {
-                    put(buf, corner.x, corner.y, " ", status_style(window.current));
+                    put(
+                        buf,
+                        corner.x,
+                        corner.y,
+                        " ",
+                        status_style(&look, window.current),
+                    );
                 } else {
-                    put(buf, corner.x, corner.y, "|", VERT_SPLIT);
+                    put(buf, corner.x, corner.y, "|", vert_split);
                 }
             }
         }
@@ -124,9 +183,13 @@ pub fn draw(frame: &mut Frame<'_>, editor: &Editor) {
             text_bottom = rect.bottom();
         }
     }
-    let command_cursor =
-        draw_command_line(buf, Rect::new(area.x, command_row, area.width, 1), editor);
-    draw_command_menu(buf, area, editor);
+    let command_cursor = draw_command_line(
+        buf,
+        Rect::new(area.x, command_row, area.width, 1),
+        editor,
+        &look,
+    );
+    draw_command_menu(buf, area, editor, &look);
     let cursor = match editor.mode() {
         _ if editor.substitute_question().is_some() => Some(command_cursor),
         Mode::CommandLine => Some(command_cursor),
@@ -136,14 +199,21 @@ pub fn draw(frame: &mut Frame<'_>, editor: &Editor) {
     };
     if let Some(cursor) = view.cursor {
         let text_rows = text_bottom.saturating_sub(area.y);
-        draw_completion(frame.buffer_mut(), area, text_rows, editor, cursor);
+        draw_completion(frame.buffer_mut(), area, text_rows, editor, cursor, &look);
     }
+    let cursor = super::picker::draw_picker(frame.buffer_mut(), area, editor, &look).or(cursor);
     let cursor = match editor.output() {
-        Some(output) => draw_output(frame.buffer_mut(), area, output, editor.output_rows()),
+        Some(output) => draw_output(
+            frame.buffer_mut(),
+            area,
+            output,
+            editor.output_rows(),
+            &look,
+        ),
         None => cursor,
     };
     let cursor = match editor.prompt() {
-        Some(prompt) => draw_prompt(frame.buffer_mut(), area, prompt),
+        Some(prompt) => draw_prompt(frame.buffer_mut(), area, prompt, &look),
         None => cursor,
     };
     if let Some(cursor) = cursor {
@@ -152,7 +222,7 @@ pub fn draw(frame: &mut Frame<'_>, editor: &Editor) {
 }
 
 /// The part of `area` at column `x` and row `y` of it, `width` by `height` cells, cut to fit.
-fn screen_rect(area: Rect, x: usize, y: usize, width: usize, height: usize) -> Rect {
+pub(super) fn screen_rect(area: Rect, x: usize, y: usize, width: usize, height: usize) -> Rect {
     let x = area.x.saturating_add(u16::try_from(x).unwrap_or(u16::MAX));
     let y = area.y.saturating_add(u16::try_from(y).unwrap_or(u16::MAX));
     let width = u16::try_from(width).unwrap_or(u16::MAX);
@@ -162,16 +232,23 @@ fn screen_rect(area: Rect, x: usize, y: usize, width: usize, height: usize) -> R
 
 /// The style of a window's status line: `StatusLine` for the current window, `StatusLineNC`
 /// for the others.
-fn status_style(current: bool) -> Style {
-    if current { STATUS_LINE } else { STATUS_LINE_NC }
+fn status_style(look: &Look<'_>, current: bool) -> Style {
+    look.style(if current {
+        Group::StatusLine
+    } else {
+        Group::StatusLineNC
+    })
 }
 
 /// Draws the tab line as Vim's default one (`draw_tabline()`): a label per tab page, each at
 /// most an equal share of the width, then `X` at the right edge.
-fn draw_tab_line(buf: &mut Buffer, rect: Rect, labels: &[TabLabel]) {
+fn draw_tab_line(buf: &mut Buffer, rect: Rect, labels: &[TabLabel], look: &Look<'_>) {
     let columns = usize::from(rect.width);
     let count = labels.len().max(1);
     let tab_width = ((columns.saturating_sub(1) + count / 2) / count).max(6);
+    let tab_line = look.group(Group::TabLine);
+    let tab_line_sel = look.group(Group::TabLineSel);
+    let title = look.theme.group(Group::Title);
     let mut x = 0usize;
     for label in labels {
         if x + 4 >= columns {
@@ -179,13 +256,13 @@ fn draw_tab_line(buf: &mut Buffer, rect: Rect, labels: &[TabLabel]) {
         }
         let start = x;
         let style = if label.current {
-            TAB_LINE_SEL
+            tab_line_sel
         } else {
-            TAB_LINE
+            tab_line
         };
-        let mut cell = |x: &mut usize, text: &str, style: Style| {
+        let mut cell = |x: &mut usize, text: &str, style: theme::Style| {
             if let Some(sx) = col(rect, *x) {
-                put_str(buf, sx, rect.y, text, style);
+                put_str(buf, sx, rect.y, text, tui(style));
             }
             *x += unicode_width::UnicodeWidthStr::width(text);
         };
@@ -196,7 +273,7 @@ fn draw_tab_line(buf: &mut Buffer, rect: Rect, labels: &[TabLabel]) {
                 if x + windows.len() >= columns.saturating_sub(3) {
                     break;
                 }
-                cell(&mut x, &windows, style.patch(TITLE));
+                cell(&mut x, &windows, style.patch(title));
             }
             if label.modified {
                 cell(&mut x, "+", style);
@@ -214,37 +291,22 @@ fn draw_tab_line(buf: &mut Buffer, rect: Rect, labels: &[TabLabel]) {
     }
     // The rest of the line is filled after the labels, as Vim's draw_tabline() does, so that
     // the labels do not take on the fill's style.
+    let fill_style = look.style(Group::TabLineFill);
     for fill_x in x..columns {
         if let Some(sx) = col(rect, fill_x) {
-            put(buf, sx, rect.y, " ", TAB_LINE_FILL);
+            put(buf, sx, rect.y, " ", fill_style);
         }
     }
     if labels.len() > 1
         && let Some(sx) = col(rect, columns.saturating_sub(1))
     {
-        put(buf, sx, rect.y, "X", TAB_LINE);
+        put(buf, sx, rect.y, "X", tui(tab_line));
     }
 }
 
-fn put(buf: &mut Buffer, x: u16, y: u16, symbol: &str, style: Style) {
+pub(super) fn put(buf: &mut Buffer, x: u16, y: u16, symbol: &str, style: Style) {
     if let Some(cell) = buf.cell_mut((x, y)) {
         cell.set_symbol(symbol).set_style(style);
-    }
-}
-
-/// Adds the Visual highlight to `width` cells starting at (`x`, `y`).
-fn highlight(buf: &mut Buffer, rect: Rect, x: usize, y: u16, width: usize) {
-    paint(buf, rect, x, y, width, VISUAL);
-}
-
-/// Adds `style` to `width` cells starting at (`x`, `y`).
-fn paint(buf: &mut Buffer, rect: Rect, x: usize, y: u16, width: usize, style: Style) {
-    for i in 0..width.max(1) {
-        if let Some(sx) = col(rect, x + i)
-            && let Some(cell) = buf.cell_mut((sx, y))
-        {
-            cell.set_style(style);
-        }
     }
 }
 
@@ -334,14 +396,14 @@ impl SearchMatches {
         Self { ranges, preview }
     }
 
-    /// Returns the style of the cell at `byte` of `line`, if it is in a match.
-    fn style(&self, line: LineIdx, byte: ByteCol) -> Option<Style> {
+    /// Returns the layer of the cell at `byte` of `line`, if it is in a match.
+    fn layer(&self, line: LineIdx, byte: ByteCol) -> Option<HighlightLayer> {
         let here = Position::new(line, byte);
         if self
             .preview
             .is_some_and(|(start, end)| start <= here && here < end)
         {
-            return Some(INC_SEARCH);
+            return Some(HighlightLayer::IncSearch);
         }
         // The ranges are in order and do not overlap: the one that may hold the cell is the
         // last that starts at or before it. Up to a million of them are drawn per frame, so a
@@ -354,16 +416,16 @@ impl SearchMatches {
             .checked_sub(1)
             .and_then(|i| self.ranges.get(i))
             .is_some_and(|&(l, _, end)| l == line && byte < end)
-            .then_some(SEARCH)
+            .then_some(HighlightLayer::Search)
     }
 }
 
-fn put_str(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) {
+pub(super) fn put_str(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) {
     // `text` is already sanitized and fits; set_string also skips control characters.
     buf.set_string(x, y, text, style);
 }
 
-fn fill(buf: &mut Buffer, rect: Rect, style: Style) {
+pub(super) fn fill(buf: &mut Buffer, rect: Rect, style: Style) {
     for y in rect.top()..rect.bottom() {
         for x in rect.left()..rect.right() {
             put(buf, x, y, " ", style);
@@ -379,30 +441,206 @@ fn col(rect: Rect, x: usize) -> Option<u16> {
         .map(|x| rect.x + x)
 }
 
-/// Draws one column of a splittable cell (a tab or a visible form).
-fn draw_piece(buf: &mut Buffer, x: u16, y: u16, cell: &DisplayCell<'_>, index: usize) {
-    match &cell.content {
-        CellContent::Tab => put(buf, x, y, " ", Style::default()),
-        CellContent::Visible(form) => {
-            let piece = form.get(index..=index).unwrap_or(" ");
-            put(buf, x, y, piece, SPECIAL);
-        }
-        CellContent::Text(_) => {}
-    }
-}
-
 /// Draws a grapheme that may be wider than one column.
-fn draw_grapheme(buf: &mut Buffer, x: u16, y: u16, grapheme: &str, width: usize, room: usize) {
+fn draw_grapheme(
+    buf: &mut Buffer,
+    (x, y): (u16, u16),
+    grapheme: &str,
+    (width, room): (usize, usize),
+    style: Style,
+    marker: Style,
+) {
     if width > room {
         // Only possible in a window narrower than the character.
-        put(buf, x, y, ">", SPECIAL);
+        put(buf, x, y, ">", marker);
         return;
     }
-    put(buf, x, y, grapheme, Style::default());
+    put(buf, x, y, grapheme, style);
     for i in 1..width {
         if let Some(cell) = u16::try_from(i).ok().and_then(|i| buf.cell_mut((x + i, y))) {
             cell.reset();
+            cell.set_style(style);
         }
+    }
+}
+
+/// The syntax highlights of one line, walked from left to right.
+struct LineSpans<'a> {
+    spans: &'a [(usize, usize, theme::Style)],
+    index: usize,
+}
+
+impl LineSpans<'_> {
+    /// The style of the byte at `byte`; bytes come in increasing order.
+    fn at(&mut self, byte: usize) -> Option<theme::Style> {
+        while self
+            .spans
+            .get(self.index)
+            .is_some_and(|&(_, end, _)| end <= byte)
+        {
+            self.index += 1;
+        }
+        self.spans
+            .get(self.index)
+            .filter(|&&(start, _, _)| start <= byte)
+            .map(|&(_, _, style)| style)
+    }
+}
+
+/// What list mode shows for a space at `byte` of a line whose text runs from `first` to
+/// `end` (bytes, without leading and trailing spaces), with spaces from `run_start` to
+/// `run_end` around it (`:help lcs-space`, `lcs-trail`, `lcs-lead`, `lcs-multispace`).
+fn space_char(
+    chars: &ListChars,
+    byte: usize,
+    (first, end): (usize, usize),
+    run: (usize, usize),
+) -> Option<char> {
+    let (run_start, run_end) = run;
+    let multi = run_end - run_start > 1;
+    let cycle = |list: &[char]| {
+        (!list.is_empty())
+            .then(|| list.get((byte - run_start) % list.len()).copied())
+            .flatten()
+    };
+    if byte >= end
+        && let Some(trail) = chars.trail
+    {
+        return Some(trail);
+    }
+    if byte < first {
+        if let Some(c) = cycle(&chars.leadmultispace) {
+            return Some(c);
+        }
+        if let Some(lead) = chars.lead {
+            return Some(lead);
+        }
+    }
+    if multi && let Some(c) = cycle(&chars.multispace) {
+        return Some(c);
+    }
+    chars.space
+}
+
+/// What one window shows besides its text, gathered before its lines are drawn.
+struct WindowLook<'a> {
+    look: &'a Look<'a>,
+    /// `Normal`, and on the cursor line `CursorLine` on top.
+    normal: theme::Style,
+    cursor_line: Option<(LineIdx, theme::Style)>,
+    /// Display columns highlighted by syntax: 'synmaxcol', 0 for all.
+    synmaxcol: usize,
+    list: Option<ListChars>,
+    paren: Option<(Position, Position)>,
+}
+
+impl WindowLook<'_> {
+    /// The base of `line`'s cells: `Normal`, with `CursorLine` on the cursor's line.
+    fn base(&self, line: LineIdx) -> theme::Style {
+        match self.cursor_line {
+            Some((cursor, style)) if cursor == line => style,
+            _ => self.normal,
+        }
+    }
+}
+
+/// The highlights of one cell of a window's text.
+#[derive(Debug, Clone, Copy, Default)]
+struct CellMarks {
+    /// A group shown instead of syntax: `SpecialKey`, `Whitespace`, `NonText`.
+    special: Option<Group>,
+    search: Option<HighlightLayer>,
+    paren: bool,
+    selected: bool,
+}
+
+impl WindowLook<'_> {
+    /// Merges the layers of a cell at display column `at` (design §8.2).
+    fn cell(
+        &self,
+        line: LineIdx,
+        at: usize,
+        syntax: Option<theme::Style>,
+        marks: CellMarks,
+    ) -> Style {
+        let theme = self.look.theme;
+        let mut layers = Layers::new(self.base(line));
+        if let Some(style) = syntax.filter(|_| self.synmaxcol == 0 || at < self.synmaxcol) {
+            layers.set(HighlightLayer::Syntax, style);
+        }
+        if let Some(group) = marks.special {
+            layers.set(HighlightLayer::Syntax, theme.group(group));
+        }
+        if let Some(layer) = marks.search {
+            let group = match layer {
+                HighlightLayer::IncSearch => Group::IncSearch,
+                _ => Group::Search,
+            };
+            layers.set(layer, theme.group(group));
+        }
+        if marks.paren {
+            layers.set(HighlightLayer::MatchParen, theme.group(Group::MatchParen));
+        }
+        if marks.selected {
+            layers.set(HighlightLayer::Visual, theme.group(Group::Visual));
+        }
+        tui(layers.resolve())
+    }
+}
+
+/// Draws the gutter of a line's first row: its signs and its number.
+fn draw_gutter(
+    buf: &mut Buffer,
+    rect: Rect,
+    y: u16,
+    gutter: &Gutter,
+    (line, cursor): (LineIdx, LineIdx),
+    sign: Option<&str>,
+    styles: (Style, Style, Style),
+) {
+    let (sign_style, number_style, cursor_number_style) = styles;
+    let mut x = rect.x;
+    if gutter.signs > 0 {
+        let text = sign.map_or_else(String::new, |s| sanitize_to_width(s, gutter.signs));
+        put_str(
+            buf,
+            x,
+            y,
+            &format!("{text:<width$}", width = gutter.signs),
+            sign_style,
+        );
+        x += u16::try_from(gutter.signs).unwrap_or(0);
+    }
+    if gutter.numbers > 0 {
+        let style = if line == cursor {
+            cursor_number_style
+        } else {
+            number_style
+        };
+        let label = match sign.filter(|_| gutter.signs_in_numbers) {
+            Some(sign) => format!(
+                "{:>width$} ",
+                sanitize_to_width(sign, gutter.numbers - 1),
+                width = gutter.numbers - 1
+            ),
+            None => gutter.label(line, cursor).unwrap_or_default(),
+        };
+        let room = usize::from(rect.right().saturating_sub(x));
+        put_str(buf, x, y, &sanitize_to_width(&label, room), style);
+    }
+}
+
+/// Fills the gutter of a row that continues a wrapped line.
+fn blank_gutter(buf: &mut Buffer, rect: Rect, y: u16, gutter: &Gutter, styles: (Style, Style)) {
+    let (sign_style, number_style) = styles;
+    let signs = u16::try_from(gutter.signs).unwrap_or(0).min(rect.width);
+    for x in rect.x..rect.right() {
+        let style = if x < rect.x + signs {
+            sign_style
+        } else {
+            number_style
+        };
+        put(buf, x, y, " ", style);
     }
 }
 
@@ -411,16 +649,28 @@ fn draw_window(
     rect: Rect,
     editor: &Editor,
     shown: &ScreenWindow<'_>,
+    look: &Look<'_>,
 ) -> WindowView {
     let mut view = WindowView::default();
     if rect.height == 0 || rect.width == 0 {
         return view;
     }
-    fill(buf, rect, Style::default());
+    fill(buf, rect, tui(look.normal));
     let window = shown.window;
     let Some(buffer) = editor.buffer(window.buffer()) else {
         return view;
     };
+    let gutter = editor.gutter(window);
+    let gutter_width = u16::try_from(gutter.width())
+        .unwrap_or(u16::MAX)
+        .min(rect.width.saturating_sub(1));
+    let gutter_rect = Rect::new(rect.x, rect.y, gutter_width, rect.height);
+    let rect = Rect::new(
+        rect.x + gutter_width,
+        rect.y,
+        rect.width - gutter_width,
+        rect.height,
+    );
     let context = editor.window_option_context(window);
     let options = editor.options();
     let tabstop = usize::try_from(options.number(OptionId::TabStop, context)).unwrap_or(8);
@@ -430,7 +680,36 @@ fn draw_window(
     let width = usize::from(rect.width);
     let mut y = rect.y;
     let mut line = window.top_line();
+    let last_shown = LineIdx::new(
+        line.get()
+            .saturating_add(usize::from(rect.height).saturating_sub(1))
+            .min(text.last_line().get()),
+    );
     let matches = SearchMatches::find(editor, text, line, usize::from(rect.height), shown.current);
+    let signs = editor.signs(window.buffer(), line, last_shown);
+    let cursor_line = options
+        .flag(OptionId::CursorLine, context)
+        .then(|| (cursor.line, look.group(Group::CursorLine)));
+    let window_look = WindowLook {
+        look,
+        normal: look.normal,
+        cursor_line,
+        synmaxcol: usize::try_from(options.number(OptionId::SynMaxCol, context)).unwrap_or(0),
+        list: editor.list_chars(window),
+        paren: shown
+            .current
+            .then(|| editor.match_paren(line, last_shown))
+            .flatten(),
+    };
+    let sign_style = look.style(Group::SignColumn);
+    let number_style = look.style(Group::LineNr);
+    let cursor_number_style = if cursor_line.is_some() {
+        look.style(Group::CursorLineNr)
+    } else {
+        number_style
+    };
+    let non_text = look.style(Group::NonText);
+    let gutter_styles = (sign_style, number_style);
     // The selection and Insert mode belong to the current window.
     let selection = editor.selection().filter(|_| shown.current);
     // In Insert mode the cursor sits on the first column of a tab, and may be past the end.
@@ -446,14 +725,111 @@ fn draw_window(
             _ => s.contains(line, cell.byte, cell.col),
         })
     };
+    let paren_at = |line: LineIdx, byte: ByteCol| {
+        window_look
+            .paren
+            .is_some_and(|(a, b)| a == Position::new(line, byte) || b == Position::new(line, byte))
+    };
+    // Reused for every line, so that drawing allocates once per window.
+    let mut line_spans: Vec<(usize, usize, theme::Style)> = Vec::new();
+    let mut sign_index = 0;
 
     while y < rect.bottom() {
         let Some(slice) = text.line(line) else { break };
         let cursor_col = (line == cursor.line).then_some(cursor.col);
         let len = slice.len_bytes();
-        if cursor_col.is_some() && len == 0 {
-            view.cursor = Some(ScreenPos::new(rect.x, y));
+        if gutter_width > 0 {
+            while signs.get(sign_index).is_some_and(|(l, _)| *l < line) {
+                sign_index += 1;
+            }
+            let sign = signs
+                .get(sign_index)
+                .filter(|(l, _)| *l == line)
+                .map(|(_, s)| s.as_str());
+            draw_gutter(
+                buf,
+                gutter_rect,
+                y,
+                &gutter,
+                (line, cursor.line),
+                sign,
+                (sign_style, number_style, cursor_number_style),
+            );
         }
+        line_spans.clear();
+        if let Some(spans) = buffer.syntax().spans(line.get()) {
+            line_spans.extend(spans.iter().filter(|span| span.start < len).map(|span| {
+                (
+                    span.start,
+                    span.end.min(len),
+                    editor.capture_style(span.key),
+                )
+            }));
+        }
+        if let Some((start, group)) = editor.tree_line_style(shown.window.buffer(), line.get())
+            && start < len
+        {
+            line_spans.push((start, len, look.theme.group(group)));
+        }
+        let mut syntax = LineSpans {
+            spans: &line_spans,
+            index: 0,
+        };
+        // The cursor line's background reaches the right edge.
+        if let Some((cursor_row, style)) = window_look.cursor_line
+            && cursor_row == line
+        {
+            let rows = if wrap {
+                usize::from(rect.bottom() - y)
+                    .min(crate::core::text::wrapped_rows(slice, tabstop, width, usize::MAX).max(1))
+            } else {
+                1
+            };
+            let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+            fill(
+                buf,
+                Rect::new(rect.x, y, rect.width, rows.min(rect.bottom() - y)),
+                tui(style),
+            );
+        }
+        // Where the line's text starts and ends, without leading and trailing spaces, for
+        // list mode.
+        let (text_start, text_end, mut run) = match &window_look.list {
+            Some(_) => {
+                let bytes: Vec<u8> = slice.bytes().collect();
+                let start = bytes.iter().position(|&b| b != b' ').unwrap_or(len);
+                let end = bytes.iter().rposition(|&b| b != b' ').map_or(0, |i| i + 1);
+                (start, end, (0, 0))
+            }
+            None => (0, len, (0, 0)),
+        };
+        // What a cell shows in list mode instead of its text, with its group.
+        let mut list_form = |cell: &DisplayCell<'_>| -> Option<(String, Group)> {
+            let chars = window_look.list.as_ref()?;
+            match &cell.content {
+                CellContent::Text(g) if g == " " => {
+                    let byte = cell.byte.get();
+                    if byte >= run.1 {
+                        let mut end = byte;
+                        while slice.get_byte(end) == Some(b' ') {
+                            end += 1;
+                        }
+                        run = (byte, end);
+                    }
+                    space_char(chars, byte, (text_start, text_end), run)
+                        .map(|c| (c.to_string(), Group::Whitespace))
+                }
+                CellContent::Text(g) if g == "\u{a0}" || g == "\u{202f}" => {
+                    chars.nbsp.map(|c| (c.to_string(), Group::Whitespace))
+                }
+                CellContent::Tab => match chars.tab_cells(cell.width) {
+                    Some(cells) => Some((cells.collect(), Group::Whitespace)),
+                    // Without a `tab:` item a tab shows as `^I`, padded to its width.
+                    None => Some((format!("{:<w$}", "^I", w = cell.width), Group::SpecialKey)),
+                },
+                _ => None,
+            }
+        };
         // A selected line break shows as one highlighted cell after the text; a block never
         // selects one (Vim's win_line()).
         let eol_selected = selection.is_some_and(|s| {
@@ -468,18 +844,49 @@ fn draw_window(
                     }
                 }
         });
+        let eol_char = window_look.list.as_ref().and_then(|chars| chars.eol);
+        // Draws the cell after the end of the line: the selected line break, or `eol:`.
+        let draw_eol = |buf: &mut Buffer, x: usize, y: u16| {
+            let Some(sx) = col(rect, x) else { return };
+            let marks = CellMarks {
+                special: eol_char.map(|_| Group::NonText),
+                selected: eol_selected,
+                ..CellMarks::default()
+            };
+            let style = window_look.cell(line, x, None, marks);
+            let symbol = eol_char.map_or_else(
+                || " ".to_string(),
+                |c| sanitize(&c.to_string()).into_owned(),
+            );
+            put(buf, sx, y, &symbol, style);
+        };
+        if cursor_col.is_some() && len == 0 {
+            view.cursor = Some(ScreenPos::new(rect.x, y));
+        }
         let mut fully_drawn = true;
         if wrap {
             let mut x = 0usize;
             for cell in LineCells::new(slice, tabstop) {
                 let is_cursor = cursor_col == Some(cell.byte);
+                let span = syntax.at(cell.byte.get());
+                let form = list_form(&cell);
+                let marks = |at: usize| CellMarks {
+                    special: match (&form, &cell.content) {
+                        (Some((_, group)), _) => Some(*group),
+                        (None, CellContent::Visible(_)) => Some(Group::SpecialKey),
+                        _ => None,
+                    },
+                    search: matches.layer(line, cell.byte),
+                    paren: paren_at(line, cell.byte),
+                    selected: selected(line, &cell, at),
+                };
                 match &cell.content {
                     CellContent::Text(grapheme) => {
                         let w = cell.width.min(width);
                         if x + w > width {
                             // A wide character that does not fit moves to the next row.
                             if let Some(sx) = col(rect, x) {
-                                put(buf, sx, y, ">", SPECIAL);
+                                put(buf, sx, y, ">", non_text);
                             }
                             y += 1;
                             x = 0;
@@ -487,22 +894,36 @@ fn draw_window(
                                 fully_drawn = false;
                                 break;
                             }
+                            if gutter_width > 0 {
+                                blank_gutter(buf, gutter_rect, y, &gutter, gutter_styles);
+                            }
                         }
                         if let Some(sx) = col(rect, x) {
-                            draw_grapheme(buf, sx, y, grapheme, cell.width, width - x);
+                            let style =
+                                window_look.cell(line, cell.col.get(), span, marks(cell.col.get()));
+                            let shown =
+                                form.as_ref().map_or(grapheme.as_ref(), |(s, _)| s.as_str());
+                            let shown = sanitize(shown);
+                            draw_grapheme(
+                                buf,
+                                (sx, y),
+                                &shown,
+                                (cell.width, width - x),
+                                style,
+                                non_text,
+                            );
                             if is_cursor {
                                 view.cursor = Some(ScreenPos::new(sx, y));
-                            }
-                            if let Some(style) = matches.style(line, cell.byte) {
-                                paint(buf, rect, x, y, w, style);
-                            }
-                            if selected(line, &cell, cell.col.get()) {
-                                highlight(buf, rect, x, y, w);
                             }
                         }
                         x += w;
                     }
                     CellContent::Tab | CellContent::Visible(_) => {
+                        let pieces: Vec<char> = match (&form, &cell.content) {
+                            (Some((s, _)), _) => s.chars().collect(),
+                            (None, CellContent::Visible(v)) => v.chars().collect(),
+                            _ => Vec::new(),
+                        };
                         for index in 0..cell.width {
                             if x == width {
                                 y += 1;
@@ -511,15 +932,18 @@ fn draw_window(
                                     fully_drawn = false;
                                     break;
                                 }
+                                if gutter_width > 0 {
+                                    blank_gutter(buf, gutter_rect, y, &gutter, gutter_styles);
+                                }
                             }
                             if let Some(sx) = col(rect, x) {
-                                draw_piece(buf, sx, y, &cell, index);
-                                if let Some(style) = matches.style(line, cell.byte) {
-                                    paint(buf, rect, x, y, 1, style);
-                                }
-                                if selected(line, &cell, cell.col.get() + index) {
-                                    highlight(buf, rect, x, y, 1);
-                                }
+                                let at = cell.col.get() + index;
+                                let style = window_look.cell(line, at, span, marks(at));
+                                let piece = pieces.get(index).map_or_else(
+                                    || " ".to_string(),
+                                    |c| sanitize(&c.to_string()).into_owned(),
+                                );
+                                put(buf, sx, y, &piece, style);
                                 // In Normal mode the cursor sits on the last column of a tab
                                 // and on the first column of a visible form, as in Vim.
                                 let cursor_here = match cell.content {
@@ -538,26 +962,35 @@ fn draw_window(
                     }
                 }
             }
-            if fully_drawn && len > 0 && (cursor_col == Some(ByteCol::new(len)) || eol_selected) {
+            let at_eol = cursor_col == Some(ByteCol::new(len));
+            if fully_drawn && (len > 0 && (at_eol || eol_selected) || eol_char.is_some()) {
                 // Past the end of the line: the next column, or the next row when full.
                 let (ex, ey) = if x >= width { (0, y + 1) } else { (x, y) };
                 if ey < rect.bottom() {
-                    if cursor_col == Some(ByteCol::new(len)) {
+                    if at_eol && len > 0 {
                         view.cursor = col(rect, ex).map(|sx| ScreenPos::new(sx, ey));
                     }
-                    if eol_selected {
-                        highlight(buf, rect, ex, ey, 1);
+                    if eol_selected || eol_char.is_some() {
+                        if ey > y && gutter_width > 0 {
+                            blank_gutter(buf, gutter_rect, ey, &gutter, gutter_styles);
+                        }
+                        draw_eol(buf, ex, ey);
+                        if ey > y {
+                            y = ey;
+                        }
                     }
                 }
             }
-            if len == 0 && eol_selected {
-                highlight(buf, rect, 0, y, 1);
+            if len == 0 && eol_selected && eol_char.is_none() {
+                draw_eol(buf, 0, y);
             }
         } else {
             let left = window.left_col().get();
             for cell in LineCells::new(slice, tabstop) {
                 let start = cell.col.get();
                 let end = start + cell.width;
+                let span = syntax.at(cell.byte.get());
+                let form = list_form(&cell);
                 if end <= left {
                     continue;
                 }
@@ -566,10 +999,31 @@ fn draw_window(
                 }
                 let is_cursor = cursor_col == Some(cell.byte);
                 let (first, last) = (start.max(left), end.min(left + width));
+                let marks = |at: usize| CellMarks {
+                    special: match (&form, &cell.content) {
+                        (Some((_, group)), _) => Some(*group),
+                        (None, CellContent::Visible(_)) => Some(Group::SpecialKey),
+                        _ => None,
+                    },
+                    search: matches.layer(line, cell.byte),
+                    paren: paren_at(line, cell.byte),
+                    selected: selected(line, &cell, at),
+                };
                 match &cell.content {
                     CellContent::Text(grapheme) if start >= left && end <= left + width => {
                         if let Some(sx) = col(rect, start - left) {
-                            draw_grapheme(buf, sx, y, grapheme, cell.width, width - (start - left));
+                            let style = window_look.cell(line, start, span, marks(start));
+                            let shown =
+                                form.as_ref().map_or(grapheme.as_ref(), |(s, _)| s.as_str());
+                            let shown = sanitize(shown);
+                            draw_grapheme(
+                                buf,
+                                (sx, y),
+                                &shown,
+                                (cell.width, width - (start - left)),
+                                style,
+                                non_text,
+                            );
                             if is_cursor {
                                 view.cursor = Some(ScreenPos::new(sx, y));
                             }
@@ -581,7 +1035,16 @@ fn draw_window(
                         let marker = if start < left { "<" } else { ">" };
                         for c in first..last {
                             if let Some(sx) = col(rect, c - left) {
-                                put(buf, sx, y, marker, SPECIAL);
+                                let style = window_look.cell(
+                                    line,
+                                    c,
+                                    None,
+                                    CellMarks {
+                                        special: Some(Group::NonText),
+                                        ..marks(c)
+                                    },
+                                );
+                                put(buf, sx, y, marker, style);
                             }
                         }
                         // The editor scrolls so that the cursor's cell is whole; should it be
@@ -592,9 +1055,19 @@ fn draw_window(
                         }
                     }
                     CellContent::Tab | CellContent::Visible(_) => {
+                        let pieces: Vec<char> = match (&form, &cell.content) {
+                            (Some((s, _)), _) => s.chars().collect(),
+                            (None, CellContent::Visible(v)) => v.chars().collect(),
+                            _ => Vec::new(),
+                        };
                         for c in first..last {
                             if let Some(sx) = col(rect, c - left) {
-                                draw_piece(buf, sx, y, &cell, c - start);
+                                let style = window_look.cell(line, c, span, marks(c));
+                                let piece = pieces.get(c - start).map_or_else(
+                                    || " ".to_string(),
+                                    |p| sanitize(&p.to_string()).into_owned(),
+                                );
+                                put(buf, sx, y, &piece, style);
                             }
                         }
                         if is_cursor && first < last {
@@ -611,25 +1084,31 @@ fn draw_window(
                         }
                     }
                 }
-                for c in first..last {
-                    if let Some(style) = matches.style(line, cell.byte) {
-                        paint(buf, rect, c - left, y, 1, style);
-                    }
-                    if selected(line, &cell, c) {
-                        highlight(buf, rect, c - left, y, 1);
-                    }
-                }
             }
-        }
-        if !wrap {
-            let left = window.left_col().get();
             let eol = line_width(slice, tabstop);
-            if eol >= left && (cursor_col == Some(ByteCol::new(len)) && len > 0 || eol_selected) {
-                if cursor_col == Some(ByteCol::new(len)) && len > 0 {
+            let at_eol = cursor_col == Some(ByteCol::new(len)) && len > 0;
+            if eol >= left && (at_eol || eol_selected || eol_char.is_some()) {
+                if at_eol {
                     view.cursor = col(rect, eol - left).map(|sx| ScreenPos::new(sx, y));
                 }
-                if eol_selected {
-                    highlight(buf, rect, eol - left, y, 1);
+                if eol_selected || eol_char.is_some() {
+                    draw_eol(buf, eol - left, y);
+                }
+            }
+            if let Some(chars) = &window_look.list {
+                // 'listchars' precedes and extends mark a line that goes on past an edge.
+                if let Some(c) = chars.precedes
+                    && left > 0
+                    && eol > 0
+                    && let Some(sx) = col(rect, 0)
+                {
+                    put(buf, sx, y, &sanitize(&c.to_string()), non_text);
+                }
+                if let Some(c) = chars.extends
+                    && eol > left + width
+                    && let Some(sx) = col(rect, width - 1)
+                {
+                    put(buf, sx, y, &sanitize(&c.to_string()), non_text);
                 }
             }
         }
@@ -640,46 +1119,107 @@ fn draw_window(
         y += 1;
         line = line.saturating_add(1);
     }
+    // The `~` lines after the end of the buffer start after the sign column (Vim's
+    // win_draw_end()).
+    let tilde_x = gutter_rect.x + u16::try_from(gutter.signs).unwrap_or(0).min(gutter_width);
+    let end_of_buffer = look.style(Group::EndOfBuffer);
     while y < rect.bottom() {
-        put(buf, rect.x, y, "~", END_OF_BUFFER);
+        if gutter.signs > 0 {
+            blank_gutter(
+                buf,
+                Rect::new(gutter_rect.x, y, tilde_x - gutter_rect.x, 1),
+                y,
+                &gutter,
+                gutter_styles,
+            );
+        }
+        put(buf, tilde_x, y, "~", end_of_buffer);
         y += 1;
     }
     view
 }
 
-fn draw_status_line(
-    buf: &mut Buffer,
-    rect: Rect,
+/// The text of a status line component, or `None` when it shows nothing.
+fn status_component(
+    component: StatusComponent,
     editor: &Editor,
     shown: &ScreenWindow<'_>,
     view: &WindowView,
-) {
-    let style = status_style(shown.current);
-    fill(buf, rect, style);
+    width: usize,
+) -> Option<String> {
+    let window = shown.window;
+    let buffer = editor.buffer(window.buffer())?;
+    let context = editor.window_option_context(window);
+    let option = |id: OptionId| match editor.options().get(id, context) {
+        OptionValue::String(value) => value,
+        other => other.to_string(),
+    };
+    match component {
+        StatusComponent::Mode => {
+            if !shown.current {
+                return None;
+            }
+            Some(
+                match editor.mode() {
+                    Mode::Normal => "NORMAL",
+                    Mode::Insert => "INSERT",
+                    Mode::Replace => "REPLACE",
+                    Mode::InsertNormal => "(insert)",
+                    Mode::Visual(VisualKind::Char) => "VISUAL",
+                    Mode::Visual(VisualKind::Line) => "V-LINE",
+                    Mode::Visual(VisualKind::Block) => "V-BLOCK",
+                    Mode::CommandLine => "COMMAND",
+                }
+                .to_string(),
+            )
+        }
+        StatusComponent::Env => match buffer.location().map(|l| l.env) {
+            Some(EnvId::Local) | None => None,
+        },
+        StatusComponent::File => Some(editor.buffer_name(buffer)),
+        StatusComponent::Flags => {
+            let mut flags = Vec::new();
+            if buffer.is_modified() {
+                flags.push("[+]");
+            }
+            if buffer.kind() == BufferKind::Help {
+                flags.push("[Help]");
+            }
+            if buffer.file().read_only || buffer.kind() == BufferKind::Help {
+                flags.push("[RO]");
+            }
+            if buffer.load_state() == LoadState::New {
+                flags.push("[New]");
+            }
+            if buffer.is_unprotected() {
+                // Edits that a crash would lose (design §5.7).
+                flags.push("[unprotected]");
+            }
+            (!flags.is_empty()).then(|| flags.join(" "))
+        }
+        StatusComponent::FileType => Some(option(OptionId::FileType)).filter(|t| !t.is_empty()),
+        StatusComponent::Encoding => {
+            let encoding = option(OptionId::FileEncoding);
+            let encoding = if encoding.is_empty() {
+                "utf-8".to_string()
+            } else {
+                encoding
+            };
+            Some(format!("{encoding}[{}]", option(OptionId::FileFormat)))
+        }
+        StatusComponent::Position => Some(position(editor, shown, view, width)),
+    }
+}
+
+/// The cursor's line and column and where the window is in the buffer, as Vim's ruler shows
+/// them: `12,5-9` and `All`, `Top`, `Bot`, or a percentage.
+fn position(editor: &Editor, shown: &ScreenWindow<'_>, view: &WindowView, width: usize) -> String {
     let window = shown.window;
     let Some(buffer) = editor.buffer(window.buffer()) else {
-        return;
+        return String::new();
     };
     let text = buffer.text();
     let cursor = window.cursor();
-    let mut name = format!(" {}", editor.buffer_name(buffer));
-    if buffer.is_modified() {
-        name.push_str(" [+]");
-    }
-    if buffer.kind() == BufferKind::Help {
-        name.push_str(" [Help]");
-    }
-    if buffer.file().read_only || buffer.kind() == BufferKind::Help {
-        name.push_str(" [RO]");
-    }
-    if buffer.load_state() == LoadState::New {
-        name.push_str(" [New]");
-    }
-    if buffer.is_unprotected() {
-        // Edits that a crash would lose (design §5.7).
-        name.push_str(" [unprotected]");
-    }
-
     let line_len = text.line_len(cursor.line).unwrap_or(0);
     let tabstop = usize::try_from(
         editor
@@ -711,11 +1251,10 @@ fn draw_status_line(
         }
     };
     let ruler = format!("{},{column}", cursor.line.get() + 1);
-
     let last = text.last_line().get();
     let top = window.top_line().get();
     let bottom = view.bottom_line.unwrap_or(top);
-    let position = match (top == 0, bottom >= last) {
+    let place = match (top == 0, bottom >= last) {
         (true, true) => "All".to_string(),
         (true, false) => "Top".to_string(),
         (false, true) => "Bot".to_string(),
@@ -724,17 +1263,63 @@ fn draw_status_line(
             format!("{}%", top * 100 / (top + below))
         }
     };
-    let width = usize::from(rect.width);
     // Vim's default ruler pads the position to 14 columns; narrow windows get a compact form.
-    let padded = format!("{ruler:<14} {position} ");
-    let right = if padded.len() * 2 <= width {
+    let padded = format!("{ruler:<14} {place}");
+    if (padded.len() + 1) * 2 <= width {
         padded
     } else {
-        format!("{ruler} {position} ")
+        format!("{ruler} {place}")
+    }
+}
+
+fn draw_status_line(
+    buf: &mut Buffer,
+    rect: Rect,
+    editor: &Editor,
+    shown: &ScreenWindow<'_>,
+    view: &WindowView,
+    look: &Look<'_>,
+) {
+    let style = status_style(look, shown.current);
+    fill(buf, rect, style);
+    let width = usize::from(rect.width);
+    let layout = editor.status_line_layout();
+    let text_width = |s: &str| unicode_width::UnicodeWidthStr::width(sanitize(s).as_ref());
+    // A window too narrow for everything drops the encoding first, then the file type, then
+    // the mode, so that the file name and the position stay.
+    let mut dropped: Vec<StatusComponent> = Vec::new();
+    let (left, right) = loop {
+        let side = |components: &[StatusComponent]| -> Vec<String> {
+            components
+                .iter()
+                .filter(|c| !dropped.contains(c))
+                .filter_map(|&c| status_component(c, editor, shown, view, width))
+                .collect()
+        };
+        let left = side(&layout.left);
+        let mut right = side(&layout.right).join("  ");
+        if !right.is_empty() {
+            right.push(' ');
+        }
+        let left = format!(" {}", left.join(" "));
+        let fits = text_width(&left) + text_width(&right) < width;
+        let next = [
+            StatusComponent::Encoding,
+            StatusComponent::FileType,
+            StatusComponent::Mode,
+        ]
+        .into_iter()
+        .find(|c| !dropped.contains(c));
+        match next {
+            Some(component) if !fits => dropped.push(component),
+            _ => break (left, right),
+        }
     };
-    let right_width = right.len().min(width);
+    let right = sanitize_to_width(&right, width);
+    let right_width = unicode_width::UnicodeWidthStr::width(right.as_str());
     let room = width.saturating_sub(right_width + 1);
-    // A name too long for the room loses its start, marked with `<`, as in Vim.
+    let name = left;
+    // A left side too long for the room loses its start, marked with `<`, as in Vim.
     let all = sanitize_to_width(&name, usize::MAX);
     let left = if unicode_width::UnicodeWidthStr::width(all.as_str()) <= room {
         all
@@ -751,13 +1336,14 @@ fn draw_status_line(
 
 /// Draws the command line and returns where its cursor goes in Command-line mode and while
 /// `:s` asks for confirmation.
-fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor) -> ScreenPos {
-    fill(buf, rect, Style::default());
+fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor, look: &Look<'_>) -> ScreenPos {
+    let normal = tui(look.normal);
+    fill(buf, rect, normal);
     let width = usize::from(rect.width);
     if let Some(question) = editor.substitute_question() {
         // Vim shows the question in its `Question` highlight, with the cursor after it.
         let shown = sanitize_tail(&question, width.saturating_sub(1));
-        put_str(buf, rect.x, rect.y, &shown, MORE_MSG);
+        put_str(buf, rect.x, rect.y, &shown, look.style(Group::Question));
         let used = unicode_width::UnicodeWidthStr::width(shown.as_str());
         return ScreenPos::new(
             rect.x + u16::try_from(used).unwrap_or(0).min(rect.width - 1),
@@ -765,18 +1351,22 @@ fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor) -> ScreenPos
         );
     }
     if editor.mode() == Mode::CommandLine {
-        let view = command_line_view(editor, width.saturating_sub(1));
-        let prompt = editor.command_line_prompt().to_string();
-        put_str(buf, rect.x, rect.y, &prompt, Style::default());
-        put_str(buf, rect.x + 1, rect.y, &view.shown, Style::default());
-        let used = 1 + view.cursor;
+        // The question of a line the editor asks for can name a file: it is shown visibly,
+        // and leaves at least half of the line for the text.
+        let prompt = sanitize_tail(&editor.command_line_prompt_text(), (width / 2).max(1));
+        let prompt_width = unicode_width::UnicodeWidthStr::width(prompt.as_str());
+        let view = command_line_view(editor, width.saturating_sub(prompt_width));
+        put_str(buf, rect.x, rect.y, &prompt, normal);
+        let x = rect.x + u16::try_from(prompt_width).unwrap_or(0);
+        put_str(buf, x, rect.y, &view.shown, normal);
+        let used = prompt_width + view.cursor;
         return ScreenPos::new(
             rect.x + u16::try_from(used).unwrap_or(0).min(rect.width - 1),
             rect.y,
         );
     }
     let showcmd_x = rect.width.saturating_sub(SHOWCMD_WIDTH);
-    let pending = editor.pending_keys();
+    let pending = editor.showcmd().unwrap_or_default();
     let show_mode = editor
         .options()
         .flag(OptionId::ShowMode, editor.option_context());
@@ -784,22 +1374,22 @@ fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor) -> ScreenPos
     let recording = editor
         .recording()
         .map(|register| format!("recording @{}", register.to_char()));
+    // Where the mode message ends: the showcmd area never covers it.
+    let mut used = 0u16;
     if editor.message().is_none() && (mode_text.is_some() || recording.is_some()) {
         let mut x = rect.x;
         if let Some(mode) = mode_text {
-            put_str(buf, x, rect.y, mode, MODE_MSG);
+            put_str(buf, x, rect.y, mode, look.style(Group::ModeMsg));
             x += u16::try_from(mode.len()).unwrap_or(0);
         }
-        if let Some(recording) = recording {
-            put_str(buf, x, rect.y, &recording, Style::default());
+        if let Some(recording) = &recording {
+            put_str(buf, x, rect.y, recording, normal);
+            x += u16::try_from(recording.len()).unwrap_or(0);
         }
+        used = x - rect.x;
     }
     if let Some(message) = editor.message() {
-        let style = match message.kind() {
-            MessageKind::Error => ERROR,
-            MessageKind::Warning => WARNING,
-            MessageKind::Info => Style::default(),
-        };
+        let style = message_style(message.kind(), look);
         // The showcmd area is kept free only while a command is being typed.
         let room = if pending.is_empty() {
             width
@@ -814,14 +1404,31 @@ fn draw_command_line(buf: &mut Buffer, rect: Rect, editor: &Editor) -> ScreenPos
         if let Some(count) = count
             && let Ok(x) = u16::try_from(room + 1)
         {
-            put_str(buf, rect.x + x, rect.y, count, Style::default());
+            put_str(buf, rect.x + x, rect.y, count, normal);
         }
     }
-    if !pending.is_empty() && showcmd_x > 0 {
-        let shown = sanitize_to_width(&pending, usize::from(SHOWCMD_WIDTH - 1));
-        put_str(buf, rect.x + showcmd_x, rect.y, &shown, Style::default());
+    let showcmd_x = showcmd_x.max(used.saturating_add(1));
+    if !pending.is_empty() && showcmd_x > 0 && showcmd_x < rect.width {
+        let full = usize::from(SHOWCMD_WIDTH - 1);
+        let room = full.min(usize::from(rect.width - showcmd_x));
+        // Squeezed by the mode message, it shows only whole: a cut selection size would
+        // mislead.
+        let fits = unicode_width::UnicodeWidthStr::width(pending.as_ref()) <= room;
+        if room == full || fits {
+            let shown = sanitize_to_width(&pending, room);
+            put_str(buf, rect.x + showcmd_x, rect.y, &shown, normal);
+        }
     }
     ScreenPos::new(rect.x, rect.y)
+}
+
+/// The style of a message of `kind`.
+fn message_style(kind: MessageKind, look: &Look<'_>) -> Style {
+    match kind {
+        MessageKind::Error => look.style(Group::ErrorMsg),
+        MessageKind::Warning => look.style(Group::WarningMsg),
+        MessageKind::Info => tui(look.normal),
+    }
 }
 
 /// The part of the command line shown, and where its cursor is.
@@ -871,7 +1478,7 @@ fn command_line_view(editor: &Editor, room: usize) -> CommandLineView {
 
 /// Draws the command-line completion menu ('wildmenu') above the command line, lined up
 /// with the start of the completed text, as Vim's popup menu for the command line is.
-fn draw_command_menu(buf: &mut Buffer, area: Rect, editor: &Editor) {
+fn draw_command_menu(buf: &mut Buffer, area: Rect, editor: &Editor, look: &Look<'_>) {
     let Some(menu) = editor.command_line_menu() else {
         return;
     };
@@ -896,7 +1503,15 @@ fn draw_command_menu(buf: &mut Buffer, area: Rect, editor: &Editor) {
         .saturating_add(u16::try_from(start).unwrap_or(u16::MAX))
         .min(area.right().saturating_sub(width));
     let y = command_row - u16::try_from(rows).unwrap_or(0);
-    draw_menu_items(buf, area, (x, y), (width, rows), menu.items, menu.selected);
+    draw_menu_items(
+        buf,
+        area,
+        (x, y),
+        (width, rows),
+        menu.items,
+        menu.selected,
+        look,
+    );
 }
 
 /// The width of a popup menu: one column after the longest item, at least Vim's default
@@ -921,13 +1536,14 @@ fn draw_menu_items(
     (width, rows): (u16, usize),
     items: &[String],
     selected: Option<usize>,
+    look: &Look<'_>,
 ) {
     let first = selected.map_or(0, |s| s.saturating_sub(rows - 1));
     for (row, item) in items.iter().skip(first).take(rows).enumerate() {
         let style = if selected == Some(first + row) {
-            PMENU_SEL
+            look.style(Group::PmenuSel)
         } else {
-            PMENU
+            look.style(Group::Pmenu)
         };
         let ry = y + u16::try_from(row).unwrap_or(0);
         let pad = u16::from(x > area.x);
@@ -940,9 +1556,16 @@ fn draw_menu_items(
 /// Draws the output of a listing command over the bottom of the screen, with a line that
 /// says how to go on: Vim's more-prompt while lines remain below, else its hit-enter prompt
 /// (design §8.3). Returns the cursor position, at the end of that line.
-fn draw_output(buf: &mut Buffer, area: Rect, output: &Output, rows: usize) -> Option<ScreenPos> {
+fn draw_output(
+    buf: &mut Buffer,
+    area: Rect,
+    output: &Output,
+    rows: usize,
+    look: &Look<'_>,
+) -> Option<ScreenPos> {
+    let normal = tui(look.normal);
     let width = usize::from(area.width);
-    let lines = output.visible(rows);
+    let lines: Vec<(MessageKind, &str)> = output.visible(rows).collect();
     let prompt = if output.at_end(rows) {
         "Press ENTER or type command to continue"
     } else {
@@ -950,23 +1573,20 @@ fn draw_output(buf: &mut Buffer, area: Rect, output: &Output, rows: usize) -> Op
     };
     let count = u16::try_from(lines.len() + 1).ok()?.min(area.height);
     let top = area.bottom().checked_sub(count)?;
-    fill(
-        buf,
-        Rect::new(area.x, top, area.width, count),
-        Style::default(),
-    );
+    fill(buf, Rect::new(area.x, top, area.width, count), normal);
     let shown = lines.get(lines.len().saturating_sub(usize::from(count) - 1)..)?;
-    for (y, line) in (top..).zip(shown) {
-        put_str(
-            buf,
-            area.x,
-            y,
-            &sanitize_to_width(line, width),
-            Style::default(),
-        );
+    for (y, (kind, line)) in (top..).zip(shown) {
+        let style = message_style(*kind, look);
+        put_str(buf, area.x, y, &sanitize_to_width(line, width), style);
     }
     let prompt = sanitize_to_width(prompt, width);
-    put_str(buf, area.x, area.bottom() - 1, &prompt, MORE_MSG);
+    put_str(
+        buf,
+        area.x,
+        area.bottom() - 1,
+        &prompt,
+        look.style(Group::MoreMsg),
+    );
     let used = unicode_width::UnicodeWidthStr::width(prompt.as_str());
     let x = u16::try_from(used).unwrap_or(u16::MAX).min(area.width - 1);
     Some(ScreenPos::new(area.x + x, area.bottom() - 1))
@@ -974,28 +1594,31 @@ fn draw_output(buf: &mut Buffer, area: Rect, output: &Output, rows: usize) -> Op
 
 /// Draws a question over the bottom of the screen, as Vim's confirm() does in a terminal:
 /// the message, then the choices with the cursor after them. Returns the cursor position.
-fn draw_prompt(buf: &mut Buffer, area: Rect, prompt: &Prompt) -> Option<ScreenPos> {
+fn draw_prompt(
+    buf: &mut Buffer,
+    area: Rect,
+    prompt: &Prompt,
+    look: &Look<'_>,
+) -> Option<ScreenPos> {
+    let normal = tui(look.normal);
+    let warning = look.style(Group::WarningMsg);
     let width = usize::from(area.width);
     let mut rows: Vec<(String, Style)> = prompt
         .message
         .split('\n')
         .flat_map(|line| wrap_to_width(line, width))
-        .map(|row| (row, WARNING))
+        .map(|row| (row, warning))
         .collect();
     rows.extend(
         wrap_to_width(&prompt.choices_line(), width)
             .into_iter()
-            .map(|row| (row, Style::default())),
+            .map(|row| (row, normal)),
     );
     // When the screen is too short, the end matters most: it holds the choices.
     let shown = rows.get(rows.len().saturating_sub(usize::from(area.height))..)?;
     let count = u16::try_from(shown.len()).ok()?;
     let top = area.bottom().checked_sub(count)?;
-    fill(
-        buf,
-        Rect::new(area.x, top, area.width, count),
-        Style::default(),
-    );
+    fill(buf, Rect::new(area.x, top, area.width, count), normal);
     for (y, (row, style)) in (top..).zip(shown) {
         put_str(buf, area.x, y, row, *style);
     }
@@ -1014,6 +1637,7 @@ fn draw_completion(
     text_rows: u16,
     editor: &Editor,
     cursor: ScreenPos,
+    look: &Look<'_>,
 ) {
     let Some(menu) = editor.completion_menu() else {
         return;
@@ -1057,7 +1681,15 @@ fn draw_completion(
         .saturating_sub(u16::try_from(typed).unwrap_or(u16::MAX))
         .max(area.x)
         .min(area.right().saturating_sub(width));
-    draw_menu_items(buf, area, (x, y), (width, rows), menu.items, menu.selected);
+    draw_menu_items(
+        buf,
+        area,
+        (x, y),
+        (width, rows),
+        menu.items,
+        menu.selected,
+        look,
+    );
 }
 
 #[cfg(test)]
@@ -1073,7 +1705,9 @@ mod tests {
     use crate::core::keymap::{NotationContext, parse_keys};
     use crate::core::location::{EnvPath, Location};
     use crate::core::options::OptionValue;
+    use crate::core::presentation::StatusLineLayout;
     use crate::core::text::{Text, is_unprintable};
+    use crate::core::theme::ColorDepth;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::sync::Arc;
@@ -1091,8 +1725,17 @@ mod tests {
             ..EditorConfig::default()
         };
         for (id, value) in options {
-            let _ = config.options.set_global(*id, value.clone());
+            let _ = config
+                .options
+                .set_global(*id, value.clone())
+                .expect("a valid option value");
         }
+        editor_with_config(text, name, config)
+    }
+
+    /// Opens `text` as the file `name` in an editor made with `config`, parses it as the
+    /// syntax worker would, and highlights the lines shown.
+    fn editor_with_config(text: &str, name: &str, config: EditorConfig) -> Editor {
         let mut editor = Editor::new(config, Arc::new(ManualClock::default()));
         let path = EnvPath::new(name).expect("absolute path");
         let effects = editor.open(vec![Location::local(path)]);
@@ -1107,11 +1750,44 @@ mod tests {
             },
             bytes: u64::try_from(text.len()).unwrap_or(0),
         };
-        let _ = editor.handle(Event::Service(ServiceMessage::FileLoaded {
+        let effects = editor.handle(Event::Service(ServiceMessage::FileLoaded {
             buffer,
             result: Ok(file),
         }));
+        run_parses(&mut editor, effects);
         editor
+    }
+
+    /// Runs the parse jobs among `effects` as the syntax worker would, then highlights the
+    /// lines shown, as the event loop does before drawing (the manual clock never runs out
+    /// of time, so every line shown is highlighted).
+    fn run_parses(editor: &mut Editor, effects: Vec<Effect>) {
+        let mut parsers = crate::core::syntax::Parsers::default();
+        let mut pending = effects;
+        while let Some(effect) = pending.pop() {
+            let Effect::Parse(job) = effect else {
+                continue;
+            };
+            let tree = crate::core::syntax::parse(
+                &mut parsers,
+                &job.text,
+                job.grammar,
+                job.tree.as_ref(),
+                &job.languages,
+                &mut || false,
+            )
+            .map_err(|_| crate::core::syntax::ParseFailure::Stale);
+            let result = crate::core::syntax::SyntaxResult {
+                buffer: job.buffer,
+                generation: job.generation,
+                revision: job.revision,
+                tree,
+            };
+            let message = ServiceMessage::Parsed(Box::new(result));
+            pending.extend(editor.handle(Event::Service(message)));
+        }
+        let jobs = editor.prepare_draw();
+        assert!(jobs.is_empty(), "every line shown is highlighted");
     }
 
     fn keys(editor: &mut Editor, notation: &str) {
@@ -1166,6 +1842,285 @@ mod tests {
         lines.join("\n")
     }
 
+    /// Renders the editor and returns the screen as text, followed by a map of the styles
+    /// of its cells: `.` for the default style, a letter for each other style, and a legend
+    /// that spells out each letter's colors and modifiers.
+    fn style_map(editor: &Editor) -> String {
+        let (width, height) = editor.screen_size();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
+        let buffer = terminal
+            .draw(|frame| draw(frame, editor))
+            .expect("draw")
+            .buffer
+            .clone();
+        let letters: Vec<char> = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
+        let mut styles: Vec<(Color, Color, Modifier)> = Vec::new();
+        let mut map = Vec::new();
+        for y in 0..height {
+            let mut row = String::new();
+            for x in 0..width {
+                let Some(cell) = buffer.cell((x, y)) else {
+                    continue;
+                };
+                let style = (cell.fg, cell.bg, cell.modifier);
+                if style == (Color::Reset, Color::Reset, Modifier::empty()) {
+                    row.push('.');
+                    continue;
+                }
+                let index = styles.iter().position(|s| *s == style).unwrap_or_else(|| {
+                    styles.push(style);
+                    styles.len() - 1
+                });
+                row.push(letters.get(index).copied().unwrap_or('?'));
+            }
+            map.push(row);
+        }
+        let legend: Vec<String> = styles
+            .iter()
+            .zip(&letters)
+            .map(|((fg, bg, modifier), letter)| format!("{letter}: fg {fg} bg {bg} {modifier:?}"))
+            .collect();
+        format!(
+            "{}\n{}\n{}",
+            screen(editor),
+            map.join("\n"),
+            legend.join("\n")
+        )
+    }
+
+    /// A short file in each built-in language, named so that its type is detected.
+    #[cfg(feature = "lang-all")]
+    const SAMPLES: [(&str, &str); 22] = [
+        (
+            "/s.c",
+            "#include <stdio.h>\n/* entry */\nint main(void) {\n    printf(\"%d\\n\", 42);\n    return 0;\n}",
+        ),
+        (
+            "/s.cpp",
+            "#include <vector>\nnamespace app {\nclass Box { public: int n = 1; };\n}\nauto v = std::vector<int>{1, 2};",
+        ),
+        (
+            "/s.css",
+            "/* layout */\nbody > .main {\n  color: #ff0000;\n  margin: 0 auto;\n}",
+        ),
+        (
+            "/s.diff",
+            "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-old line\n+new line\n same",
+        ),
+        (
+            "/Containerfile",
+            "FROM alpine:3.20\n# tools\nRUN apk add --no-cache git\nENV HOME=/root\nCMD [\"sh\"]",
+        ),
+        (
+            "/COMMIT_EDITMSG",
+            "Add a feature\n\nThe body explains it.\n# Please enter the commit message\n# On branch main",
+        ),
+        (
+            "/s.go",
+            "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\", 1)\n}",
+        ),
+        (
+            "/s.html",
+            "<!DOCTYPE html>\n<p class=\"x\">Hi &amp; bye</p>\n<script>let n = 1;</script>\n<style>p { color: red; }</style>",
+        ),
+        (
+            "/Main.java",
+            "package app;\n// entry\npublic class Main {\n  static int n = 42;\n  void run() { return; }\n}",
+        ),
+        (
+            "/s.js",
+            "// entry\nconst n = 42;\nfunction f(a) {\n  return `v${a}` + \"s\";\n}",
+        ),
+        (
+            "/s.jsx",
+            "const App = () => (\n  <div className=\"x\">{n}</div>\n);",
+        ),
+        (
+            "/s.json",
+            "{\n  \"name\": \"vied\",\n  \"n\": 1,\n  \"ok\": true,\n  \"none\": null\n}",
+        ),
+        (
+            "/s.lua",
+            "-- entry\nlocal n = 42\nfunction f(a)\n  return \"s\" .. a\nend",
+        ),
+        (
+            "/Makefile",
+            "CC = cc\n# build\nall: main.o\n\t$(CC) -o app main.o\n.PHONY: all",
+        ),
+        (
+            "/s.md",
+            "# Title\n\nSome *emphasis* and `code`.\n\n```rust\nfn main() {}\n```",
+        ),
+        (
+            "/s.py",
+            "# entry\ndef f(a: int) -> str:\n    \"\"\"Doc.\"\"\"\n    return f\"v{a}\" + 'x'\nclass C: pass",
+        ),
+        (
+            "/s.rs",
+            "// entry\nuse std::io;\n#[derive(Debug)]\nstruct S { n: u32 }\nfn main() -> io::Result<()> {\n    let s = \"hi\"; Ok(())\n}",
+        ),
+        (
+            "/s.sh",
+            "#!/bin/sh\n# entry\nname=\"x\"\nif [ -n \"$name\" ]; then\n  echo \"hi $name\"\nfi",
+        ),
+        (
+            "/s.toml",
+            "# config\n[server]\nhost = \"localhost\"\nport = 8080\ndebug = true",
+        ),
+        (
+            "/s.ts",
+            "interface P { n: number }\n// entry\nexport function f(p: P): string {\n  return `v${p.n}`;\n}",
+        ),
+        (
+            "/s.tsx",
+            "type T = { n: number };\nconst A = (p: T) => <b>{p.n}</b>;",
+        ),
+        (
+            "/s.yaml",
+            "# config\nname: vied\nlist:\n  - one\n  - 2\non: true",
+        ),
+    ];
+
+    #[test]
+    #[cfg(feature = "lang-all")]
+    fn every_built_in_language_is_highlighted() {
+        // The default theme of a 16-color terminal, the default color depth.
+        for (name, text) in SAMPLES {
+            let editor = editor(text, name, 40, 8, &[]);
+            let filetype = editor
+                .options()
+                .get(OptionId::FileType, editor.option_context())
+                .to_string();
+            assert!(!filetype.is_empty(), "{name} has a type");
+            let shown = style_map(&editor);
+            insta::assert_snapshot!(format!("syntax_{filetype}"), shown);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "lang-rust")]
+    fn themes_are_drawn_at_the_color_depth_of_the_terminal() {
+        let text = "// entry\nfn main() {\n    let s = \"hi\";\n}";
+        for (depth, theme, label) in [
+            (ColorDepth::Ansi16, "ansi", "16"),
+            (ColorDepth::Ansi16, "dark", "dark_16"),
+            (ColorDepth::Indexed256, "dark", "dark_256"),
+            (ColorDepth::TrueColor, "dark", "dark_truecolor"),
+            (ColorDepth::TrueColor, "light", "light_truecolor"),
+        ] {
+            let mut config = EditorConfig {
+                width: 30,
+                height: 5,
+                color_depth: depth,
+                ..EditorConfig::default()
+            };
+            config.presentation.theme = Some(theme.to_string());
+            let editor = editor_with_config(text, "/t.rs", config);
+            insta::assert_snapshot!(format!("theme_{label}"), style_map(&editor));
+        }
+    }
+
+    /// A gutter case: its name, its options, and the keys typed.
+    type GutterCase = (&'static str, Vec<(OptionId, OptionValue)>, &'static str);
+
+    /// A directory's entries (a trailing `/` marks a directory) and `.gitignore`, or why it
+    /// cannot be listed.
+    type Listing = Result<(&'static [&'static str], Option<&'static str>), String>;
+
+    #[test]
+    fn the_gutter_shows_numbers_relative_numbers_and_signs() {
+        let text = "one\ntwo\nthree\nfour\nfive\nsix";
+        let on = || OptionValue::Bool(true);
+        let signs = |value: &str| (OptionId::SignColumn, OptionValue::String(value.into()));
+        // Each case: its options, and the keys typed (`ma` sets a mark, which is a sign).
+        let combinations: [GutterCase; 7] = [
+            ("number", vec![(OptionId::Number, on())], "jjj"),
+            (
+                "relativenumber",
+                vec![(OptionId::RelativeNumber, on())],
+                "jjj",
+            ),
+            (
+                "number_relativenumber",
+                vec![(OptionId::Number, on()), (OptionId::RelativeNumber, on())],
+                "jjj",
+            ),
+            (
+                "number_cursorline",
+                vec![(OptionId::Number, on()), (OptionId::CursorLine, on())],
+                "jjj",
+            ),
+            ("signs_auto", vec![], "jmajj"),
+            (
+                "signs_yes_without_marks_and_number",
+                vec![(OptionId::Number, on()), signs("yes")],
+                "jjj",
+            ),
+            (
+                "signs_in_the_number_column",
+                vec![(OptionId::Number, on()), signs("number")],
+                "jmajj",
+            ),
+        ];
+        for (label, options, typed) in combinations {
+            let mut editor = editor(text, "/g.txt", 24, 8, &options);
+            keys(&mut editor, typed);
+            insta::assert_snapshot!(format!("gutter_{label}"), style_map(&editor));
+        }
+    }
+
+    #[test]
+    fn list_mode_shows_tabs_trailing_spaces_and_the_line_end() {
+        let options = [
+            (OptionId::List, OptionValue::Bool(true)),
+            (
+                OptionId::ListChars,
+                OptionValue::StringList(
+                    ["tab:>-", "trail:~", "eol:$", "nbsp:+"]
+                        .map(String::from)
+                        .to_vec(),
+                ),
+            ),
+        ];
+        let editor = editor("\tx  \na\u{a0}b\n", "/l.txt", 20, 4, &options);
+        insta::assert_snapshot!(style_map(&editor));
+    }
+
+    #[test]
+    fn the_bracket_under_the_cursor_and_its_match_are_highlighted() {
+        let mut editor = editor("f(a[0], {b})", "/m.txt", 20, 3, &[]);
+        keys(&mut editor, "f(");
+        insta::assert_snapshot!(style_map(&editor));
+    }
+
+    #[test]
+    fn the_status_line_shows_the_configured_components() {
+        let mut config = EditorConfig {
+            width: 70,
+            height: 6,
+            ..EditorConfig::default()
+        };
+        config.presentation.status_line = StatusLineLayout {
+            left: vec![
+                StatusComponent::Mode,
+                StatusComponent::File,
+                StatusComponent::Flags,
+            ],
+            right: vec![
+                StatusComponent::FileType,
+                StatusComponent::Encoding,
+                StatusComponent::Position,
+            ],
+        };
+        let _ = config
+            .options
+            .set_global(OptionId::LastStatus, OptionValue::Number(2))
+            .expect("a valid option value");
+        let mut editor = editor_with_config("one\ntwo", "/status.txt", config);
+        keys(&mut editor, "x:set ft=text<CR>i");
+        insta::assert_snapshot!(style_map(&editor));
+    }
+
     fn cells(editor: &Editor) -> Vec<String> {
         let (width, height) = editor.screen_size();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
@@ -1187,6 +2142,142 @@ mod tests {
 
     /// The help window is above the file, and its status line says it holds help. (No
     /// snapshot: the help text changes with the documentation.)
+    /// Types `notation`, answering the file tree's listings: `listing` gives each directory's
+    /// entries (a trailing `/` marks a directory) and `.gitignore`, or why it cannot be listed.
+    fn keys_with_listings(editor: &mut Editor, notation: &str, listing: &dyn Fn(&str) -> Listing) {
+        for key in parse_keys(notation, NotationContext::default()).expect("valid notation") {
+            let mut effects = editor.handle(Event::Terminal(TerminalEvent::Key(key)));
+            while let Some(effect) = effects.pop() {
+                let Effect::ListTree { location } = effect else {
+                    continue;
+                };
+                let result = listing(&location.path.to_string()).map(|(entries, gitignore)| {
+                    crate::core::tree::TreeListing {
+                        entries: entries
+                            .iter()
+                            .map(|name| crate::core::tree::TreeEntry {
+                                name: name.trim_end_matches('/').as_bytes().to_vec(),
+                                directory: name.ends_with('/'),
+                            })
+                            .collect(),
+                        gitignore: gitignore.map(str::to_string),
+                    }
+                });
+                let message = ServiceMessage::TreeListed { location, result };
+                effects.extend(editor.handle(Event::Service(message)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_file_tree_shows_directories_ignored_entries_and_failures() {
+        let config = EditorConfig {
+            width: 60,
+            height: 10,
+            cwd: Some(EnvPath::new("/p").expect("absolute path")),
+            ..EditorConfig::default()
+        };
+        let mut editor = editor_with_config("fn main() {}", "/p/src/main.rs", config);
+        let listing = |dir: &str| match dir {
+            "/p" => Ok((
+                &["src/", "target/", "docs/", "README.md", ".git/"][..],
+                Some("target/\n"),
+            )),
+            "/p/src" => Ok((&["main.rs", "lib/"][..], None)),
+            _ => Err(format!("{dir}: permission denied")),
+        };
+        keys_with_listings(&mut editor, ":Tree<CR>I3Go4Go", &listing);
+        insta::assert_snapshot!(style_map(&editor));
+    }
+
+    /// Publishes `items` as the open picker's results, with the characters each matched.
+    fn publish(editor: &mut Editor, items: &[(&str, &[u32])]) {
+        use crate::core::picker::{PickTarget, PickedItem, PickerItem, PickerResults};
+        let id = editor.picker().expect("a picker").id();
+        let items: Vec<PickedItem> = items
+            .iter()
+            .map(|(text, matched)| PickedItem {
+                item: PickerItem {
+                    text: (*text).to_string(),
+                    target: PickTarget::File {
+                        location: Location::local(
+                            EnvPath::new(format!("/p/{text}")).expect("absolute path"),
+                        ),
+                        line: None,
+                        col: None,
+                    },
+                },
+                matched: matched.to_vec(),
+            })
+            .collect();
+        let count = u32::try_from(items.len()).expect("few");
+        let results = PickerResults {
+            id,
+            items,
+            matched: count,
+            total: 120,
+            running: true,
+            note: None,
+        };
+        let effects = editor.handle(Event::Service(ServiceMessage::PickerResults(Box::new(
+            results,
+        ))));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::PickerPreview(_))),
+            "the first result is in a buffer"
+        );
+    }
+
+    #[test]
+    fn the_picker_marks_matches_and_previews_the_selected_file() {
+        let config = EditorConfig {
+            width: 72,
+            height: 12,
+            cwd: Some(EnvPath::new("/p").expect("absolute path")),
+            ..EditorConfig::default()
+        };
+        let text = "fn main() {\n\tlet x = 1;\n}\n";
+        let mut editor = editor_with_config(text, "/p/src/main.rs", config);
+        keys(&mut editor, "\\fma");
+        publish(
+            &mut editor,
+            &[
+                ("src/main.rs", &[4, 5]),
+                ("evil\u{1b}[2Jname.md", &[0]),
+                (
+                    "a/very/long/directory/name/that/does/not/fit/in/the/box/map.rs",
+                    &[56, 57],
+                ),
+            ],
+        );
+        insta::assert_snapshot!(style_map(&editor));
+    }
+
+    #[test]
+    fn a_narrow_picker_has_no_preview_and_says_why_a_source_failed() {
+        use crate::core::picker::PickerResults;
+        let config = EditorConfig {
+            width: 40,
+            height: 8,
+            cwd: Some(EnvPath::new("/p").expect("absolute path")),
+            ..EditorConfig::default()
+        };
+        let mut editor = editor_with_config("text", "/p/a.txt", config);
+        keys(&mut editor, "\\f");
+        let id = editor.picker().expect("a picker").id();
+        let results = PickerResults {
+            id,
+            note: Some("vied: cannot list the files: rg is not installed".to_string()),
+            ..PickerResults::default()
+        };
+        let _ = editor.handle(Event::Service(ServiceMessage::PickerResults(Box::new(
+            results,
+        ))));
+        insta::assert_snapshot!(screen(&editor));
+    }
+
     #[test]
     fn a_help_window_is_marked_in_its_status_line() {
         let mut editor = editor("text", "/f.txt", 80, 30, &[]);
@@ -1506,6 +2597,24 @@ mod tests {
     }
 
     #[test]
+    fn a_long_error_is_shown_whole_in_the_output_view() {
+        // Instead of Vim's "Press ENTER" prompt, the output view shows the message, wrapped,
+        // in the error color; the command line under it stays clear.
+        let mut editor = editor("1\n2\n3\n4\n5", "/p.txt", 30, 6, &[]);
+        keys(&mut editor, ":nosuchcommandwithaverylongname<CR>");
+        insta::assert_snapshot!(screen(&editor));
+        let (width, height) = editor.screen_size();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
+        let frame = terminal.draw(|frame| draw(frame, &editor)).expect("draw");
+        // ErrorMsg is white on dark red.
+        assert_eq!(frame.buffer.cell((0, 3)).map(|c| c.bg), Some(Color::Red));
+        assert_eq!(frame.buffer.cell((0, 4)).map(|c| c.bg), Some(Color::Red));
+        keys(&mut editor, "<CR>");
+        assert!(editor.output().is_none());
+        assert!(editor.message().is_none());
+    }
+
+    #[test]
     fn hlsearch_highlights_matches_across_lines_and_the_count_is_shown() {
         let text = "ab x ab\nnone\nxab\nab\ncd ab";
         let mut editor = editor(text, "/s.txt", 30, 7, &[]);
@@ -1538,14 +2647,14 @@ mod tests {
                     .iter()
                     .any(|&(rl, start, end)| rl == line(l) && start <= byte && byte < end);
                 assert_eq!(
-                    matches.style(line(l), ByteCol::new(byte)).is_some(),
+                    matches.layer(line(l), ByteCol::new(byte)).is_some(),
                     scan,
                     "line {l}, byte {byte}"
                 );
             }
         }
         let none = SearchMatches::default();
-        assert!(none.style(line(0), ByteCol::new(0)).is_none());
+        assert!(none.layer(line(0), ByteCol::new(0)).is_none());
     }
 
     #[test]

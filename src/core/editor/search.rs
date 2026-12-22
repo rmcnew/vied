@@ -314,6 +314,17 @@ impl Editor {
         }
     }
 
+    /// Returns what the command line shows before its text: `:`, `/`, or `?`, or the
+    /// question of a line of text the editor asks for (such as a new file's name in the file
+    /// tree).
+    #[must_use]
+    pub fn command_line_prompt_text(&self) -> std::borrow::Cow<'_, str> {
+        match &self.input {
+            Some(input) => std::borrow::Cow::Borrowed(input.prompt.as_str()),
+            None => std::borrow::Cow::Owned(self.command_line_prompt().to_string()),
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // The prompt.
     // ---------------------------------------------------------------------------------------
@@ -1162,7 +1173,7 @@ mod tests {
 
 #[cfg(test)]
 mod editor_tests {
-    use super::super::tests::{editor_with, keys};
+    use super::super::tests::{editor_with, keys, shown_message};
     use super::*;
     use crate::core::event::{Event, ServiceMessage};
 
@@ -1357,16 +1368,10 @@ mod editor_tests {
     fn invalid_patterns_are_reported() {
         let (mut editor, _) = editor_with("a", 80, 24);
         let _ = keys(&mut editor, r"/\h<CR>");
-        let message = editor
-            .message()
-            .map(|m| m.text().to_string())
-            .unwrap_or_default();
+        let message = shown_message(&editor).unwrap_or_default();
         assert!(message.contains(r"\h is not supported"), "{message}");
         let _ = keys(&mut editor, "/(a<CR>");
-        let message = editor
-            .message()
-            .map(|m| m.text().to_string())
-            .unwrap_or_default();
+        let message = shown_message(&editor).unwrap_or_default();
         assert!(
             message.starts_with("vied: invalid pattern (a: "),
             "{message}"

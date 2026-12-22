@@ -1,0 +1,20 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+ne                                                                    
+two                                                                   
+~                                                                     
+~                                                                     
+ INSERT /status.txt [+]         text  utf-8[unix]  1,1            All 
+-- INSERT --                                                          
+cursor: 0,0
+......................................................................
+......................................................................
+a.....................................................................
+a.....................................................................
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+cccccccccccc..........................................................
+a: fg Blue bg Reset NONE
+b: fg Reset bg Reset BOLD | REVERSED
+c: fg Reset bg Reset BOLD

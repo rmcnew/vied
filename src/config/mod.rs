@@ -10,7 +10,10 @@
 //! Errors carry the file, line, column, and key path, and are shown after startup; they never
 //! stop vied from starting. Each subsystem adds its own section in the phase that introduces
 //! it; this module covers `[editor]`, `leader`, `[keymap.<mode>]`, `[files]`, `[persist]`,
-//! `[search]`, `[shell]`, and `[log]`.
+//! `[search]`, `[shell]`, `[log]`, `[languages.<name>]`, `[syntax]`, `[theme]`, and
+//! `[statusline]`.
+
+mod presentation;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -25,6 +28,7 @@ use crate::core::keymap::{
     parse_keys,
 };
 use crate::core::options::{OptionId, OptionStore, OptionValue, RawOptionValue};
+use crate::core::presentation::{PresentationConfig, ThemeFile};
 use crate::core::search::{DEFAULT_CACHE_LIMIT, DEFAULT_LOOKAHEAD};
 use crate::env::{EnvErrorKind, EnvHandle, EnvPath};
 use crate::files::{DEFAULT_HASH_LIMIT, DEFAULT_MAX_FILE_SIZE, MIB};
@@ -32,6 +36,9 @@ use crate::persist::DEFAULT_SYNC_MS;
 
 /// The largest configuration file vied reads.
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+
+/// The largest theme file vied reads.
+const MAX_THEME_BYTES: usize = 1024 * 1024;
 
 /// The largest value of `[files] max_file_size_mib`: 1 TiB.
 const MAX_FILE_SIZE_MIB: u64 = 1024 * 1024;
@@ -91,7 +98,7 @@ impl fmt::Display for LogLevel {
 }
 
 /// The result of reading the configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Global option values: defaults, then `[editor]`.
     pub options: OptionStore,
@@ -122,6 +129,9 @@ pub struct Config {
     /// The most output a filter, `:r !`, or `:w !` command may give, in bytes (`[shell]
     /// output_limit_mib`, design G28).
     pub shell_output_limit: u64,
+    /// Languages, syntax limits, the theme, and the status line (`[languages.<name>]`,
+    /// `[syntax]`, `[theme]`, `[statusline]`).
+    pub presentation: PresentationConfig,
 }
 
 impl Default for Config {
@@ -139,6 +149,7 @@ impl Default for Config {
             search_cache_limit: DEFAULT_CACHE_LIMIT as u64,
             search_lookahead: DEFAULT_LOOKAHEAD as u64,
             shell_output_limit: DEFAULT_OUTPUT_LIMIT as u64,
+            presentation: PresentationConfig::default(),
         }
     }
 }
@@ -187,7 +198,7 @@ pub enum ConfigError {
 /// A missing file is not an error: vied starts with its defaults.
 pub async fn load(env: &EnvHandle, path: &EnvPath) -> (Config, Vec<ConfigError>) {
     let file = path.to_string();
-    match env.read_to_end(path, MAX_CONFIG_BYTES).await {
+    let (mut config, mut errors) = match env.read_to_end(path, MAX_CONFIG_BYTES).await {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(text) => parse(&text, &file),
             Err(_) => (
@@ -206,6 +217,54 @@ pub async fn load(env: &EnvHandle, path: &EnvPath) -> (Config, Vec<ConfigError>)
                 message: e.to_string(),
             }],
         ),
+    };
+    // The theme `[theme] name` picks comes from the theme directory next to the file, if it
+    // holds one; otherwise it is built in.
+    if let Some(name) = config.presentation.theme.clone()
+        && let Some(theme_path) = theme_path(path, &name)
+    {
+        match read_theme(env, &theme_path).await {
+            Ok(Some(text)) => {
+                config.presentation.theme_file = Some(ThemeFile {
+                    path: theme_path.to_string(),
+                    text,
+                });
+            }
+            Ok(None) => {}
+            Err(message) => errors.push(ConfigError::Read {
+                file: theme_path.to_string(),
+                message,
+            }),
+        }
+    }
+    (config, errors)
+}
+
+/// The file of the theme `name` in the theme directory next to the configuration file.
+#[must_use]
+pub fn theme_path(config_file: &EnvPath, name: &str) -> Option<EnvPath> {
+    config_file
+        .parent()?
+        .join(b"themes")
+        .ok()?
+        .join(format!("{name}.toml").as_bytes())
+        .ok()
+}
+
+/// Reads a theme file: its text, `None` if there is no such file, or why it could not be
+/// read.
+///
+/// # Errors
+///
+/// Returns a message if the file exists but cannot be read, is larger than 1 MiB, or is
+/// not UTF-8.
+pub async fn read_theme(env: &EnvHandle, path: &EnvPath) -> Result<Option<String>, String> {
+    match env.read_to_end(path, MAX_THEME_BYTES).await {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "the file is not UTF-8".to_string()),
+        Err(e) if e.kind() == EnvErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -288,7 +347,18 @@ struct ShellOnly {
 
 /// The sections and keys this version understands.
 const KNOWN_KEYS: &[&str] = &[
-    "editor", "files", "keymap", "leader", "log", "persist", "search", "shell",
+    "editor",
+    "files",
+    "keymap",
+    "languages",
+    "leader",
+    "log",
+    "persist",
+    "search",
+    "shell",
+    "statusline",
+    "syntax",
+    "theme",
 ];
 
 /// The modes of `[keymap.<mode>]`, for error messages.
@@ -597,6 +667,19 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
                 errors.push(invalid(span, "persist".into(), e.message().to_string()));
             }
         }
+    }
+
+    if top.contains_key("languages") {
+        presentation::parse_languages(text, &invalid, &mut config.presentation, &mut errors);
+    }
+    if top.contains_key("syntax") {
+        presentation::parse_syntax(text, &invalid, &mut config.presentation, &mut errors);
+    }
+    if top.contains_key("theme") {
+        presentation::parse_theme(text, &invalid, &mut config.presentation, &mut errors);
+    }
+    if top.contains_key("statusline") {
+        presentation::parse_status_line(text, &invalid, &mut config.presentation, &mut errors);
     }
 
     if top.contains_key("log") {
@@ -971,7 +1054,7 @@ mod tests {
             "\"Y\" = \"y$\"\n",
             "\"Q\" = { keys = \"@q\", remap = true }\n",
             "\"<Bad>\" = \"x\"\n",
-            "\"Z\" = { action = \"picker.files\" }\n",
+            "\"Z\" = { action = \"picker.nothing\" }\n",
             "\"K\" = 3\n",
             "\"\" = \"x\"\n",
             "[keymap.insert]\n",
@@ -985,7 +1068,7 @@ mod tests {
             messages(&errors),
             [
                 "c:7:1: keymap.normal.<Bad>: unknown key name `<Bad>`",
-                "c:8:7: keymap.normal.Z: unknown action `picker.files` (known: config.edit, config.reload)",
+                "c:8:7: keymap.normal.Z: unknown action `picker.nothing` (known: config.edit, config.reload, tree.toggle, tree.reveal, picker.files, picker.buffers, picker.recent, picker.grep, picker.commands, picker.help)",
                 "c:9:7: keymap.normal.K: must be keys or a table with `keys` or `action`",
                 "c:10:1: keymap.normal.: the keys to map are empty",
                 "c:14:9: keymap.terminal: unknown mode (expected normal, visual, select, operator, insert, or command)",

@@ -1,0 +1,22 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+// entry                      
+fn main() {                   
+    let s = "hi";             
+ NORMAL /t.rs   rust  1,1 Top 
+"/t.rs" 4L, 40B               
+cursor: 0,0
+aaaaaaaabbbbbbbbbbbbbbbbbbbbbb
+ccbddddeebebbbbbbbbbbbbbbbbbbb
+bbbbcccbbbbbffffebbbbbbbbbbbbb
+gggggggggggggggggggggggggggggg
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+a: fg #7C8390 bg #FAFAFA ITALIC
+b: fg #2B2F36 bg #FAFAFA NONE
+c: fg #8541B0 bg #FAFAFA NONE
+d: fg #2462B5 bg #FAFAFA NONE
+e: fg #5D6470 bg #FAFAFA NONE
+f: fg #3D7A2A bg #FAFAFA NONE
+g: fg #2B2F36 bg #DFE1E5 BOLD

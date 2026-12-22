@@ -1,0 +1,28 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+// entry                                
+use std::io;                            
+#[derive(Debug)]                        
+struct S { n: u32 }                     
+fn main() -> io::Result<()> {           
+    let s = "hi"; Ok(())                
+ NORMAL /s.rs  rust  1,1            Top 
+"/s.rs" 7L, 115B                        
+cursor: 0,0
+aaaaaaaa................................
+bbb....cc..c............................
+cccccccccccccccc........................
+bbbbbb.d.c.ec.ddd.c.....................
+bb.eeeecc......ccddddddcccc.c...........
+....bbb.....ffffc.eecccc................
+gggggggggggggggggggggggggggggggggggggggg
+........................................
+a: fg Blue bg Reset NONE
+b: fg Yellow bg Reset NONE
+c: fg Magenta bg Reset NONE
+d: fg Green bg Reset NONE
+e: fg Cyan bg Reset NONE
+f: fg Red bg Reset NONE
+g: fg Reset bg Reset BOLD | REVERSED

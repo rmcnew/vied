@@ -70,8 +70,13 @@ on purpose, and the Vim features it does not have.
 - A mapping can name an action of vied's own instead of keys ([config-mappings](#)); `:map`
   lists it as `<Action:name>`, and `remap` does not apply to it.
 - `:Config reload` with an error in the file removes the mappings that the file made.
-- Keys from terminals with the kitty keyboard protocol are matched in their simplified form.
+- With the kitty keyboard protocol, a mapping of `<C-i>`, `<C-m>`, or `<C-[>` also applies to
+  `<Tab>`, `<CR>`, or `<Esc>` when that key has no mapping of its own; in Vim it applies to
+  `<C-i>`, `<C-m>`, or `<C-[>` alone ([map-keys-fails](#)).
 - ['maxmapdepth'](#) may be 0, which stops every mapping that would be expanded.
+- vied has default mappings of its own, `<Leader>e` and `<Leader>E` for the file tree and
+  `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker
+  ([<Leader>](#)); Vim has none with `<Leader>`.
 
 ## Windows {#diff-windows}
 
@@ -82,10 +87,35 @@ on purpose, and the Vim features it does not have.
   the window at the bottom without a status line; vied shows the status line, and the window
   has no line of text until there is room.
 
+- The file tree's window is a panel: `:q` in the last window beside it closes the tab page
+  or quits, and windows made the same size leave its width alone ([file-tree](#)).
+- The picker ([picker](#)) is vied's own; it covers the windows while it is open, and keys
+  typed in it are never mapped.
+
+## The screen {#diff-screen}
+
+- The status line shows a fixed set of components, chosen and ordered in the configuration
+  ([config-statusline](#)); there is no 'statusline' option and no 'ruler' option, and the
+  mode is shown in the status line as well as on the command line.
+- Highlighting comes from tree-sitter grammars and themes in TOML files
+  ([syntax](#)), not from Vim syntax files and color schemes; there is no `:syntax` and no
+  `:highlight`. Highlighting stops at files over the limits of [config-syntax](#).
+- The sign column shows marks; Vim shows no marks there.
+- In list mode without a `tab:` item in ['listchars'](#), a tab shows as `^I` followed by
+  blanks to the tab's width. Vim shows `^I` alone, two columns wide.
+- The title is "{file} {+} ({directory}) - vied", and whatever 'titlelen' says it is never
+  wider than 256 columns.
+- A mouse click in another window in Insert mode ends Insert mode; in Vim, Insert mode goes
+  on in that window. The right and middle buttons do nothing.
+
 ## Command line and messages {#diff-cmdline}
 
 - The command line is one screen line; a longer command scrolls sideways.
-- When a command gives two errors, the last one is shown; `:messages` lists both.
+- When a command gives two errors, the last one is shown; `:messages` lists both. Errors too
+  long for the command line are all shown in the output view.
+- Instead of the hit-enter and more prompts, listings and long messages open a view at the
+  bottom of the screen that scrolls both ways ([hit-enter](#)). A note too wide for the
+  command line is cut at its end; Vim cuts it in the middle, or a file message at its start.
 - Errors do not repeat the command line after the message.
 - `:normal` nests at most 100 deep.
 - `:hide {command}` is not supported; `:hide` alone closes the window.

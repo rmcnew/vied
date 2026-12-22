@@ -30,6 +30,51 @@ pub enum TerminalEvent {
     FocusGained,
     /// The terminal lost focus.
     FocusLost,
+    /// The mouse was used, with reporting on ('mouse').
+    Mouse(MouseInput),
+}
+
+/// A mouse button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    /// The left button.
+    Left,
+    /// The right button.
+    Right,
+    /// The middle button.
+    Middle,
+}
+
+/// What the mouse did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseAction {
+    /// A button went down.
+    Press(MouseButton),
+    /// The mouse moved with a button down.
+    Drag(MouseButton),
+    /// A button came up.
+    Release(MouseButton),
+    /// The wheel turned up.
+    ScrollUp,
+    /// The wheel turned down.
+    ScrollDown,
+    /// The wheel was pushed left.
+    ScrollLeft,
+    /// The wheel was pushed right.
+    ScrollRight,
+}
+
+/// A mouse event at a cell of the screen; rows and columns count from 0 at the top left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MouseInput {
+    /// What happened.
+    pub action: MouseAction,
+    /// The column.
+    pub column: u16,
+    /// The row.
+    pub row: u16,
+    /// The modifier keys held.
+    pub modifiers: crate::core::keymap::Modifiers,
 }
 
 /// Identifies a timer that the core asked for.
@@ -291,7 +336,7 @@ pub enum ServiceMessage {
         check: DirectoryCheck,
     },
     /// The answer to [`Effect::LoadConfig`].
-    ConfigLoaded(ConfigUpdate),
+    ConfigLoaded(Box<ConfigUpdate>),
     /// The answer to [`Effect::ListDirectory`].
     DirectoryListed {
         /// The request's id, as the effect gave it.
@@ -299,6 +344,29 @@ pub enum ServiceMessage {
         /// The entries, or `None` if the directory could not be read.
         entries: Option<Vec<ListedEntry>>,
     },
+    /// The answer to [`Effect::ListTree`].
+    TreeListed {
+        /// The directory, as the effect named it.
+        location: Location,
+        /// What it holds, or why it could not be listed.
+        result: Result<crate::core::tree::TreeListing, String>,
+    },
+    /// The answer to [`Effect::TreeOperation`].
+    TreeOperationDone {
+        /// The operation, as the effect gave it.
+        operation: crate::core::tree::TreeOperation,
+        /// Why it failed, if it did.
+        result: Result<(), String>,
+    },
+    /// Something changed in a directory watched with [`Effect::WatchDirectory`].
+    DirectoryChanged {
+        /// The directory.
+        location: Location,
+    },
+    /// The best results of a picker opened with [`Effect::PickerOpen`], so far.
+    PickerResults(Box<crate::core::picker::PickerResults>),
+    /// The answer to [`Effect::PickerPreview`].
+    PickerPreview(Box<crate::core::picker::Preview>),
     /// The background search worker finished a job.
     SearchDone {
         /// The job's id.
@@ -322,6 +390,20 @@ pub enum ServiceMessage {
         /// Something the user should know: the file was damaged and set aside, or was written
         /// by a newer vied and is left alone.
         notice: Option<String>,
+    },
+    /// The syntax worker parsed a buffer ([`Effect::Parse`]).
+    Parsed(Box<crate::core::syntax::SyntaxResult>),
+    /// The syntax worker highlighted lines that a frame had no time for
+    /// ([`Effect::Highlight`]).
+    Highlighted(Box<crate::core::syntax::HighlightResult>),
+    /// The answer to [`Effect::LoadTheme`].
+    ThemeLoaded {
+        /// The theme's name.
+        name: String,
+        /// The file's path, for messages.
+        path: String,
+        /// The file's contents, `None` if there is no such file, or why it could not be read.
+        result: Result<Option<String>, String>,
     },
 }
 
@@ -544,6 +626,8 @@ pub struct ConfigUpdate {
     pub leader: KeyInput,
     /// The mappings of `[keymap.<mode>]`, in file order.
     pub mappings: Vec<MapDefinition>,
+    /// Languages, syntax limits, the theme, and the status line.
+    pub presentation: crate::core::presentation::PresentationConfig,
     /// The errors found, as messages.
     pub errors: Vec<String>,
 }
@@ -649,6 +733,18 @@ pub enum Effect {
     },
     /// Run a search in the background worker; a newer job replaces it (design §7.4).
     Search(Box<crate::core::search::SearchJob>),
+    /// Parse a buffer in the syntax worker; a newer job for the same buffer replaces it. The
+    /// answer is [`ServiceMessage::Parsed`].
+    Parse(Box<crate::core::syntax::ParseJob>),
+    /// Highlight lines in the syntax worker; the answer is [`ServiceMessage::Highlighted`].
+    Highlight(Box<crate::core::syntax::HighlightJob>),
+    /// Read a theme file (`:colorscheme`); the answer is [`ServiceMessage::ThemeLoaded`].
+    LoadTheme {
+        /// The theme's name.
+        name: String,
+        /// The file.
+        path: EnvPath,
+    },
     /// Check that a directory exists, after `:cd`; the answer is
     /// [`ServiceMessage::DirectoryChecked`].
     CheckDirectory {
@@ -679,6 +775,50 @@ pub enum Effect {
         /// The directory.
         location: Location,
     },
+    /// List a directory and read its `.gitignore`, for the file tree; the answer is
+    /// [`ServiceMessage::TreeListed`].
+    ListTree {
+        /// The directory.
+        location: Location,
+    },
+    /// Create, rename, remove, or copy a file or directory from the file tree; the answer
+    /// is [`ServiceMessage::TreeOperationDone`].
+    TreeOperation(crate::core::tree::TreeOperation),
+    /// Watch a directory the file tree shows expanded, which
+    /// [`ServiceMessage::DirectoryChanged`] then reports changes of.
+    WatchDirectory {
+        /// The directory.
+        location: Location,
+    },
+    /// Stop watching a directory.
+    UnwatchDirectory {
+        /// The directory.
+        location: Location,
+    },
+    /// Open a picker: the picker service gathers its items, matches them against the query,
+    /// and publishes the best as [`ServiceMessage::PickerResults`] while they come. A picker
+    /// opened replaces the one before.
+    PickerOpen {
+        /// The picker's id, which the results repeat.
+        id: u64,
+        /// Where its items come from.
+        feed: crate::core::picker::PickerFeed,
+    },
+    /// The picker's query changed.
+    PickerQuery {
+        /// The picker's id.
+        id: u64,
+        /// The query.
+        query: String,
+    },
+    /// Close the picker: its items are dropped, and the commands listing them stopped.
+    PickerClose {
+        /// The picker's id.
+        id: u64,
+    },
+    /// Read part of a file and highlight it, for the picker's preview; the answer is
+    /// [`ServiceMessage::PickerPreview`].
+    PickerPreview(Box<crate::core::picker::PreviewRequest>),
     /// Shut down and exit.
     Exit(ExitStatus),
 }

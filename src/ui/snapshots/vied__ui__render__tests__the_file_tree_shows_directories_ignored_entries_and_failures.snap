@@ -1,0 +1,35 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+/p/                           |fn main() {}                 
+▸ docs/                       |~                            
+▾ src/                        |~                            
+  ▾ lib/                      |~                            
+      ! /p/src/lib: permission|~                            
+    main.rs                   |~                            
+▸ target/                     |~                            
+  README.md                   |~                            
+ NORMAL [Tree]      4,7-5 All   src/main.rs   rust  1,1 All 
+ignored files are shown                                     
+cursor: 4,3
+aaa...........................bcc.ddddee.ee.................
+..aaaaa.......................bf............................
+..aaaa........................bf............................
+gggghhhhggggggggggggggggggggggbf............................
+......iiiiiiiiiiiiiiiiiiiiiiiibf............................
+..............................bf............................
+..fffffff.....................bf............................
+..............................bf............................
+jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+............................................................
+a: fg Blue bg Reset BOLD
+b: fg Reset bg Reset REVERSED
+c: fg Yellow bg Reset NONE
+d: fg Cyan bg Reset NONE
+e: fg Magenta bg Reset NONE
+f: fg Blue bg Reset NONE
+g: fg Reset bg Reset UNDERLINED
+h: fg Blue bg Reset BOLD | UNDERLINED
+i: fg White bg Red NONE
+j: fg Reset bg Reset BOLD | REVERSED

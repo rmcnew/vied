@@ -63,6 +63,29 @@ Lists the buffer's change list; `>` marks the current place. See [g;](#).
 
 ## Messages and information {#messages}
 
+Messages appear on the command line. An error or warning wider than the screen, and any
+message of more than one line, is shown whole in the output view at the bottom of the screen
+instead {#hit-enter} {#more-prompt}, as are listings such as [`:ls`](#), [`:marks`](#), and
+`:messages`. Its lines wrap at the width of the screen, and messages given while it is open
+are added below. A note wider than the screen, such as the message about a file read, is
+cut to fit, as Vim cuts it with its default 'shortmess'; `:messages` shows it whole.
+
+In the output view:
+
+| Key | Action |
+|-----|--------|
+| `j`, `<Down>`, `<CR>` | Scroll one line down |
+| `k`, `<Up>` | Scroll one line up |
+| `<Space>`, `f`, `<PageDown>`, `CTRL-F` | Scroll one page down |
+| `b`, `<PageUp>`, `CTRL-B` | Scroll one page up |
+| `d`, `CTRL-D` | Scroll half a page down |
+| `u`, `CTRL-U` | Scroll half a page up |
+| `g`, `G` | Go to the first or the last line |
+| `q`, `<Esc>`, `CTRL-C` | Close the view; at the last line `<CR>` and `<Space>` close it too |
+| `:` | Close the view and start a command line |
+
+Any other key closes the view and is then used as typed, as at Vim's hit-enter prompt.
+
 #### `:mes[sages]` {#:messages} {#:mes}
 
 Lists the messages shown since vied started, the last 200 at most. `:{count}messages` lists

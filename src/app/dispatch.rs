@@ -28,8 +28,10 @@ use crate::core::event::{
     Effect, Event, ExitStatus, JournalBatch, LoadFailure, LoadFailureKind, ServiceMessage,
     ServiceName, ShellMode, TimerId, WriteFailure,
 };
+use crate::core::picker::PickerResults;
 use crate::files::FileRequest;
 use crate::persist::{PersistRequest, RecoveryRegistry};
+use crate::picker::PickerRequest;
 
 /// A one-slot channel where each new value replaces the previous one: a worker always sees the
 /// newest request, and older ones are dropped unprocessed.
@@ -80,8 +82,12 @@ pub struct Dispatcher {
     backlog: VecDeque<PersistRequest>,
     /// The background search worker.
     search: Option<super::search::SearchWorker>,
+    /// The syntax worker.
+    syntax: Option<super::syntax::SyntaxWorker>,
     /// Runs captured shell commands.
     jobs: Option<super::jobs::JobRunner>,
+    /// The picker service.
+    picker: Option<std_mpsc::SyncSender<PickerRequest>>,
 }
 
 impl Dispatcher {
@@ -99,7 +105,9 @@ impl Dispatcher {
             resync: HashSet::new(),
             backlog: VecDeque::new(),
             search: None,
+            syntax: None,
             jobs: None,
+            picker: None,
         }
     }
 
@@ -114,6 +122,13 @@ impl Dispatcher {
     #[must_use]
     pub fn with_search(mut self, worker: super::search::SearchWorker) -> Self {
         self.search = Some(worker);
+        self
+    }
+
+    /// Sends parses and highlight jobs to the syntax worker.
+    #[must_use]
+    pub fn with_syntax(mut self, worker: super::syntax::SyntaxWorker) -> Self {
+        self.syntax = Some(worker);
         self
     }
 
@@ -224,6 +239,28 @@ impl Dispatcher {
         }
         self.backlog.push_back(request);
         let _ = self.flush_backlog();
+    }
+
+    /// Sends picker requests to the picker service.
+    #[must_use]
+    pub fn with_picker(mut self, picker: std_mpsc::SyncSender<PickerRequest>) -> Self {
+        self.picker = Some(picker);
+        self
+    }
+
+    /// Sends a request to the picker service without waiting; returns `false` if it could
+    /// not be sent.
+    fn to_picker(&self, request: PickerRequest) -> bool {
+        let Some(picker) = &self.picker else {
+            return false;
+        };
+        match picker.try_send(request) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, "could not send a request to the picker service");
+                false
+            }
+        }
     }
 
     /// Sends clipboard requests to the clipboard service.
@@ -347,6 +384,56 @@ impl Dispatcher {
                 }
                 None
             }
+            Effect::ListTree { location } => {
+                // A listing that cannot be queued shows as a failure in the tree, which `R`
+                // asks for again.
+                if self
+                    .files
+                    .try_send(FileRequest::ListTree {
+                        location: location.clone(),
+                    })
+                    .is_err()
+                {
+                    feedback.push(Event::Service(ServiceMessage::TreeListed {
+                        location,
+                        result: Err("the file service is busy".to_string()),
+                    }));
+                }
+                None
+            }
+            Effect::TreeOperation(operation) => {
+                if let Err(error) = self.files.try_send(FileRequest::TreeOperation(operation)) {
+                    let FileRequest::TreeOperation(operation) = error.into_inner() else {
+                        return None;
+                    };
+                    feedback.push(Event::Service(ServiceMessage::TreeOperationDone {
+                        operation,
+                        result: Err("the file service is busy; try again".to_string()),
+                    }));
+                }
+                None
+            }
+            Effect::WatchDirectory { location } => {
+                // A watch that cannot be queued only means changes are not seen until `R`.
+                if self
+                    .files
+                    .try_send(FileRequest::WatchDirectory { location })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue a directory watch");
+                }
+                None
+            }
+            Effect::UnwatchDirectory { location } => {
+                if self
+                    .files
+                    .try_send(FileRequest::UnwatchDirectory { location })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue the end of a directory watch");
+                }
+                None
+            }
             Effect::LoadConfig { path } => {
                 // The user asked for it (`:Config reload`): say that it did not happen.
                 if self
@@ -355,6 +442,20 @@ impl Dispatcher {
                     .is_err()
                 {
                     tracing::warn!("could not queue reading the configuration");
+                    feedback.push(Event::Service(ServiceMessage::Busy {
+                        service: ServiceName::Files,
+                    }));
+                }
+                None
+            }
+            Effect::LoadTheme { name, path } => {
+                // The user asked for it (`:colorscheme`): say that it did not happen.
+                if self
+                    .files
+                    .try_send(FileRequest::LoadTheme { name, path })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue reading a theme");
                     feedback.push(Event::Service(ServiceMessage::Busy {
                         service: ServiceName::Files,
                     }));
@@ -470,6 +571,19 @@ impl Dispatcher {
                 }
                 None
             }
+            // Without a worker (in tests), buffers show as plain text.
+            Effect::Parse(job) => {
+                if let Some(worker) = &self.syntax {
+                    worker.parse(*job);
+                }
+                None
+            }
+            Effect::Highlight(job) => {
+                if let Some(worker) = &self.syntax {
+                    worker.highlight(*job);
+                }
+                None
+            }
             Effect::RunShell(job) => {
                 match (&mut self.jobs, &job.mode) {
                     (Some(jobs), ShellMode::Captured { .. }) => jobs.start(*job),
@@ -484,6 +598,32 @@ impl Dispatcher {
                 if let Some(jobs) = &mut self.jobs {
                     jobs.cancel(id);
                 }
+                None
+            }
+            Effect::PickerOpen { id, feed } => {
+                if !self.to_picker(PickerRequest::Open { id, feed }) {
+                    feedback.push(Event::Service(ServiceMessage::PickerResults(Box::new(
+                        PickerResults {
+                            id,
+                            note: Some("vied: the picker service is not available".to_string()),
+                            ..PickerResults::default()
+                        },
+                    ))));
+                }
+                None
+            }
+            // A lost query or close leaves the picker service with an older query, or with a
+            // picker the next one replaces; a lost preview is not shown.
+            Effect::PickerQuery { id, query } => {
+                let _ = self.to_picker(PickerRequest::Query { id, query });
+                None
+            }
+            Effect::PickerClose { id } => {
+                let _ = self.to_picker(PickerRequest::Close { id });
+                None
+            }
+            Effect::PickerPreview(request) => {
+                let _ = self.to_picker(PickerRequest::Preview(request));
                 None
             }
             // The event loop suspends; a dispatcher has no terminal.

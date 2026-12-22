@@ -75,6 +75,8 @@ pub enum CommandId {
     Checktime,
     /// `:close`.
     Close,
+    /// `:colorscheme`.
+    Colorscheme,
     /// `:Config`.
     Config,
     /// `:copy` and `:t`.
@@ -206,6 +208,10 @@ pub enum CommandId {
     Tabs,
     /// `:tcd` and `:tchdir`.
     Tcd,
+    /// `:Tree`.
+    Tree,
+    /// `:Pick`.
+    Pick,
     /// `:undo`.
     Undo,
     /// `:undolist`.
@@ -238,6 +244,8 @@ pub enum CommandId {
     Xit,
     /// `:yank`.
     Yank,
+    /// `:NoMatchParen` and `:DoMatchParen`.
+    MatchParen(bool),
     /// `:DebugPanic`, a test-only hook that panics on purpose.
     #[cfg(feature = "test-util")]
     DebugPanic,
@@ -481,6 +489,7 @@ const COMMANDS: &[CommandSpec] = &[
         C::Close,
         BANG | RANGE | COUNT | TRLBAR | OTHER_ADDR,
     ),
+    CommandSpec::new("colorscheme", 4, C::Colorscheme, EXTRA | TRLBAR),
     CommandSpec::new("copy", 2, C::Copy, RANGE | EXTRA | TRLBAR | MODIFY),
     CommandSpec::new(
         "delete",
@@ -735,6 +744,11 @@ const COMMANDS: &[CommandSpec] = &[
     ),
     // vied's own commands are capitalized and take subcommands (design D28).
     CommandSpec::new("Config", 6, C::Config, EXTRA | TRLBAR),
+    CommandSpec::new("Tree", 4, C::Tree, EXTRA | TRLBAR),
+    CommandSpec::new("Pick", 4, C::Pick, EXTRA | TRLBAR),
+    // The commands of Vim's matchparen plugin (`:help matchparen`).
+    CommandSpec::new("DoMatchParen", 3, C::MatchParen(true), TRLBAR),
+    CommandSpec::new("NoMatchParen", 3, C::MatchParen(false), TRLBAR),
     #[cfg(feature = "test-util")]
     CommandSpec::new("DebugPanic", 10, C::DebugPanic, TRLBAR),
 ];

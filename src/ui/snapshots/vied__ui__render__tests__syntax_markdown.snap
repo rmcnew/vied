@@ -1,0 +1,28 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+# Title                                 
+                                        
+Some *emphasis* and `code`.             
+                                        
+```rust                                 
+fn main() {}                            
+ NORMAL /s.md        1,1            Top 
+"/s.md" 7L, 62B                         
+cursor: 0,0
+a.bbbbb.................................
+........................................
+.....acccccccca.....adddda..............
+........................................
+aaadddd.................................
+ee.ffffaa.aa............................
+gggggggggggggggggggggggggggggggggggggggg
+........................................
+a: fg Magenta bg Reset NONE
+b: fg Magenta bg Reset BOLD
+c: fg Reset bg Reset ITALIC
+d: fg Red bg Reset NONE
+e: fg Yellow bg Reset NONE
+f: fg Cyan bg Reset NONE
+g: fg Reset bg Reset BOLD | REVERSED

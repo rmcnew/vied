@@ -1,0 +1,26 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+const App = () => (                     
+  <div className="x">{n}</div>          
+);                                      
+~                                       
+~                                       
+~                                       
+ NORMAL /s.jsx       1,1            All 
+"/s.jsx" 3L, 53B                        
+cursor: 0,0
+aaaaa.bbb.a.bb.aa.b.....................
+..bbbb.bbbbbbbbbacccbb.bbbbbbb..........
+bb......................................
+d.......................................
+d.......................................
+d.......................................
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Magenta bg Reset NONE
+c: fg Red bg Reset NONE
+d: fg Blue bg Reset NONE
+e: fg Reset bg Reset BOLD | REVERSED

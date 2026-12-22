@@ -11,6 +11,7 @@ use crate::core::event::JournalRecord;
 use crate::core::location::Location;
 use crate::core::marks::BufferMarks;
 use crate::core::options::{LocalOptions, OptionId, OptionValue};
+use crate::core::syntax::BufferSyntax;
 use crate::core::text::{ChangeSet, Position, Text, TextError, Transaction};
 use crate::core::undo::UndoTree;
 use crate::core::violation;
@@ -59,6 +60,8 @@ pub enum BufferKind {
     Scratch,
     /// A help page (`:help help-buffer-options`): unlisted, and not modifiable.
     Help,
+    /// The file tree of a tab page (design §14.1): unlisted, and not modifiable.
+    Tree,
 }
 
 /// A character encoding of a file (design §5.6).
@@ -328,6 +331,10 @@ pub struct Buffer {
     last_cursor: Option<Position>,
     /// For a help buffer, the index of its page in the help and the page's name.
     help: Option<(usize, String)>,
+    /// For a file tree, the name it shows.
+    tree_name: Option<String>,
+    /// The syntax tree and highlights.
+    syntax: BufferSyntax,
 }
 
 impl Buffer {
@@ -363,6 +370,8 @@ impl Buffer {
             listed: true,
             last_cursor: None,
             help: None,
+            tree_name: None,
+            syntax: BufferSyntax::default(),
         }
     }
 
@@ -374,6 +383,7 @@ impl Buffer {
         self.help = Some((page, name.to_string()));
         self.text = text;
         self.revision = self.revision.next();
+        self.syntax.reset();
         self.listed = false;
         for (id, value) in [
             (OptionId::Modifiable, OptionValue::Bool(false)),
@@ -382,6 +392,25 @@ impl Buffer {
                 OptionId::IsKeyword,
                 OptionValue::StringList(HELP_KEYWORD.iter().map(|s| s.to_string()).collect()),
             ),
+        ] {
+            let _ = self.options.set(id, value);
+        }
+    }
+
+    /// Makes the buffer show a file tree, named `name`, with the rows as `text`: unlisted,
+    /// with 'modifiable' off and 'readonly' on. Called again, it replaces the text; there is
+    /// no undo history to keep.
+    pub(crate) fn set_tree(&mut self, name: &str, text: Text) {
+        self.kind = BufferKind::Tree;
+        self.tree_name = Some(name.to_string());
+        self.text = text;
+        self.revision = self.revision.next();
+        self.syntax.reset();
+        self.listed = false;
+        self.load = LoadState::NoFile;
+        for (id, value) in [
+            (OptionId::Modifiable, OptionValue::Bool(false)),
+            (OptionId::ReadOnly, OptionValue::Bool(true)),
         ] {
             let _ = self.options.set(id, value);
         }
@@ -638,10 +667,10 @@ impl Buffer {
     /// or `[No Name]`.
     #[must_use]
     pub fn display_name(&self) -> String {
-        match (&self.location, &self.help) {
-            (Some(location), _) => location.to_string(),
-            (None, Some((_, name))) => name.clone(),
-            (None, None) => "[No Name]".to_string(),
+        match (&self.location, &self.help, &self.tree_name) {
+            (Some(location), _, _) => location.to_string(),
+            (None, Some((_, name)), _) | (None, None, Some(name)) => name.clone(),
+            (None, None, None) => "[No Name]".to_string(),
         }
     }
 
@@ -652,6 +681,7 @@ impl Buffer {
         self.file = file;
         self.load = LoadState::Loaded;
         self.revision = self.revision.next();
+        self.syntax.reset();
         self.undo = UndoTree::new(time);
         self.marks = BufferMarks::default();
         self.last_visual = None;
@@ -680,6 +710,12 @@ impl Buffer {
         self.file.fingerprint = None;
         self.seen = None;
         self.not_edited = true;
+    }
+
+    /// Follows the buffer's file to its new name after it was renamed or moved (by the file
+    /// tree): it is the same file, so what is known about it stays.
+    pub(crate) fn moved(&mut self, location: Location) {
+        self.set_location(location);
     }
 
     /// Records that recovery data was found for the buffer while another one was current.
@@ -731,6 +767,7 @@ impl Buffer {
     pub(crate) fn unload(&mut self) {
         self.text = Text::new();
         self.revision = self.revision.next();
+        self.syntax.reset();
         self.undo = UndoTree::default();
         self.load = if self.location.is_some() {
             LoadState::NotLoaded
@@ -745,5 +782,16 @@ impl Buffer {
     /// Records the progress or outcome of reading the file.
     pub(crate) fn set_load_state(&mut self, load: LoadState) {
         self.load = load;
+    }
+
+    /// Returns the syntax tree and highlights.
+    #[must_use]
+    pub fn syntax(&self) -> &BufferSyntax {
+        &self.syntax
+    }
+
+    /// Returns the syntax state, with the text and revision it belongs to.
+    pub(crate) fn syntax_parts(&mut self) -> (&mut BufferSyntax, &Text, Revision) {
+        (&mut self.syntax, &self.text, self.revision)
     }
 }

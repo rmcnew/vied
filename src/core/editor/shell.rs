@@ -819,9 +819,13 @@ mod tests {
     #[test]
     fn shell_commands_cannot_run_inside_normal() {
         let (mut editor, _) = editor_with("a", 80, 24);
-        let effects = keys(&mut editor, ":normal :!true\r<CR>");
+        let effects = keys(&mut editor, ":normal :!true<C-v><CR><CR>");
         assert!(!effects.iter().any(|e| matches!(e, Effect::RunShell(_))));
-        assert!(message_text(&editor).contains("inside :global or :normal"));
+        assert!(
+            message_text(&editor).contains("inside :global or :normal"),
+            "{}",
+            message_text(&editor)
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::core::event::{
     WriteFailure, WriteRequest,
 };
 use crate::core::location::{EnvId, EnvPath, Location};
+use crate::core::tree::TreeOperation;
 use crate::env::{EnvHandle, EnvResolver, FileKind};
 use crate::persist::SkipList;
 
@@ -83,10 +84,34 @@ pub enum FileRequest {
         /// The configuration file, in the local environment.
         path: EnvPath,
     },
+    /// Read a theme file (`:colorscheme`).
+    LoadTheme {
+        /// The theme's name.
+        name: String,
+        /// The file, in the local environment.
+        path: EnvPath,
+    },
     /// List a directory, for completion.
     ListDirectory {
         /// The request's id.
         id: u64,
+        /// The directory.
+        location: Location,
+    },
+    /// List a directory and read its `.gitignore`, for the file tree.
+    ListTree {
+        /// The directory.
+        location: Location,
+    },
+    /// Create, rename, remove, or copy files for the file tree.
+    TreeOperation(TreeOperation),
+    /// Watch a directory the file tree shows expanded.
+    WatchDirectory {
+        /// The directory.
+        location: Location,
+    },
+    /// Stop watching a directory.
+    UnwatchDirectory {
         /// The directory.
         location: Location,
     },
@@ -138,6 +163,7 @@ pub async fn run(
     // The targets of watched files reached through links, found by tasks.
     let (targets_tx, mut targets) = mpsc::channel::<(BufferId, PathBuf, PathBuf)>(TARGET_QUEUE);
     let mut touched: HashSet<BufferId> = HashSet::new();
+    let mut touched_dirs: HashSet<PathBuf> = HashSet::new();
     let mut report_at: Option<tokio::time::Instant> = None;
     loop {
         let quiet = async {
@@ -168,6 +194,18 @@ pub async fn run(
                         watches.unwatch(buffer);
                         touched.remove(&buffer);
                     }
+                    FileRequest::WatchDirectory { location } => {
+                        if location.env == EnvId::Local {
+                            watches.watch_directory(location.path.to_local());
+                        }
+                    }
+                    FileRequest::UnwatchDirectory { location } => {
+                        if location.env == EnvId::Local {
+                            let dir = location.path.to_local();
+                            watches.unwatch_directory(&dir);
+                            touched_dirs.remove(&dir);
+                        }
+                    }
                     other => {
                         let results = results.clone();
                         let envs = Arc::clone(&envs);
@@ -189,11 +227,14 @@ pub async fn run(
             }
             Some(event) = activity.recv() => {
                 let mut affected = watches.affected(&event);
+                let mut dirs = watches.affected_directories(&event);
                 if watches.take_lost() {
                     affected.extend(watches.affected(&Activity::Lost));
+                    dirs.extend(watches.affected_directories(&Activity::Lost));
                 }
-                if !affected.is_empty() {
+                if !affected.is_empty() || !dirs.is_empty() {
                     touched.extend(affected);
+                    touched_dirs.extend(dirs);
                     report_at = Some(tokio::time::Instant::now() + DEBOUNCE);
                 }
             }
@@ -206,7 +247,16 @@ pub async fn run(
                         .try_send(ServiceMessage::FileTouched { buffer })
                         .is_err()
                 });
-                if !touched.is_empty() {
+                touched_dirs.retain(|dir| {
+                    let Ok(path) = EnvPath::from_local(dir) else {
+                        return false;
+                    };
+                    let location = Location::local(path);
+                    results
+                        .try_send(ServiceMessage::DirectoryChanged { location })
+                        .is_err()
+                });
+                if !touched.is_empty() || !touched_dirs.is_empty() {
                     report_at = Some(tokio::time::Instant::now() + DEBOUNCE);
                 }
             }
@@ -307,14 +357,49 @@ async fn serve(
             for error in &errors {
                 tracing::warn!(%error, "configuration error");
             }
-            Some(ServiceMessage::ConfigLoaded(ConfigUpdate {
+            Some(ServiceMessage::ConfigLoaded(Box::new(ConfigUpdate {
                 options: config.editor_options,
                 leader: config.leader,
                 mappings: config.mappings,
+                presentation: config.presentation,
                 errors: errors.iter().map(ToString::to_string).collect(),
-            }))
+            })))
         }
-        FileRequest::Watch { .. } | FileRequest::Unwatch { .. } => None,
+        FileRequest::LoadTheme { name, path } => {
+            let result = match envs.resolve(EnvId::Local) {
+                Some(env) => crate::config::read_theme(&env, &path).await,
+                None => Ok(None),
+            };
+            Some(ServiceMessage::ThemeLoaded {
+                name,
+                path: path.to_string(),
+                result,
+            })
+        }
+        FileRequest::ListTree { location } => {
+            let result = match envs.resolve(location.env) {
+                Some(env) => super::tree::list_tree(&env, &location.path).await,
+                None => Err(format!("{} cannot be reached", location.path)),
+            };
+            Some(ServiceMessage::TreeListed { location, result })
+        }
+        FileRequest::TreeOperation(operation) => {
+            let env = match &operation {
+                TreeOperation::Create { location, .. } | TreeOperation::Remove { location, .. } => {
+                    location.env
+                }
+                TreeOperation::Rename { from, .. } | TreeOperation::Copy { from, .. } => from.env,
+            };
+            let result = match envs.resolve(env) {
+                Some(env) => super::tree::run_operation(&env, &operation).await,
+                None => Err("the files cannot be reached".to_string()),
+            };
+            Some(ServiceMessage::TreeOperationDone { operation, result })
+        }
+        FileRequest::Watch { .. }
+        | FileRequest::Unwatch { .. }
+        | FileRequest::WatchDirectory { .. }
+        | FileRequest::UnwatchDirectory { .. } => None,
     }
 }
 

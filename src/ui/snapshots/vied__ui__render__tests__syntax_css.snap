@@ -1,0 +1,27 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+/* layout */                            
+body > .main {                          
+  color: #ff0000;                       
+  margin: 0 auto;                       
+}                                       
+~                                       
+ NORMAL /s.css  css  1,1            All 
+"/s.css" 5L, 65B                        
+cursor: 0,0
+aaaaaaaaaaaa............................
+bbbb.c.bdddd.b..........................
+..dddddb.bbbbbbbb.......................
+..ddddddb.e.....b.......................
+b.......................................
+a.......................................
+ffffffffffffffffffffffffffffffffffffffff
+........................................
+a: fg Blue bg Reset NONE
+b: fg Magenta bg Reset NONE
+c: fg Yellow bg Reset NONE
+d: fg Cyan bg Reset NONE
+e: fg Red bg Reset NONE
+f: fg Reset bg Reset BOLD | REVERSED

@@ -48,6 +48,8 @@ pub struct Watches {
     /// Each buffer's file as given, then its target if it is reached through a link.
     files: HashMap<BufferId, Vec<PathBuf>>,
     dirs: HashMap<PathBuf, usize>,
+    /// The directories the file tree shows expanded, each with its number of watches.
+    trees: HashMap<PathBuf, usize>,
 }
 
 impl Watches {
@@ -66,6 +68,7 @@ impl Watches {
                 lost: Arc::new(AtomicBool::new(false)),
                 files: HashMap::new(),
                 dirs: HashMap::new(),
+                trees: HashMap::new(),
             },
             rx,
         )
@@ -96,6 +99,11 @@ impl Watches {
         let Some(dir) = file.parent().map(Path::to_path_buf) else {
             return false;
         };
+        self.watch_dir(dir)
+    }
+
+    /// Adds a watch of `dir`, returning `false` if it could not be watched.
+    fn watch_dir(&mut self, dir: PathBuf) -> bool {
         let count = self.dirs.get(&dir).copied().unwrap_or(0);
         if count == 0 {
             let Some(watcher) = self.watcher() else {
@@ -114,6 +122,10 @@ impl Watches {
         let Some(dir) = file.parent().map(Path::to_path_buf) else {
             return;
         };
+        self.unwatch_dir(dir);
+    }
+
+    fn unwatch_dir(&mut self, dir: PathBuf) {
         match self.dirs.get(&dir).copied() {
             Some(1) => {
                 self.dirs.remove(&dir);
@@ -157,6 +169,43 @@ impl Watches {
         };
         for path in &paths {
             self.unwatch_dir_of(path);
+        }
+    }
+
+    /// Watches a directory the file tree shows expanded; each call needs an
+    /// [`Watches::unwatch_directory`].
+    pub fn watch_directory(&mut self, dir: PathBuf) {
+        if self.watch_dir(dir.clone()) {
+            *self.trees.entry(dir).or_insert(0) += 1;
+        }
+    }
+
+    /// Stops one watch of a directory of the file tree.
+    pub fn unwatch_directory(&mut self, dir: &Path) {
+        match self.trees.get(dir).copied() {
+            Some(1) => {
+                self.trees.remove(dir);
+            }
+            Some(n) => {
+                self.trees.insert(dir.to_path_buf(), n - 1);
+            }
+            None => return,
+        }
+        self.unwatch_dir(dir.to_path_buf());
+    }
+
+    /// Returns the directories of the file tree whose entries `activity` concerns: those
+    /// holding a changed path, and changed paths that are such directories themselves.
+    #[must_use]
+    pub fn affected_directories(&self, activity: &Activity) -> HashSet<PathBuf> {
+        match activity {
+            Activity::Lost => self.trees.keys().cloned().collect(),
+            Activity::Paths(changed) => changed
+                .iter()
+                .flat_map(|path| [path.parent().map(Path::to_path_buf), Some(path.clone())])
+                .flatten()
+                .filter(|dir| self.trees.contains_key(dir))
+                .collect(),
         }
     }
 
@@ -228,6 +277,31 @@ mod tests {
         assert!(watches.affected(&unrelated).is_empty());
         watches.unwatch(buffer);
         assert!(watches.affected(&Activity::Lost).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_file_created_in_a_watched_directory_is_reported()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let (mut watches, mut rx) = Watches::new();
+        watches.watch_directory(root.clone());
+        std::fs::write(root.join("new.txt"), "x")?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let activity = tokio::time::timeout_at(deadline, rx.recv())
+                .await?
+                .ok_or("the watcher stopped")?;
+            if watches.affected_directories(&activity).contains(&root) {
+                break;
+            }
+        }
+        let unrelated = Activity::Paths(vec![PathBuf::from("/elsewhere/x")]);
+        assert!(watches.affected_directories(&unrelated).is_empty());
+        watches.unwatch_directory(&root);
+        assert!(watches.affected_directories(&Activity::Lost).is_empty());
+        assert!(watches.dirs.is_empty(), "the watch is gone");
         Ok(())
     }
 

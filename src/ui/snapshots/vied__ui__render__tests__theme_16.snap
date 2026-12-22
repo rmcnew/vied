@@ -1,0 +1,21 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+// entry                      
+fn main() {                   
+    let s = "hi";             
+ NORMAL /t.rs   rust  1,1 Top 
+"/t.rs" 4L, 40B               
+cursor: 0,0
+aaaaaaaa......................
+bb.ccccdd.d...................
+....bbb.....eeeed.............
+ffffffffffffffffffffffffffffff
+..............................
+a: fg Blue bg Reset NONE
+b: fg Yellow bg Reset NONE
+c: fg Cyan bg Reset NONE
+d: fg Magenta bg Reset NONE
+e: fg Red bg Reset NONE
+f: fg Reset bg Reset BOLD | REVERSED

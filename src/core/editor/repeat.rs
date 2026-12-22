@@ -146,7 +146,8 @@ impl Typeahead {
         }
     }
 
-    /// The first queued keys that mappings may apply to, simplified, at most `max` of them;
+    /// The first queued keys that mappings may apply to, [canonical](KeyInput::canonical), at
+    /// most `max` of them;
     /// and whether something other than the end of the queue stopped them (a key that may
     /// not be mapped, a paste, or `max`), so that no more keys can follow them.
     pub(super) fn mappable_keys(&self, max: usize) -> (Vec<KeyInput>, bool) {
@@ -155,11 +156,11 @@ impl Typeahead {
             if keys.len() >= max || !stuffed.remap {
                 return (keys, true);
             }
-            keys.push(stuffed.key.simplified());
+            keys.push(stuffed.key.canonical());
         }
         for typed in &self.typed {
             match typed {
-                Typed::Key(key) if keys.len() < max => keys.push(key.simplified()),
+                Typed::Key(key) if keys.len() < max => keys.push(key.canonical()),
                 _ => return (keys, true),
             }
         }

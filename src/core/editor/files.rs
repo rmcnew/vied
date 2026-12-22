@@ -152,6 +152,13 @@ pub(super) enum PromptPurpose {
         /// The commands after it on the line.
         next: Option<String>,
     },
+    /// `d` in the file tree: keep the file or directory, or delete it.
+    TreeDelete {
+        /// What to delete.
+        location: Location,
+        /// It is a directory, deleted with everything in it.
+        directory: bool,
+    },
 }
 
 impl Editor {
@@ -203,6 +210,10 @@ impl Editor {
                 source,
                 next,
             } => self.backwards_range_answered(picked == 1, *command, range, &source, next),
+            PromptPurpose::TreeDelete {
+                location,
+                directory,
+            } => self.tree_delete_answered(location, directory, picked),
         }
     }
 
@@ -427,6 +438,10 @@ impl Editor {
             } else {
                 self.update_file_registers();
             }
+        }
+        // A buffer that got a name gets a file type, as Vim's `:saveas` and `:w {file}` do.
+        if !had_name || rename {
+            self.detect_filetype_if_unset(buffer);
         }
         let binary = self
             .buffers
@@ -906,6 +921,7 @@ impl Editor {
                 buf.undo_tree_mut().mark_saved();
             }
         } else if let Some(buf) = self.buffers.get_mut(buffer) {
+            // The text is replaced wholesale; file_loaded() starts its highlighting again.
             buf.set_loaded(file.text, file.metadata, now);
             if current {
                 self.line_undo = None;
@@ -936,6 +952,29 @@ impl Editor {
         encoding: Option<Encoding>,
         binary: Option<bool>,
     ) {
+        let target = match file {
+            Some(name) => match self.resolve_file(name) {
+                Some(location) => Some(location),
+                None => return,
+            },
+            None => None,
+        };
+        self.edit_target(force, target, encoding, binary);
+    }
+
+    /// `:e {file}` for a file already found, as the file tree and the picker open files.
+    pub(super) fn edit_location(&mut self, location: Location) {
+        self.edit_target(false, Some(location), None, None);
+    }
+
+    /// `:e` of `target`, or of the current file again without one.
+    fn edit_target(
+        &mut self,
+        force: bool,
+        target: Option<Location>,
+        encoding: Option<Encoding>,
+        binary: Option<bool>,
+    ) {
         let read = |buffer| {
             (encoding.is_some() || binary.is_some()).then_some(ReadOptions {
                 buffer,
@@ -944,13 +983,6 @@ impl Editor {
             })
         };
         let current = self.window.buffer();
-        let target = match file {
-            Some(name) => match self.resolve_file(name) {
-                Some(location) => Some(location),
-                None => return,
-            },
-            None => None,
-        };
         let Some(buf) = self.buffers.get(current) else {
             return;
         };
@@ -1181,7 +1213,7 @@ mod tests {
     }
 
     fn message(editor: &Editor) -> &str {
-        editor.message().map_or("", |m| m.text())
+        super::super::tests::message_text(editor)
     }
 
     fn text(editor: &Editor) -> String {
@@ -1555,10 +1587,12 @@ mod tests {
                 "{}",
                 message(&editor)
             );
-            assert_eq!(
-                editor.message().map(Message::kind),
-                Some(MessageKind::Error)
-            );
+            // A message too long for the command line is shown in the output view.
+            let kind = editor.message().map(Message::kind).or_else(|| {
+                let output = editor.output()?;
+                output.visible(usize::MAX).last().map(|(kind, _)| kind)
+            });
+            assert_eq!(kind, Some(MessageKind::Error));
         }
     }
 

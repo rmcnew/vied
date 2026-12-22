@@ -108,6 +108,13 @@ impl NormalParser {
         !self.typed.is_empty()
     }
 
+    /// Returns `true` while `r` waits for its character, when Vim shows the cursor as in
+    /// Replace mode.
+    #[must_use]
+    pub fn replacing_char(&self) -> bool {
+        self.state == State::ReplaceChar
+    }
+
     /// Returns `true` while an operator waits for its motion.
     #[must_use]
     pub fn operator_pending(&self) -> bool {

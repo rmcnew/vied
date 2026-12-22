@@ -131,9 +131,56 @@ pub(super) fn editor_with_files(config: EditorConfig, names: &[&str]) -> Editor 
     editor
 }
 
+/// Runs the parse jobs among `effects` as the syntax worker would, gives the editor their
+/// results, and does the same for the jobs those lead to; returns the other effects.
+pub(super) fn run_parses(editor: &mut Editor, effects: Vec<Effect>) -> Vec<Effect> {
+    let mut parsers = crate::core::syntax::Parsers::default();
+    let mut pending = effects;
+    let mut others = Vec::new();
+    while let Some(effect) = pending.pop() {
+        let Effect::Parse(job) = effect else {
+            others.push(effect);
+            continue;
+        };
+        let tree = crate::core::syntax::parse(
+            &mut parsers,
+            &job.text,
+            job.grammar,
+            job.tree.as_ref(),
+            &job.languages,
+            &mut || false,
+        )
+        .map_err(|_| crate::core::syntax::ParseFailure::Stale);
+        let result = crate::core::syntax::SyntaxResult {
+            buffer: job.buffer,
+            generation: job.generation,
+            revision: job.revision,
+            tree,
+        };
+        pending.extend(editor.handle(Event::Service(ServiceMessage::Parsed(Box::new(result)))));
+    }
+    others
+}
+
 /// The text of the message shown, or an empty string.
 pub(super) fn message_text(editor: &Editor) -> &str {
-    editor.message().map_or("", |m| m.text())
+    match editor.message() {
+        Some(message) => message.text(),
+        None => editor
+            .output()
+            .and_then(|output| output.lines().last())
+            .unwrap_or(""),
+    }
+}
+
+/// Returns the message shown: on the command line, or in the output view when it is too
+/// long for the command line.
+pub(super) fn shown_message(editor: &Editor) -> Option<String> {
+    editor.message().map(|m| m.text().to_string()).or_else(|| {
+        editor
+            .output()
+            .map(|o| o.lines().collect::<Vec<_>>().join("\n"))
+    })
 }
 
 /// Runs ex command `command` and returns what it printed: the lines of output, or the
@@ -141,7 +188,7 @@ pub(super) fn message_text(editor: &Editor) -> &str {
 pub(super) fn printed(editor: &mut Editor, command: &str) -> Vec<String> {
     run(editor, &format!(":{command}<CR>"));
     let lines = match editor.output() {
-        Some(output) => output.lines().to_vec(),
+        Some(output) => output.lines().map(str::to_string).collect(),
         None => vec![message_text(editor).to_string()],
     };
     if editor.output().is_some() {
@@ -685,7 +732,7 @@ mod m1 {
     }
 
     fn message(editor: &Editor) -> Option<String> {
-        editor.message().map(|m| m.text().to_string())
+        shown_message(editor)
     }
 
     fn resumes(effects: &[Effect]) -> bool {

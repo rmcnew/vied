@@ -1,0 +1,24 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+Add a feature                           
+                                        
+The body explains it.                   
+# Please enter the commit message       
+# On branch main                        
+~                                       
+ /COMMIT_EDITMSG     1,1            All 
+"/COMMIT_EDITMSG" 5L, 87B               
+cursor: 0,0
+aaaaaaaaaaaaa...........................
+........................................
+........................................
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.......
+bb......................................
+b.......................................
+cccccccccccccccccccccccccccccccccccccccc
+........................................
+a: fg Magenta bg Reset BOLD
+b: fg Blue bg Reset NONE
+c: fg Reset bg Reset BOLD | REVERSED

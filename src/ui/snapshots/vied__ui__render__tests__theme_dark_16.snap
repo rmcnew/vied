@@ -1,0 +1,20 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+// entry                      
+fn main() {                   
+    let s = "hi";             
+ NORMAL /t.rs   rust  1,1 Top 
+"/t.rs" 4L, 40B               
+cursor: 0,0
+aaaaaaaabbbbbbbbbbbbbbbbbbbbbb
+bbbccccddbdbbbbbbbbbbbbbbbbbbb
+bbbbbbbbbbbbdddddbbbbbbbbbbbbb
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+a: fg DarkGray bg Black ITALIC
+b: fg Gray bg Black NONE
+c: fg Cyan bg Black NONE
+d: fg DarkGray bg Black NONE
+e: fg Gray bg Black BOLD

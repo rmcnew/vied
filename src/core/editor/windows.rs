@@ -15,7 +15,7 @@ use crate::core::layout::{
     ClosePreference, Direction, Layout, SizeOptions, SplitRequest, StatusLines, Window, WindowArea,
     WindowId,
 };
-use crate::core::location::EnvPath;
+use crate::core::location::{EnvPath, Location};
 use crate::core::options::{OptionContext, OptionId};
 use crate::core::text::{Bias, ByteCol, ChangeSet, LineIdx, Position};
 
@@ -37,6 +37,8 @@ pub(super) struct TabPage {
     pub(super) windows: BTreeMap<WindowId, Window>,
     /// The tab page's own working directory (`:help :tcd`).
     pub(super) cwd: Option<EnvPath>,
+    /// The buffer of the tab page's file tree, once it has one.
+    pub(super) tree: Option<BufferId>,
 }
 
 impl TabPage {
@@ -47,6 +49,7 @@ impl TabPage {
             previous: None,
             windows: BTreeMap::new(),
             cwd: None,
+            tree: None,
         }
     }
 }
@@ -197,9 +200,15 @@ impl Editor {
     /// `home_replace()`), or `[No Name]`.
     #[must_use]
     pub fn buffer_name(&self, buffer: &Buffer) -> String {
-        let Some(location) = buffer.location() else {
-            return buffer.display_name();
-        };
+        match buffer.location() {
+            Some(location) => self.location_name(location),
+            None => buffer.display_name(),
+        }
+    }
+
+    /// A file's name as [`Editor::buffer_name`] shows it.
+    #[must_use]
+    pub fn location_name(&self, location: &Location) -> String {
         let path = location.path.as_bytes();
         let under = |dir: Option<&EnvPath>| {
             let dir = dir?.as_bytes();
@@ -329,12 +338,30 @@ impl Editor {
         for area in self.tab.layout.areas(status) {
             let id = area.window;
             self.with_window(id, |editor| {
-                editor.window.resize(area.width, area.height);
+                // The text gets what the gutter leaves, but at least one column.
+                let gutter = editor.gutter(&editor.window).width();
+                let width = area.width.saturating_sub(gutter).max(1);
+                editor.window.resize(width, area.height);
                 editor.clamp_cursor_of_window();
                 editor.scroll_to_cursor();
             });
         }
         self.redraw = true;
+    }
+
+    /// Lays the windows out again when a gutter changed width: the number column grows with
+    /// the number of lines, and the sign column comes and goes with the signs.
+    pub(super) fn fit_gutters(&mut self) {
+        let status = self.status_lines();
+        let changed = self.tab.layout.areas(status).into_iter().any(|area| {
+            self.window_by_id(area.window).is_some_and(|window| {
+                let gutter = self.gutter(window).width();
+                window.width() != area.width.saturating_sub(gutter).max(1)
+            })
+        });
+        if changed {
+            self.layout();
+        }
     }
 
     /// Returns the windows of the current tab page as the screen shows them.
@@ -505,7 +532,7 @@ impl Editor {
     /// Keeps the current window's cursor and top line inside its buffer, whatever the mode:
     /// for windows that are not current, whose cursors edits elsewhere may have left at the
     /// end of a line.
-    fn clamp_cursor_of_window(&mut self) {
+    pub(super) fn clamp_cursor_of_window(&mut self) {
         let last = self.text().map_or(0, |t| t.last_line().get());
         if self.window.top_line().get() > last {
             self.window.set_top_line(LineIdx::new(last));
@@ -723,7 +750,8 @@ impl Editor {
                     .tab
                     .layout
                     .split_edge(id, direction, at_end, size, sizes.status);
-                if result.is_ok() && request.equalize {
+                // A size given keeps the others as they are (Vim's win_split_ins()).
+                if result.is_ok() && request.equalize && size.is_none() {
                     self.tab.layout.equalize_around(Some(direction), id, sizes);
                 }
                 result
@@ -745,9 +773,15 @@ impl Editor {
     /// last window of a tab page closes the tab page. Returns `false`, closing nothing, if it
     /// is the last window of the last tab page.
     pub(super) fn close_window(&mut self, id: WindowId, leave: Leave) -> bool {
+        // Closing the file tree's window hides the tree in every tab page.
+        let closes_tree =
+            self.tab.tree.is_some() && self.window_by_id(id).map(Window::buffer) == self.tab.tree;
         if self.tab.layout.len() == 1 {
             if self.other_tabs.is_empty() {
                 return false;
+            }
+            if closes_tree {
+                self.tree_shown = false;
             }
             let buffer = self.window.buffer();
             self.leave_closing_window();
@@ -763,6 +797,9 @@ impl Editor {
         let Ok(removed) = self.tab.layout.remove(id, prefer, sizes.status) else {
             return false;
         };
+        if closes_tree {
+            self.tree_shown = false;
+        }
         let closed_current = id == self.tab.current;
         let buffer = if closed_current {
             self.leave_closing_window();
@@ -948,6 +985,7 @@ impl Editor {
         self.tab_index = index;
         self.layout();
         self.entered_window();
+        self.sync_tree_panel();
     }
 
     /// Opens a new tab page at `index` (from 0) with one window, a copy of the current one
@@ -970,6 +1008,7 @@ impl Editor {
             .insert(self.tab_index.min(self.other_tabs.len()), old);
         self.tab_index = index;
         self.layout();
+        self.sync_tree_panel();
     }
 
     /// Takes the current tab page away and makes another current: the one after it, or the
@@ -997,6 +1036,7 @@ impl Editor {
         self.tab_index = index;
         self.layout();
         self.entered_window();
+        self.sync_tree_panel();
         buffers
     }
 

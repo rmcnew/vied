@@ -19,6 +19,7 @@ pub use grapheme::{
     Graphemes, is_grapheme_boundary, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub use layout::{
-    LineCells, byte_col_at, cell_at, display_col_of, first_non_blank, line_width, wrapped_rows,
+    CellHit, LineCells, byte_col_at, cell_at, cell_hit, display_col_of, first_non_blank,
+    line_width, wrapped_rows,
 };
 pub use rope::{Text, TextError};

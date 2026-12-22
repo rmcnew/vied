@@ -1,0 +1,27 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+package app;                            
+// entry                                
+public class Main {                     
+  static int n = 42;                    
+  void run() { return; }                
+}                                       
+ NORMAL /Main.java   1,1            All 
+"/Main.java" 6L, 89B                    
+cursor: 0,0
+aaaaaaa.................................
+bbbbbbbb................................
+aaaaaa.aaaaa.cccc.......................
+..aaaaaa.ccc.....dd.....................
+..cccc.eee.....aaaaaa...................
+........................................
+ffffffffffffffffffffffffffffffffffffffff
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Blue bg Reset NONE
+c: fg Green bg Reset NONE
+d: fg Red bg Reset NONE
+e: fg Cyan bg Reset NONE
+f: fg Reset bg Reset BOLD | REVERSED

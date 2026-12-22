@@ -857,7 +857,7 @@ mod tests {
     }
 
     fn message(editor: &Editor) -> Option<String> {
-        editor.message().map(|m| m.text().to_string())
+        super::super::tests::shown_message(editor)
     }
 
     fn cursor(editor: &Editor) -> (usize, usize) {

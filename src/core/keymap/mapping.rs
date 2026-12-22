@@ -5,8 +5,13 @@
 //! after the sequence itself, so the map answers what a trie would: whether the keys typed so
 //! far are a mapping, and whether a longer mapping could still follow.
 //!
-//! Keys are compared [simplified](KeyInput::simplified), as Vim compares them on a terminal
-//! without keyboard enhancements: a mapping of `<C-i>` is also a mapping of `<Tab>`.
+//! Left-hand sides are kept [canonical](KeyInput::canonical): `<C-i>`, `<C-m>`, and `<C-[>`
+//! stay apart from `<Tab>`, `<CR>`, and `<Esc>`, which a terminal with the kitty keyboard
+//! protocol sends differently. A second index holds every mapping by its
+//! [simplified](KeyInput::simplified) keys, as Vim compares them on a terminal without
+//! keyboard enhancements. Typed keys that are told apart are looked up as they are first; when
+//! no mapping takes them, they are looked up simplified, so that a mapping of `<C-i>` also
+//! maps `<Tab>` unless `<Tab>` has its own.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -198,11 +203,38 @@ pub enum NamedAction {
     ConfigEdit,
     /// `config.reload`: reads the configuration again, as `:Config reload` does.
     ConfigReload,
+    /// `tree.toggle`: opens or closes the file tree, as `:Tree toggle` does.
+    TreeToggle,
+    /// `tree.reveal`: shows the current file in the file tree, as `:Tree reveal` does.
+    TreeReveal,
+    /// `picker.files`: picks a file below the working directory, as `:Pick files` does.
+    PickerFiles,
+    /// `picker.buffers`: picks a buffer, as `:Pick buffers` does.
+    PickerBuffers,
+    /// `picker.recent`: picks a file opened recently, as `:Pick recent` does.
+    PickerRecent,
+    /// `picker.grep`: picks a line containing the query, as `:Pick grep` does.
+    PickerGrep,
+    /// `picker.commands`: picks an ex command or an action, as `:Pick commands` does.
+    PickerCommands,
+    /// `picker.help`: picks a help tag, as `:Pick help` does.
+    PickerHelp,
 }
 
 impl NamedAction {
     /// Every action.
-    pub const ALL: &'static [Self] = &[Self::ConfigEdit, Self::ConfigReload];
+    pub const ALL: &'static [Self] = &[
+        Self::ConfigEdit,
+        Self::ConfigReload,
+        Self::TreeToggle,
+        Self::TreeReveal,
+        Self::PickerFiles,
+        Self::PickerBuffers,
+        Self::PickerRecent,
+        Self::PickerGrep,
+        Self::PickerCommands,
+        Self::PickerHelp,
+    ];
 
     /// The name configuration uses for the action.
     #[must_use]
@@ -210,6 +242,14 @@ impl NamedAction {
         match self {
             Self::ConfigEdit => "config.edit",
             Self::ConfigReload => "config.reload",
+            Self::TreeToggle => "tree.toggle",
+            Self::TreeReveal => "tree.reveal",
+            Self::PickerFiles => "picker.files",
+            Self::PickerBuffers => "picker.buffers",
+            Self::PickerRecent => "picker.recent",
+            Self::PickerGrep => "picker.grep",
+            Self::PickerCommands => "picker.commands",
+            Self::PickerHelp => "picker.help",
         }
     }
 
@@ -252,6 +292,8 @@ pub enum MapOrigin {
     Command,
     /// A `[keymap.<mode>]` section of the configuration, replaced when it is read again.
     Config,
+    /// vied's default mappings (design Appendix A), defined again when the leader changes.
+    Default,
 }
 
 /// A mapping to define (`:help :map`).
@@ -513,8 +555,12 @@ pub enum MapLookup<'a> {
 pub struct Keymaps {
     mappings: Vec<Mapping>,
     next_serial: u64,
-    /// Per mode: each left-hand side and the index of its mapping.
+    /// Per mode: each simplified left-hand side and the index of its mapping. Where two
+    /// mappings simplify to the same keys, the one written that way wins, else the newest.
     index: [BTreeMap<Vec<KeyInput>, usize>; 6],
+    /// Per mode: the left-hand sides with a key that only keyboard enhancements tell apart,
+    /// as written, and the index of their mapping.
+    exact: [BTreeMap<Vec<KeyInput>, usize>; 6],
     /// Per mode: the length of the longest left-hand side.
     longest: [usize; 6],
 }
@@ -540,14 +586,12 @@ impl Keymaps {
             unique,
             origin,
         } = definition;
-        let lhs: Vec<KeyInput> = lhs.into_iter().map(KeyInput::simplified).collect();
+        let lhs: Vec<KeyInput> = lhs.into_iter().map(KeyInput::canonical).collect();
         if lhs.is_empty() || lhs.len() > MAX_LHS || modes.is_empty() {
             return Err(MapError::InvalidArgument);
         }
         let rhs = match rhs {
-            MapRhs::Keys(keys) => {
-                MapRhs::Keys(keys.into_iter().map(KeyInput::simplified).collect())
-            }
+            MapRhs::Keys(keys) => MapRhs::Keys(keys.into_iter().map(KeyInput::canonical).collect()),
             action @ MapRhs::Action(_) => action,
         };
         if unique
@@ -602,14 +646,17 @@ impl Keymaps {
     /// Returns [`MapError::NoSuchMapping`] if no mapping in `modes` matches.
     #[cfg_attr(test, test_ensures(self.is_consistent(), "the index matches the mappings"))]
     pub fn unmap(&mut self, modes: ModeSet, lhs: &[KeyInput]) -> Result<(), MapError> {
-        let lhs: Vec<KeyInput> = lhs.iter().map(|k| k.simplified()).collect();
+        let lhs: Vec<KeyInput> = lhs.iter().map(|k| k.canonical()).collect();
+        let simplified = simplify(&lhs);
         let mut found = false;
-        for by_rhs in [false, true] {
+        // The keys as written first, then simplified (`:unmap <Tab>` removes a mapping of
+        // `<C-i>` when `<Tab>` has none), then the right-hand sides.
+        for pass in 0..3 {
             for mapping in &mut self.mappings {
-                let matches = if by_rhs {
-                    matches!(&mapping.rhs, MapRhs::Keys(keys) if *keys == lhs)
-                } else {
-                    mapping.lhs == lhs
+                let matches = match pass {
+                    0 => mapping.lhs == lhs,
+                    1 => simplify(&mapping.lhs) == simplified,
+                    _ => matches!(&mapping.rhs, MapRhs::Keys(keys) if *keys == lhs),
                 };
                 if matches && mapping.modes.intersects(modes) {
                     mapping.modes = mapping.modes.difference(modes);
@@ -648,11 +695,11 @@ impl Keymaps {
     /// Vim lists them: by the first byte of the left-hand side, the latest first.
     #[must_use]
     pub fn list(&self, modes: ModeSet, prefix: &[KeyInput]) -> Vec<&Mapping> {
-        let prefix: Vec<KeyInput> = prefix.iter().map(|k| k.simplified()).collect();
+        let prefix = simplify(prefix);
         let mut found: Vec<&Mapping> = self
             .mappings
             .iter()
-            .filter(|m| m.modes.intersects(modes) && m.lhs.starts_with(&prefix))
+            .filter(|m| m.modes.intersects(modes) && simplify(&m.lhs).starts_with(&prefix))
             .collect();
         found.sort_by_key(|m| (m.group(), Reverse(m.serial)));
         found
@@ -672,36 +719,57 @@ impl Keymaps {
     }
 
     /// Finds what the keys at the front of the typeahead mean in `mode` (Vim's
-    /// `handle_mapping()`). `keys` are the keys that may be mapped, simplified; `complete` says
+    /// `handle_mapping()`). `keys` are the keys that may be mapped,
+    /// [canonical](KeyInput::canonical); `complete` says
     /// that no more keys can follow them, because a key that may not be mapped comes next, or
     /// the wait for one timed out. The longest mapping that the keys start with applies, unless
     /// a longer one could still follow and the mapping was not defined `<nowait>`.
     ///
     /// # Panics
     ///
-    /// Panics in debug and test builds if a key in `keys` is not simplified (contract
-    /// violation). In release builds the violation is logged and the keys are simplified
+    /// Panics in debug and test builds if a key in `keys` is not canonical (contract
+    /// violation). In release builds the violation is logged and the keys are made canonical
     /// here.
     #[must_use]
     #[requires(
-        keys.iter().all(|k| *k == k.simplified()),
-        "keys looked up are simplified"
+        keys.iter().all(|k| *k == k.canonical()),
+        "keys looked up are canonical"
     )]
     pub fn lookup(&self, mode: MapMode, keys: &[KeyInput], complete: bool) -> MapLookup<'_> {
-        if keys.iter().any(|k| *k != k.simplified()) {
-            // Only a caller's mistake leads here: the editor simplifies the typeahead.
-            crate::core::violation::report("Keymaps::lookup", "keys looked up are simplified");
-            let simplified: Vec<KeyInput> = keys.iter().map(|k| k.simplified()).collect();
-            return self.lookup_simplified(mode, &simplified, complete);
+        if keys.iter().any(|k| *k != k.canonical()) {
+            // Only a caller's mistake leads here: the editor gives canonical keys.
+            crate::core::violation::report("Keymaps::lookup", "keys looked up are canonical");
+            let canonical: Vec<KeyInput> = keys.iter().map(|k| k.canonical()).collect();
+            return self.lookup_canonical(mode, &canonical, complete);
         }
-        self.lookup_simplified(mode, keys, complete)
+        self.lookup_canonical(mode, keys, complete)
     }
 
-    /// [`Keymaps::lookup`] for keys that are simplified.
-    fn lookup_simplified(&self, mode: MapMode, keys: &[KeyInput], complete: bool) -> MapLookup<'_> {
+    /// [`Keymaps::lookup`] for keys that are canonical: as they are among the mappings
+    /// written with keys only keyboard enhancements tell apart, then simplified among all.
+    fn lookup_canonical(&self, mode: MapMode, keys: &[KeyInput], complete: bool) -> MapLookup<'_> {
+        if keys.iter().any(|k| *k != k.simplified())
+            && let Some(exact) = self.exact.get(mode.index())
+        {
+            let found = self.lookup_in(exact, keys, complete);
+            if found != MapLookup::None {
+                return found;
+            }
+        }
         let Some(index) = self.index.get(mode.index()) else {
             return MapLookup::None;
         };
+        self.lookup_in(index, &simplify(keys), complete)
+    }
+
+    /// The longest mapping in `index` that `keys` start with, or whether a longer one could
+    /// still follow.
+    fn lookup_in(
+        &self,
+        index: &BTreeMap<Vec<KeyInput>, usize>,
+        keys: &[KeyInput],
+        complete: bool,
+    ) -> MapLookup<'_> {
         let mut full = None;
         let mut open = true;
         for len in 1..=keys.len() {
@@ -745,41 +813,79 @@ impl Keymaps {
     /// Drops mappings left with no mode and indexes the rest.
     fn rebuild(&mut self) {
         self.mappings.retain(|m| !m.modes.is_empty());
-        for (mode, (index, longest)) in MapMode::ALL
-            .iter()
-            .zip(self.index.iter_mut().zip(self.longest.iter_mut()))
-        {
+        let order = self.newest_first();
+        for (mode, ((index, exact), longest)) in MapMode::ALL.iter().zip(
+            self.index
+                .iter_mut()
+                .zip(self.exact.iter_mut())
+                .zip(self.longest.iter_mut()),
+        ) {
             index.clear();
+            exact.clear();
             *longest = 0;
-            for (i, mapping) in self.mappings.iter().enumerate() {
-                if mapping.modes.contains(*mode) {
-                    index.insert(mapping.lhs.clone(), i);
-                    *longest = (*longest).max(mapping.lhs.len());
+            // The newest first, so that an older mapping takes a simplified place only when
+            // its keys are written that way.
+            for &i in &order {
+                let Some(mapping) = self.mappings.get(i) else {
+                    continue;
+                };
+                if !mapping.modes.contains(*mode) {
+                    continue;
+                }
+                *longest = (*longest).max(mapping.lhs.len());
+                let simplified = simplify(&mapping.lhs);
+                if simplified == mapping.lhs {
+                    index.insert(simplified, i);
+                } else {
+                    exact.insert(mapping.lhs.clone(), i);
+                    index.entry(simplified).or_insert(i);
                 }
             }
         }
     }
 
-    /// Returns `true` if each mode's index lists exactly its mappings, each once.
+    /// Returns `true` if each mode's indexes reach exactly its mappings: each one written
+    /// with simplified keys under them in the simplified index, each other one under its keys
+    /// in the exact index, and every entry at a mapping of the mode with those keys.
     #[cfg(test)]
     fn is_consistent(&self) -> bool {
         MapMode::ALL.iter().all(|mode| {
-            let Some(index) = self.index.get(mode.index()) else {
+            let (Some(index), Some(exact)) =
+                (self.index.get(mode.index()), self.exact.get(mode.index()))
+            else {
                 return false;
             };
-            let count = self
+            let reached = self
                 .mappings
                 .iter()
-                .filter(|m| m.modes.contains(*mode))
-                .count();
-            count == index.len()
-                && index.iter().all(|(lhs, &i)| {
-                    self.mappings
-                        .get(i)
-                        .is_some_and(|m| m.lhs == *lhs && m.modes.contains(*mode))
-                })
+                .enumerate()
+                .filter(|(_, m)| m.modes.contains(*mode))
+                .all(|(i, m)| {
+                    let simplified = simplify(&m.lhs);
+                    if simplified == m.lhs {
+                        index.get(&simplified) == Some(&i)
+                    } else {
+                        exact.get(&m.lhs) == Some(&i) && index.contains_key(&simplified)
+                    }
+                });
+            let index_ok = index.iter().all(|(lhs, &i)| {
+                self.mappings
+                    .get(i)
+                    .is_some_and(|m| simplify(&m.lhs) == *lhs && m.modes.contains(*mode))
+            });
+            let exact_ok = exact.iter().all(|(lhs, &i)| {
+                self.mappings
+                    .get(i)
+                    .is_some_and(|m| m.lhs == *lhs && m.modes.contains(*mode))
+            });
+            reached && index_ok && exact_ok
         }) && self.mappings.iter().all(|m| !m.modes.is_empty())
     }
+}
+
+/// The keys [simplified](KeyInput::simplified).
+fn simplify(keys: &[KeyInput]) -> Vec<KeyInput> {
+    keys.iter().map(|k| k.simplified()).collect()
 }
 
 #[cfg(test)]
@@ -992,14 +1098,82 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_compared_simplified() {
+    fn keys_are_compared_simplified_when_nothing_tells_them_apart() {
         let mut keymaps = Keymaps::default();
         define(&mut keymaps, I, "<C-i>", "x", true);
         assert!(matches!(
             keymaps.lookup(MapMode::Insert, &[KeyInput::key(Key::Tab)], false),
             MapLookup::Match { len: 1, .. }
         ));
-        assert_eq!(listing(&keymaps, I), ["i  <Tab>         x"]);
+        let mut keymaps = Keymaps::default();
+        define(&mut keymaps, I, "<Tab>", "x", true);
+        // `<C-i>` from a terminal that tells it apart still finds the `<Tab>` mapping.
+        assert!(matches!(
+            keymaps.lookup(MapMode::Insert, &[KeyInput::ctrl('i')], false),
+            MapLookup::Match { len: 1, .. }
+        ));
+    }
+
+    fn rhs_of(found: MapLookup<'_>) -> String {
+        match found {
+            MapLookup::Match { mapping, .. } => match &mapping.rhs {
+                MapRhs::Keys(keys) => crate::core::keymap::format_keys(keys),
+                MapRhs::Action(action) => format!("{action:?}"),
+            },
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn keys_told_apart_by_the_terminal_have_their_own_mappings() {
+        let mut keymaps = Keymaps::default();
+        define(&mut keymaps, N, "<C-i>", "a", true);
+        define(&mut keymaps, N, "<Tab>", "b", true);
+        define(&mut keymaps, N, "<C-m>x", "c", true);
+        define(&mut keymaps, N, "<CR>", "d", true);
+        let tab = KeyInput::key(Key::Tab);
+        let enter = KeyInput::key(Key::Enter);
+        let (ctrl_i, ctrl_m, x) = (
+            KeyInput::ctrl('i'),
+            KeyInput::ctrl('m'),
+            KeyInput::char('x'),
+        );
+        assert_eq!(
+            rhs_of(keymaps.lookup(MapMode::Normal, &[ctrl_i], false)),
+            "a"
+        );
+        assert_eq!(rhs_of(keymaps.lookup(MapMode::Normal, &[tab], false)), "b");
+        assert_eq!(
+            rhs_of(keymaps.lookup(MapMode::Normal, &[ctrl_m, x], false)),
+            "c"
+        );
+        assert_eq!(
+            keymaps.lookup(MapMode::Normal, &[ctrl_m], false),
+            MapLookup::Wait
+        );
+        // No `<C-m>` mapping but a longer one: once nothing more can follow, `<CR>`'s.
+        assert_eq!(
+            rhs_of(keymaps.lookup(MapMode::Normal, &[ctrl_m], true)),
+            "d"
+        );
+        // `<CR>` waits, since `<C-m>x` is also `<CR>x` where keys are not told apart.
+        assert_eq!(
+            keymaps.lookup(MapMode::Normal, &[enter], false),
+            MapLookup::Wait
+        );
+        assert_eq!(rhs_of(keymaps.lookup(MapMode::Normal, &[enter], true)), "d");
+        // Removing one leaves the other.
+        keymaps.unmap(N, &[tab]).expect("mapped");
+        assert_eq!(
+            rhs_of(keymaps.lookup(MapMode::Normal, &[ctrl_i], false)),
+            "a"
+        );
+        assert_eq!(rhs_of(keymaps.lookup(MapMode::Normal, &[tab], false)), "a");
+        keymaps.unmap(N, &[tab]).expect("`<C-i>` maps `<Tab>` too");
+        assert_eq!(
+            keymaps.lookup(MapMode::Normal, &[ctrl_i], false),
+            MapLookup::None
+        );
     }
 
     #[test]
@@ -1007,12 +1181,12 @@ mod tests {
         not(debug_assertions),
         ignore = "contracts are checked only with debug assertions"
     )]
-    #[should_panic(expected = "keys looked up are simplified")]
-    fn lookup_requires_simplified_keys() {
-        // Finding M-12: `<C-i>` would never match the `<Tab>` mapping it stands for.
+    #[should_panic(expected = "keys looked up are canonical")]
+    fn lookup_requires_canonical_keys() {
+        // Finding M-12: a literal tab would never match the `<Tab>` mapping it stands for.
         let mut keymaps = Keymaps::default();
         define(&mut keymaps, I, "<Tab>", "x", true);
-        let _ = keymaps.lookup(MapMode::Insert, &[KeyInput::ctrl('i')], false);
+        let _ = keymaps.lookup(MapMode::Insert, &[KeyInput::char('\t')], false);
     }
 
     #[test]

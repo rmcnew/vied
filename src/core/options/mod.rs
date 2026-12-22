@@ -292,11 +292,17 @@ impl OptionDef {
                 }
             }
             (Rule::KeyedItems(allowed), OptionValue::StringList(items)) => {
-                match items.iter().find(|item| {
+                if let Some(bad) = items.iter().find(|item| {
                     item.split_once(':')
                         .is_none_or(|(key, _)| !allowed.contains(&key))
                 }) {
-                    Some(bad) => Err(invalid(format!("unknown item `{bad}`"))),
+                    return Err(invalid(format!("unknown item `{bad}`")));
+                }
+                match items.iter().find(|item| {
+                    item.split_once(':')
+                        .is_some_and(|(key, value)| !list_chars_fit(key, value))
+                }) {
+                    Some(bad) => Err(invalid(format!("wrong number of characters in `{bad}`"))),
                     None => Ok(()),
                 }
             }
@@ -320,6 +326,21 @@ impl OptionDef {
             _ => Ok(()),
         }
     }
+}
+
+/// Returns `true` if `value` holds as many characters as the 'listchars' item `key` takes,
+/// each a printable one that fills one column (`:help 'listchars'`): two or three for `tab`,
+/// one or more for `multispace` and `leadmultispace`, one for the others.
+fn list_chars_fit(key: &str, value: &str) -> bool {
+    let printable =
+        |c: char| !c.is_control() && unicode_width::UnicodeWidthChar::width(c) == Some(1);
+    let count = value.chars().count();
+    let counted = match key {
+        "tab" => count == 2 || count == 3,
+        "multispace" | "leadmultispace" => count >= 1,
+        _ => count == 1,
+    };
+    counted && value.chars().all(printable)
 }
 
 /// Splits a comma-separated option value; an empty string is an empty list.
@@ -394,6 +415,9 @@ options! {
     Clipboard { name: "clipboard", short: Some("cb"), kind: StringList, scope: Global,
         default: DefaultValue::Str(""), rule: Rule::Items(&["unnamed", "unnamedplus"]),
         description: "Use the system clipboard for the unnamed register." },
+    CommentString { name: "commentstring", short: Some("cms"), kind: String, scope: Buffer,
+        default: DefaultValue::Str("/* %s */"), rule: Rule::Any,
+        description: "Template for a comment; %s stands for the text." },
     CursorLine { name: "cursorline", short: Some("cul"), kind: Bool, scope: Window,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Highlight the line of the cursor." },
@@ -439,6 +463,9 @@ options! {
     HelpHeight { name: "helpheight", short: Some("hh"), kind: Number, scope: Global,
         default: DefaultValue::Number(20), rule: Rule::Range(0, i64::MAX),
         description: "Minimum height of a new help window; 0 sets none." },
+    FileType { name: "filetype", short: Some("ft"), kind: String, scope: Buffer,
+        default: DefaultValue::Str(""), rule: Rule::Any,
+        description: "The buffer's language, which picks its highlighting and defaults." },
     Hidden { name: "hidden", short: Some("hid"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Keep a buffer loaded when it is abandoned." },
@@ -496,6 +523,9 @@ options! {
     Number { name: "number", short: Some("nu"), kind: Bool, scope: Window,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Show line numbers." },
+    NumberWidth { name: "numberwidth", short: Some("nuw"), kind: Number, scope: Window,
+        default: DefaultValue::Number(4), rule: Rule::Range(1, 20),
+        description: "Fewest columns for the line number." },
     ReadOnly { name: "readonly", short: Some("ro"), kind: Bool, scope: Buffer,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Refuse to write the buffer without !." },
@@ -550,6 +580,9 @@ options! {
     SplitRight { name: "splitright", short: Some("spr"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Put a new vertical split right of the current window." },
+    SynMaxCol { name: "synmaxcol", short: Some("smc"), kind: Number, scope: Buffer,
+        default: DefaultValue::Number(3_000), rule: Rule::Range(0, i64::MAX),
+        description: "Display column after which syntax highlighting stops; 0 for none." },
     StartOfLine { name: "startofline", short: Some("sol"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Move to the first non-blank after G, gg, and scrolling commands." },
@@ -559,6 +592,12 @@ options! {
     TextWidth { name: "textwidth", short: Some("tw"), kind: Number, scope: Buffer,
         default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
         description: "Maximum width of inserted text; 0 disables wrapping." },
+    Title { name: "title", short: None, kind: Bool, scope: Global,
+        default: DefaultValue::Bool(false), rule: Rule::Any,
+        description: "Set the terminal's title to the file name." },
+    TitleLen { name: "titlelen", short: None, kind: Number, scope: Global,
+        default: DefaultValue::Number(85), rule: Rule::Range(0, i64::MAX),
+        description: "Percentage of the columns the title may use." },
     Timeout { name: "timeout", short: Some("to"), kind: Bool, scope: Global,
         default: DefaultValue::Bool(true), rule: Rule::Any,
         description: "Stop waiting for a mapped key sequence after timeoutlen." },
@@ -849,6 +888,12 @@ mod tests {
             ("keywordprg", "man"),
             ("equalprg", ""),
             ("formatprg", ""),
+            ("filetype", ""),
+            ("synmaxcol", "3000"),
+            ("commentstring", "/* %s */"),
+            ("numberwidth", "4"),
+            ("title", "off"),
+            ("titlelen", "85"),
         ];
         for (name, value) in expected {
             let id = OptionId::from_name(name).expect("every design option is defined");
@@ -910,6 +955,26 @@ mod tests {
                 .is_ok()
         );
         assert!(lcs.validate(RawOptionValue::String("tab".into())).is_err());
+        // Each item takes as many characters as `:help 'listchars'` says, each one column.
+        for good in ["tab:>-<", "multispace:---+", "lead:.", "space:\u{b7}"] {
+            assert!(
+                lcs.validate(RawOptionValue::String(good.into())).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in [
+            "tab:>",
+            "tab:>-->",
+            "eol:",
+            "eol:$$",
+            "trail:\u{4e00}",
+            "nbsp:\u{7}",
+        ] {
+            assert!(
+                lcs.validate(RawOptionValue::String(bad.into())).is_err(),
+                "{bad}"
+            );
+        }
         let mps = OptionId::MatchPairs.def();
         assert!(mps.validate(RawOptionValue::String("<:>".into())).is_ok());
         assert!(mps.validate(RawOptionValue::String("<>".into())).is_err());

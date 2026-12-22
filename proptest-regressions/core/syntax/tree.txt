@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1d4364cbb7b9af507bcf149d5440676be7e7d286bbe713f0956c32bdfaa22d37 # shrinks to source = "/* fn let x = 1;fn let x = 1;/* ", edits = [(0.08581497655415829, 0, "("), (0.570097128517072, 0, "")]

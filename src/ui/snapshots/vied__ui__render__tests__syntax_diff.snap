@@ -1,0 +1,25 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+--- a/f                                 
++++ b/f                                 
+@@ -1,2 +1,2 @@                         
+-old line                               
++new line                               
+ same                                   
+ NORMAL /s.diff      1,1            All 
+"/s.diff" 6L, 57B                       
+cursor: 0,0
+aaaaaaa.................................
+bbbbbbb.................................
+ccccccccccccccc.........................
+aaaaaaaaa...............................
+bbbbbbbbb...............................
+........................................
+dddddddddddddddddddddddddddddddddddddddd
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Red bg Reset NONE
+c: fg Magenta bg Reset NONE
+d: fg Reset bg Reset BOLD | REVERSED

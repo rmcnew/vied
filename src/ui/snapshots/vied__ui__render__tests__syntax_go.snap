@@ -1,0 +1,25 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+package main                            
+                                        
+import "fmt"                            
+                                        
+func main() {                           
+        fmt.Println("hi", 1)            
+ NORMAL /s.go    go  1,1            Top 
+"/s.go" 7L, 65B                         
+cursor: 0,0
+aaaaaaa.................................
+........................................
+aaaaaa.bbbbb............................
+........................................
+aaaa....................................
+............ccccccc.bbbb..b.............
+dddddddddddddddddddddddddddddddddddddddd
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Red bg Reset NONE
+c: fg Cyan bg Reset NONE
+d: fg Reset bg Reset BOLD | REVERSED

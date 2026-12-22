@@ -6,7 +6,7 @@
 //! |--------|-------|----------|
 //! | [`core`] | core | Pure, synchronous editor logic: text, editing engine, ex commands, options |
 //! | [`ui`] | ui | Terminal lifecycle, input decoding, rendering |
-//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`] | services | Environments, file loading, configuration, the system clipboard, crash recovery |
+//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`], [`picker`] | services | Environments, file loading, configuration, the system clipboard, crash recovery, the fuzzy finder's matching |
 //! | [`app`] | app | Startup, the event loop, effect dispatch, shutdown |
 //!
 //! The core performs no I/O and never waits; the UI never talks to services; services never
@@ -25,17 +25,20 @@
 //! | `encoding_rs` | UTF-16 and other encodings of files (design §5.6) |
 //! | `fancy-regex` | Perl-compatible patterns for search, `:s`, `:g`, and `:sort` (design §7.4) |
 //! | `futures` | Boxed futures and streams for the `Environment` trait |
+//! | `ignore` | `.gitignore` rules in the file tree, and the picker's walk of local files (design §14) |
 //! | `notify` | Watching open local files for changes made by other programs |
+//! | `nucleo` | Fuzzy matching for the picker, on a small thread pool of its own (design D21) |
 //! | `ratatui` | Terminal UI |
 //! | `ropey` | The rope that stores buffer text |
 //! | `rustix` | `access(2)`, to tell whether the user may write a file (Vim's `readonly`); `open(2)` without following links, for recovery data, the state file, and in-place writes; `geteuid(2)`, to check that recovery data and the state file belong to the user, and the host name, for recovery data; `kill(2)`, to suspend with `CTRL-Z` and to stop a shell command with the processes it started |
 //! | `serde`, `toml` | Configuration files |
-//! | `serde_json` | Recovery snapshots' headers and journal records (design §5.7); the state file, `state.json`, that keeps command-line history between sessions |
+//! | `serde_json` | Recovery snapshots' headers and journal records (design §5.7); the state file, `state.json`, that keeps command-line history and recent files between sessions |
 //! | `shlex` | Quoting file names for the shell in `:!` commands (design §7.6) |
 //! | `slotmap` | Generational ids for buffers |
 //! | `thiserror` | Error types |
 //! | `tokio`, `tokio-util` | Async runtime, channels, timers, cancellation |
 //! | `tracing`, `tracing-subscriber`, `tracing-appender` | Logging to a file on a background thread |
+//! | `tree-sitter`, `tree-sitter-*` | Incremental parsing and highlight queries (design §9.2); each grammar crate is built in behind its `lang-*` feature |
 //! | `unicode-segmentation`, `unicode-width` | Grapheme clusters and display widths |
 
 pub mod app;
@@ -46,6 +49,7 @@ pub mod env;
 mod error;
 pub mod files;
 pub mod persist;
+pub mod picker;
 #[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
 pub mod testing;

@@ -4,6 +4,6 @@ expression: screen(&editor)
 ---
 abc                           
 ~                             
- /r.txt               1,1 All 
+ INSERT /r.txt        1,1 All 
 -- INSERT --recording @a      
 cursor: 0,0

@@ -1,0 +1,25 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+{                                       
+  "name": "vied",                       
+  "n": 1,                               
+  "ok": true,                           
+  "none": null                          
+}                                       
+ NORMAL /s.json      1,1            All 
+"/s.json" 6L, 60B                       
+cursor: 0,0
+a.......................................
+..bbbbbb..bbbbbb........................
+..bbb..b................................
+..bbbb..cccc............................
+..bbbbbb..cccc..........................
+a.......................................
+dddddddddddddddddddddddddddddddddddddddd
+........................................
+a: fg Reset bg Cyan NONE
+b: fg Red bg Reset NONE
+c: fg Magenta bg Reset NONE
+d: fg Reset bg Reset BOLD | REVERSED

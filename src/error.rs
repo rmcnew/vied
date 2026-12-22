@@ -66,6 +66,15 @@ pub enum Error {
     /// A window could not be split, closed, or moved.
     #[error(transparent)]
     Layout(#[from] crate::core::layout::LayoutError),
+    /// A grammar cannot be used for syntax highlighting.
+    #[error(transparent)]
+    Syntax(#[from] crate::core::syntax::SyntaxError),
+    /// A parse stopped or its grammar cannot be used.
+    #[error(transparent)]
+    Parse(#[from] crate::core::syntax::ParseError),
+    /// A theme was not found or is invalid.
+    #[error(transparent)]
+    Theme(#[from] crate::core::theme::ThemeError),
 }
 
 #[cfg(test)]

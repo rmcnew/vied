@@ -203,6 +203,10 @@ impl Editor {
     /// goes into its history, a `:` line only if a key of it was typed (Vim's getcmdline()).
     fn finish_command_line(&mut self, run: bool) {
         self.cmdline.completion = None;
+        if self.input.is_some() {
+            self.finish_input(run);
+            return;
+        }
         let kind = self.command_line_history();
         if !self.command_line.is_empty() && (self.cmdline.typed || kind == HistoryKind::Search) {
             let line = self.command_line.clone();
@@ -490,6 +494,10 @@ impl Editor {
     /// text that was before the cursor when browsing started; going down past the newest
     /// entry brings that text back.
     fn browse_history(&mut self, older: bool, filtered: bool) {
+        // A line the editor asks for has no history.
+        if self.input.is_some() {
+            return;
+        }
         let kind = self.command_line_history();
         self.trim_histories();
         let cursor = self.command_line_cursor();

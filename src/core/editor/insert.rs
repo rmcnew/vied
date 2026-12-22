@@ -1658,6 +1658,16 @@ impl Editor {
             .set_cursor_keep_curswant(Position::new(line, col));
     }
 
+    /// Moves the cursor in Insert mode as a cursor key does, for the mouse: a new insert
+    /// starts there for `.` and undo.
+    pub(super) fn insert_moved_to(&mut self, position: Position, curswant: DisplayCol) {
+        self.break_insert();
+        self.window.set_cursor(position, curswant);
+        if let Some(session) = self.insert.as_mut() {
+            session.start = position;
+        }
+    }
+
     /// Ends the current insert for `.` and undo, and starts a new one at the cursor.
     fn break_insert(&mut self) {
         self.commit_undo();

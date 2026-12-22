@@ -170,6 +170,31 @@ impl Text {
         self.rope.chunks()
     }
 
+    /// Returns the bytes from `offset` to the end of the chunk that holds it, without copying;
+    /// empty at or past the end of the text. Readers such as tree-sitter's parser call it
+    /// again with the offset after what they got.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::core::text::Text;
+    ///
+    /// let text = Text::from("hello");
+    /// assert_eq!(text.bytes_from(1), b"ello");
+    /// assert!(text.bytes_from(5).is_empty());
+    /// ```
+    #[must_use]
+    pub fn bytes_from(&self, offset: usize) -> &[u8] {
+        if offset >= self.rope.len_bytes() {
+            return &[];
+        }
+        let (chunk, start, _, _) = self.rope.chunk_at_byte(offset);
+        chunk
+            .as_bytes()
+            .get(offset.saturating_sub(start)..)
+            .unwrap_or_default()
+    }
+
     /// Returns `true` if `offset` lies on a UTF-8 character boundary within the text (the end
     /// of the text counts as a boundary).
     #[must_use]

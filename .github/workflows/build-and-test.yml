@@ -49,6 +49,13 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
+      # The tree-sitter grammars compile C and C++ sources with the runner's compilers (design
+      # §24.2); Rust Cache keeps their build output with the other dependencies' (plan M3.0).
+      - name: Show the C and C++ compilers
+        run: |
+          cc --version | head -n 1
+          c++ --version | head -n 1
+
       # The Vim differential tests (tests/editing.rs) fail in CI without Vim (plan M1.3).
       - name: Install Vim (Linux)
         if: runner.os == 'Linux'

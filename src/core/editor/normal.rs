@@ -27,6 +27,10 @@ use super::{END_OF_LINE, Editor};
 impl Editor {
     /// Feeds one key to the Normal-mode parser and runs the command it completes.
     pub(super) fn normal_key(&mut self, key: KeyInput) {
+        if self.tree_takes_key(key) {
+            self.tree_key(key);
+            return;
+        }
         let context = ParseContext {
             visual: self.visual_kind(),
             recording: self.recording.is_some(),

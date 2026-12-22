@@ -1,0 +1,28 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+# config                                
+[server]                                
+host = "localhost"                      
+port = 8080                             
+debug = true                            
+~                                       
+ NORMAL /s.toml      1,1            All 
+"/s.toml" 5L, 61B                       
+cursor: 0,0
+aaaaaaaa................................
+bccccccb................................
+ccccdedfffffffffff......................
+ccccdedffff.............................
+cccccdedffff............................
+a.......................................
+gggggggggggggggggggggggggggggggggggggggg
+........................................
+a: fg Blue bg Reset NONE
+b: fg Magenta bg Reset NONE
+c: fg Green bg Reset NONE
+d: fg Cyan bg Reset NONE
+e: fg Yellow bg Reset NONE
+f: fg Red bg Reset NONE
+g: fg Reset bg Reset BOLD | REVERSED

@@ -47,7 +47,8 @@ the newest.
 ### Kept between sessions {#state-file} {#viminfo} {#state.json}
 
 The histories are kept in `$XDG_STATE_HOME/vied/state.json` (`~/.local/state/vied/state.json`
-when `XDG_STATE_HOME` is not set), a private JSON file of mode 0600. vied reads it in the
+when `XDG_STATE_HOME` is not set), a private JSON file of mode 0600, with the picker's recent
+files ([picker-recent](#)). vied reads it in the
 background when it starts, so lines typed before it has been read come after the saved ones,
 and writes it when it exits. Several vied instances can run at once: on exit each reads the
 file again and merges its entries with the file's by the time each line was last used, so

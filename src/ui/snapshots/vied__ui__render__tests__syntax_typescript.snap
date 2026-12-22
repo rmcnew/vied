@@ -1,0 +1,28 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+interface P { n: number }               
+// entry                                
+export function f(p: P): string {       
+  return `v${p.n}`;                     
+}                                       
+~                                       
+ NORMAL /s.ts        1,1            All 
+"/s.ts" 5L, 90B                         
+cursor: 0,0
+aaaaaaaaa.b.c.d..bbbbbb.c...............
+eeeeeeee................................
+aaaaaa.aaaaaaaa.dc...bc..bbbbbb.c.......
+..aaaaaa.ffcc.cdcfc.....................
+c.......................................
+e.......................................
+gggggggggggggggggggggggggggggggggggggggg
+........................................
+a: fg Yellow bg Reset NONE
+b: fg Green bg Reset NONE
+c: fg Magenta bg Reset NONE
+d: fg Cyan bg Reset NONE
+e: fg Blue bg Reset NONE
+f: fg Red bg Reset NONE
+g: fg Reset bg Reset BOLD | REVERSED

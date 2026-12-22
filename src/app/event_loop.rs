@@ -126,6 +126,12 @@ pub async fn run(
         let now = Instant::now();
         let frame_due = last_draw.is_none_or(|at| now >= at + FRAME_INTERVAL);
         if dirty && frame_due {
+            // Highlighting what the frame shows; what had no time goes to the syntax worker.
+            for effect in editor.prepare_draw() {
+                if let Some(status) = dispatcher.dispatch(effect, &mut feedback) {
+                    return status;
+                }
+            }
             if let Err(error) = screen.draw(editor) {
                 tracing::warn!(%error, "drawing failed; shutting down as if the terminal hung up");
                 pending.push_front(Event::Shutdown(ShutdownReason::Hangup));

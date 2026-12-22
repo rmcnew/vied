@@ -1,0 +1,27 @@
+---
+source: src/ui/render.rs
+expression: shown
+---
+// entry                                
+const n = 42;                           
+function f(a) {                         
+  return `v${a}` + "s";                 
+}                                       
+~                                       
+ NORMAL /s.js        1,1            All 
+"/s.js" 5L, 64B                         
+cursor: 0,0
+aaaaaaaa................................
+bbbbb...b.ccd...........................
+bbbbbbbb.ed.d.d.........................
+..bbbbbb.ccdd.dc.b.cccd.................
+d.......................................
+a.......................................
+ffffffffffffffffffffffffffffffffffffffff
+........................................
+a: fg Blue bg Reset NONE
+b: fg Yellow bg Reset NONE
+c: fg Red bg Reset NONE
+d: fg Magenta bg Reset NONE
+e: fg Cyan bg Reset NONE
+f: fg Reset bg Reset BOLD | REVERSED

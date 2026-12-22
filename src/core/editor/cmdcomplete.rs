@@ -14,6 +14,7 @@ use crate::core::ex::{CommandId, CommandSpec, CompletionContext, commands, compl
 use crate::core::keymap::{Key, KeyInput};
 use crate::core::location::Location;
 use crate::core::options::{OptionId, OptionKind};
+use crate::core::picker::PickerSource;
 use crate::core::registers::RegisterName;
 
 use super::Editor;
@@ -114,6 +115,19 @@ pub(super) enum ListingTarget {
     },
     /// `<C-x><C-f>` in Insert mode.
     Insert(super::insert::FileCompletionWait),
+    /// `<Tab>` after `:colorscheme`: the theme directory's files and the built-in themes.
+    Themes {
+        /// The command line's generation when the listing was asked for.
+        generation: u64,
+        /// Where the name starts.
+        start: usize,
+        /// The cursor, where it ends.
+        end: usize,
+        /// The name typed so far.
+        word: String,
+        /// `<S-Tab>`: the last match comes first.
+        backward: bool,
+    },
 }
 
 /// A directory listing being made.
@@ -130,6 +144,27 @@ const FILE_ESCAPED: &[char] = &[' ', '\t', '\\', '%', '#', '|', '"'];
 /// The characters escaped in an option value put on the command line
 /// (`:help option-backslash`).
 const VALUE_ESCAPED: &[char] = &[' ', '\t', '\\', '|', '"'];
+
+/// The themes whose names start with `word`, sorted: the built-in ones and the `.toml` files
+/// of the theme directory.
+fn theme_names(word: &str, files: &[ListedEntry]) -> Vec<String> {
+    let mut names: Vec<String> = crate::core::theme::BUILT_IN
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .chain(
+            files
+                .iter()
+                .filter(|entry| !entry.directory)
+                .filter_map(|entry| entry.name.strip_suffix(".toml"))
+                .filter(|name| !name.is_empty() && !name.starts_with('.'))
+                .map(str::to_string),
+        )
+        .filter(|name| name.starts_with(word))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
 
 fn escape(text: &str, special: &[char]) -> String {
     let mut out = String::with_capacity(text.len());
@@ -214,7 +249,7 @@ impl Editor {
                 }
             }
         }
-        if key.code() != Key::Tab || ctrl || self.search.prompt.is_some() {
+        if key.code() != Key::Tab || ctrl || self.search.prompt.is_some() || self.input.is_some() {
             return false;
         }
         self.start_command_completion(shift)
@@ -277,6 +312,15 @@ impl Editor {
             }
             CommandId::Buffer | CommandId::Bdelete | CommandId::Bwipeout => self.buffer_names(word),
             CommandId::Config => fixed(&["edit", "reload"]),
+            CommandId::Tree => fixed(&["toggle", "reveal"]),
+            CommandId::Pick => {
+                let names: Vec<&str> = PickerSource::ALL.iter().map(|s| s.name()).collect();
+                fixed(&names)
+            }
+            CommandId::Colorscheme => {
+                self.complete_theme(start, word, backward);
+                return true;
+            }
             CommandId::Help => self.help_completions(word),
             CommandId::History => fixed(&["all", "cmd", "debug", "expr", "input", "search"]),
             CommandId::Messages => fixed(&["clear"]),
@@ -431,6 +475,26 @@ impl Editor {
         true
     }
 
+    /// Completes a theme name: the theme directory is listed first, if there is one.
+    fn complete_theme(&mut self, start: usize, word: &str, backward: bool) {
+        match self.themes_dir() {
+            Some(dir) => {
+                let target = ListingTarget::Themes {
+                    generation: self.cmdline.generation,
+                    start,
+                    end: self.command_line_cursor(),
+                    word: word.to_string(),
+                    backward,
+                };
+                self.request_listing(Location::local(dir), target);
+            }
+            None => {
+                let names = theme_names(word, &[]);
+                self.offer_completion(start, names.clone(), names, start, backward);
+            }
+        }
+    }
+
     /// Asks the file service to list a directory.
     pub(super) fn request_listing(&mut self, location: Location, target: ListingTarget) {
         self.next_listing = self.next_listing.wrapping_add(1);
@@ -474,6 +538,25 @@ impl Editor {
                 self.redraw = true;
             }
             ListingTarget::Insert(wait) => self.file_completion_listed(wait, entries),
+            ListingTarget::Themes {
+                generation,
+                start,
+                end,
+                word,
+                backward,
+            } => {
+                if self.mode != Mode::CommandLine
+                    || self.cmdline.generation != generation
+                    || self.command_line_cursor() != end
+                {
+                    return;
+                }
+                // A missing theme directory leaves the built-in themes.
+                let files = entries.unwrap_or_default();
+                let names = theme_names(&word, &files);
+                self.offer_completion(start, names.clone(), names, start, backward);
+                self.redraw = true;
+            }
         }
     }
 

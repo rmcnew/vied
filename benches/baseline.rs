@@ -179,6 +179,204 @@ mod render {
     }
 }
 
+/// Syntax highlighting (plan M3.3, design §9.2, NFR-1): drawing a full screen of
+/// highlighted text, typing in a 1,000,000-line file, and the syntax worker's reparse after
+/// one keystroke.
+mod syntax {
+    use super::*;
+    use vied::core::event::TerminalEvent;
+    use vied::core::keymap::{KeyInput, NotationContext, parse_keys};
+    use vied::core::syntax::{
+        Grammar, Languages, Parsers, SyntaxLimits, SyntaxTree, highlight_lines, parse,
+    };
+    use vied::core::text::LineIdx;
+
+    /// `n` lines of Rust in functions of ten lines (about 11 MB for 1,000,000 lines).
+    /// Tree-sitter reparses such text in a fraction of a second after a keystroke; one
+    /// function a million lines long it would reparse whole, for its block is one node.
+    fn rust_lines(n: usize) -> String {
+        let mut text = String::new();
+        for i in 0..n / 10 {
+            text.push_str(&format!(
+                "fn f{i}() {{\n    let v = call(\"text\", {i});\n    a += 1;\n    b(v, 2);\n    \
+                 c();\n    d();\n    e();\n    f();\n    g(); // c\n}}\n"
+            ));
+        }
+        text
+    }
+
+    /// The lines of the largest file: 1,000,000 when benchmarking, and fewer when `cargo
+    /// test` runs each benchmark once, where parsing a million lines unoptimized would take
+    /// most of a minute.
+    fn largest() -> usize {
+        if std::env::args().any(|arg| arg == "--bench") {
+            1_000_000
+        } else {
+            10_000
+        }
+    }
+
+    /// An editor showing `text` as a Rust file, parsed, with every line shown highlighted.
+    fn highlighted_editor(text: &str, width: u16, height: u16) -> Editor {
+        let mut config = EditorConfig {
+            width,
+            height,
+            ..EditorConfig::default()
+        };
+        // Above the default size limit, so that the largest file is highlighted too.
+        config.presentation.syntax = SyntaxLimits {
+            max_bytes: 64 * 1024 * 1024,
+            ..SyntaxLimits::default()
+        };
+        let mut editor = Editor::new(config, Arc::new(ManualClock::default()));
+        let path = fixture(EnvPath::new("/bench/file.rs"), "path");
+        let effects = editor.open(vec![Location::local(path)]);
+        let buffer = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::LoadFile { buffer, .. } => Some(*buffer),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut pending = editor.handle(Event::Service(ServiceMessage::FileLoaded {
+            buffer,
+            result: Ok(LoadedFile {
+                text: Text::from(text),
+                metadata: FileMetadata::default(),
+                bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            }),
+        }));
+        // Run the parse as the syntax worker would.
+        let mut parsers = Parsers::default();
+        while let Some(effect) = pending.pop() {
+            if let Effect::Parse(job) = effect {
+                let tree = parse(
+                    &mut parsers,
+                    &job.text,
+                    job.grammar,
+                    job.tree.as_ref(),
+                    &job.languages,
+                    &mut || false,
+                )
+                .map_err(|_| vied::core::syntax::ParseFailure::Stale);
+                let result = vied::core::syntax::SyntaxResult {
+                    buffer: job.buffer,
+                    generation: job.generation,
+                    revision: job.revision,
+                    tree,
+                };
+                pending.extend(
+                    editor.handle(Event::Service(ServiceMessage::Parsed(Box::new(result)))),
+                );
+            }
+        }
+        let _ = editor.prepare_draw();
+        editor
+    }
+
+    fn keys(notation: &str) -> Vec<KeyInput> {
+        fixture(parse_keys(notation, NotationContext::default()), "keys")
+    }
+
+    /// Runs the highlight queries over a full screen of lines, as a frame does when nothing
+    /// is cached (G13).
+    #[divan::bench(args = [24, 60])]
+    fn highlight_a_full_screen(bencher: Bencher, rows: usize) {
+        let text = Text::from(rust_lines(10_000).as_str());
+        let tree: SyntaxTree = fixture(
+            parse(
+                &mut Parsers::default(),
+                &text,
+                Grammar::Rust,
+                None,
+                &Languages::default(),
+                &mut || false,
+            ),
+            "tree",
+        );
+        let lines = LineIdx::new(5_000)..LineIdx::new(5_000 + rows);
+        bencher.bench_local(|| {
+            black_box(highlight_lines(&tree, &text, lines.clone(), &mut || false));
+        });
+    }
+
+    /// Draws a full screen of highlighted text from the cached highlights.
+    #[divan::bench(args = [(80, 24), (200, 60)])]
+    fn draw_a_full_screen_of_highlighted_text(bencher: Bencher, (width, height): (u16, u16)) {
+        let editor = highlighted_editor(&rust_lines(10_000), width, height);
+        let mut terminal = fixture(Terminal::new(TestBackend::new(width, height)), "terminal");
+        bencher.bench_local(|| {
+            let _ = terminal.clear();
+            let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+        });
+    }
+
+    /// Types a character and deletes it in the middle of a 1,000,000-line Rust file: per
+    /// keystroke, the edit, the tree kept in step with the text, highlighting the lines
+    /// shown, and drawing the frame; the reparse runs in the syntax worker (below). NFR-1
+    /// asks for under 16 ms per keystroke.
+    #[divan::bench(sample_count = 20)]
+    fn type_in_a_million_line_file(bencher: Bencher) {
+        let (width, height) = (200, 60);
+        let n = largest();
+        let mut editor = highlighted_editor(&rust_lines(n), width, height);
+        for key in keys(&format!("{}Gi", n / 2 + 2)) {
+            let _ = editor.handle(Event::Terminal(TerminalEvent::Key(key)));
+        }
+        let typed = keys("x<BS>");
+        let mut terminal = fixture(Terminal::new(TestBackend::new(width, height)), "terminal");
+        bencher.bench_local(|| {
+            for key in &typed {
+                let _ = black_box(editor.handle(Event::Terminal(TerminalEvent::Key(*key))));
+                let _ = black_box(editor.prepare_draw());
+                let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+            }
+        });
+    }
+
+    /// The syntax worker's incremental reparse of a 1,000,000-line Rust file after one
+    /// character is typed.
+    #[divan::bench(sample_count = 10)]
+    fn reparse_a_million_line_file_after_a_keystroke(bencher: Bencher) {
+        let text = Text::from(rust_lines(largest()).as_str());
+        let languages = Languages::default();
+        let mut parsers = Parsers::default();
+        let tree = fixture(
+            parse(
+                &mut parsers,
+                &text,
+                Grammar::Rust,
+                None,
+                &languages,
+                &mut || false,
+            ),
+            "tree",
+        );
+        let transaction = middle_insert(&text);
+        bencher
+            .with_inputs(|| {
+                let mut text = text.clone();
+                let mut tree = tree.clone();
+                if let Ok(change) = text.apply(&transaction) {
+                    for record in change.records() {
+                        tree.edit(record);
+                    }
+                }
+                (text, tree)
+            })
+            .bench_local_values(|(text, tree)| {
+                black_box(parse(
+                    &mut parsers,
+                    &text,
+                    Grammar::Rust,
+                    Some(&tree),
+                    &languages,
+                    &mut || false,
+                ))
+            });
+    }
+}
+
 /// Ex commands over a whole buffer (plan M2.5, design §7.5, D41): each should take time
 /// linear in the buffer's size, so the 100,000-line case should cost about ten times the
 /// 10,000-line one.
@@ -279,6 +477,79 @@ mod load {
         let line = "the quick brown fox jumps over the lazy dog, again and again\n";
         let count = (100 * 1024 * 1024) / line.len();
         load_file(bencher, line.repeat(count).as_bytes());
+    }
+}
+
+/// The picker (plan M3.8): its first results on a large tree (the M3 exit criterion: under
+/// 50 ms for 100,000 files).
+mod picker {
+    use super::*;
+    use tokio::sync::mpsc;
+    use vied::app::registry::EnvRegistry;
+    use vied::core::picker::PickerFeed;
+    use vied::env::{EnvHandle, LocalEnv};
+    use vied::picker::{PickerOptions, PickerRequest};
+
+    /// A tree of 100,000 empty files: 100 directories of 1,000 files each.
+    fn hundred_thousand_files() -> tempfile::TempDir {
+        let dir = fixture(tempfile::tempdir(), "directory");
+        for d in 0..100 {
+            let sub = dir.path().join(format!("dir{d:03}"));
+            fixture(std::fs::create_dir(&sub), "directory");
+            for f in 0..1000 {
+                fixture(
+                    std::fs::write(sub.join(format!("file{f:04}.rs")), ""),
+                    "file",
+                );
+            }
+        }
+        dir
+    }
+
+    #[divan::bench(sample_count = 20, sample_size = 1)]
+    fn first_results_from_a_hundred_thousand_files(bencher: Bencher) {
+        let dir = hundred_thousand_files();
+        let root = Location::local(fixture(EnvPath::from_local(dir.path()), "path"));
+        let runtime = fixture(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build(),
+            "runtime",
+        );
+        let (replies, mut results) = mpsc::channel(256);
+        let envs = Arc::new(EnvRegistry::new(EnvHandle::new(Arc::new(LocalEnv::new()))));
+        let (requests, _thread) = fixture(
+            vied::picker::spawn(
+                envs,
+                runtime.handle().clone(),
+                replies,
+                PickerOptions::default(),
+            ),
+            "picker service",
+        );
+        let mut id = 0;
+        bencher.bench_local(|| {
+            id += 1;
+            let feed = PickerFeed::Files {
+                root: root.clone(),
+                trusted: false,
+            };
+            fixture(
+                requests.try_send(PickerRequest::Open { id, feed }),
+                "request",
+            );
+            // Until the first results of this picker that hold items.
+            while let Some(message) = results.blocking_recv() {
+                if let ServiceMessage::PickerResults(found) = message
+                    && found.id == id
+                    && !found.items.is_empty()
+                {
+                    break;
+                }
+            }
+            fixture(requests.try_send(PickerRequest::Close { id }), "request");
+        });
     }
 }
 

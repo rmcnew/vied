@@ -5,6 +5,28 @@ window-local options, and working directory if `:lcd` set one. A tab page is a l
 windows; the tab line at the top shows the tab pages as ['showtabline'](#) says. Every window
 has a status line unless ['laststatus'](#) leaves it out for the last one.
 
+## The status line {#status-line} {#config-statusline}
+
+A window's status line shows, from the left: the mode (in the current window only), the
+file name, and flags (`[+]` for changes, `[Help]`, `[RO]` for a file vied may not write,
+`[New]` for a file not written yet, and `[unprotected]` while edits would be lost by a
+crash, see [recovery](#)); and at the right: ['filetype'](#), the file's encoding and line
+ending (`utf-8[unix]`), and the cursor's line and column with where the window is in the
+buffer (`12,5-9  Top`), as Vim's ruler shows them. A window too narrow for all of it leaves
+out the encoding, then the file type, then the mode.
+
+The `[statusline]` table of the configuration file chooses the components and their order:
+
+```toml
+[statusline]
+left = ["mode", "file", "flags"]
+right = ["filetype", "position"]
+```
+
+The components are `mode`, `env` (the environment of a file that is not local), `file`,
+`flags`, `filetype`, `encoding`, and `position`. A name vied does not know is an error, and
+that side keeps its default.
+
 ## Splitting {#opening-window}
 
 #### `:[N]sp[lit] [++opt] [file]` {#:split} {#:sp} {#CTRL-W_s} {#CTRL-W_S} {#CTRL-W_CTRL-S}
@@ -184,3 +206,22 @@ Adds `file` to the buffer list without loading it.
 
 Each window remembers the file it edited before the current one: the alternate file, which
 `CTRL-^` edits and `#` names on the command line.
+
+## Using the mouse {#mouse-using} {#mouse}
+
+Where ['mouse'](#) allows it:
+
+- A click of the left button puts the cursor on the character under the pointer, making its
+  window current. Right of the end of a line, the cursor goes to the last character, or in
+  Insert mode after it; below the last line, to the last line. In the gutter, it goes to the
+  start of the row. A click ends Visual mode. In Insert mode it starts a new insert for `.`
+  and undo, as a cursor key does, and a click in another window ends Insert mode first.
+- Dragging with the left button selects text in Visual mode, from where the button went down.
+- Dragging a status line moves it up or down, and dragging the separator between windows side
+  by side moves it left or right. A click on a status line makes its window current.
+- The wheel scrolls the window under the pointer three lines, as `CTRL-E` and `CTRL-Y` do,
+  whichever window is current; sideways, six columns when ['wrap'](#) is off.
+- The right and middle buttons do nothing.
+
+With Shift held, most terminals select text themselves, so that it can be copied to the
+system clipboard as in any other program.
