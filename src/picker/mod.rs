@@ -41,9 +41,9 @@ use tokio_util::sync::CancellationToken;
 use crate::core::event::ServiceMessage;
 use crate::core::location::{EnvId, EnvPath, Location};
 use crate::core::picker::{
-    GrepLine, MAX_GREP_RESULTS, MAX_PICKER_FILES, MAX_PICKER_RESULTS, PREVIEW_BYTES, PickTarget,
-    PickedItem, PickerFeed, PickerItem, PickerResults, Preview, PreviewRequest, occurrences,
-    parse_grep_line, preview_range,
+    GrepLine, MAX_GREP_RESULTS, MAX_PICKER_EXPORT, MAX_PICKER_FILES, MAX_PICKER_RESULTS,
+    PREVIEW_BYTES, PickTarget, PickedItem, PickerFeed, PickerItem, PickerResults, Preview,
+    PreviewRequest, occurrences, parse_grep_line, preview_range,
 };
 use crate::core::syntax::{Parsers, highlight_lines, parse};
 use crate::core::text::{LineIdx, Text};
@@ -63,6 +63,9 @@ const FIRST_POLL_SPAN: Duration = Duration::from_millis(100);
 
 /// How long one tick waits for the matcher, in milliseconds.
 const MATCH_WAIT_MS: u64 = 4;
+
+/// How many ticks an export waits for the matcher to finish matching the query: a second.
+const EXPORT_TICKS: u32 = 250;
 
 /// The longest record read from a command's output; the rest of a longer one is skipped.
 const MAX_RECORD: usize = 64 * 1024;
@@ -92,6 +95,11 @@ pub enum PickerRequest {
     },
     /// Closes picker `id`.
     Close {
+        /// The picker's id.
+        id: u64,
+    },
+    /// Sends every item of picker `id` that matches its query.
+    Export {
         /// The picker's id.
         id: u64,
     },
@@ -318,6 +326,18 @@ fn handle(context: &Context, active: &mut Option<Active>, request: PickerRequest
             }
         }
         PickerRequest::Preview(request) => start_preview(context, *request),
+        PickerRequest::Export { id } => {
+            let (items, more) = active
+                .as_mut()
+                .filter(|p| p.id == id)
+                .map(Active::export)
+                .unwrap_or_default();
+            // The editor waits for this answer, so it is not dropped on a full queue as
+            // results are; it is gone if the channel is closed.
+            let _ = context
+                .replies
+                .blocking_send(ServiceMessage::PickerExported { id, items, more });
+        }
     }
 }
 
@@ -460,6 +480,33 @@ impl Active {
             self.dirty = false;
             self.published = Some(summary);
         }
+    }
+
+    /// Every item that matches the query, best first, up to [`MAX_PICKER_EXPORT`], with the
+    /// part of its text that was searched; and whether more matched.
+    fn export(&mut self) -> (Vec<PickerItem>, bool) {
+        // A query that came in the same batch of requests has not been matched yet: match it
+        // first, for at most EXPORT_TICKS ticks, so that the list holds what was asked for.
+        for _ in 0..EXPORT_TICKS {
+            if !self.nucleo.tick(MATCH_WAIT_MS).running {
+                break;
+            }
+        }
+        let snapshot = self.nucleo.snapshot();
+        let matched = snapshot.matched_item_count();
+        let taken = matched.min(u32::try_from(MAX_PICKER_EXPORT).unwrap_or(u32::MAX));
+        let items = snapshot
+            .matched_items(0..taken)
+            .map(|item| {
+                let entry = item.data;
+                let skip = usize::try_from(entry.prefix).unwrap_or(usize::MAX);
+                PickerItem {
+                    text: entry.item.text.chars().skip(skip).collect(),
+                    target: entry.item.target.clone(),
+                }
+            })
+            .collect();
+        (items, matched > taken)
     }
 
     /// The best results, with the characters that matched.
@@ -1334,6 +1381,73 @@ mod tests {
         query(&sender, 1, "zzz");
         let results = results_until(&mut rx, |r| r.matched == 0 && finished(r)).await;
         assert!(results.items.is_empty());
+    }
+
+    async fn exported(rx: &mut mpsc::Receiver<ServiceMessage>) -> (u64, Vec<PickerItem>, bool) {
+        let wait = async {
+            loop {
+                match rx.recv().await {
+                    Some(ServiceMessage::PickerExported { id, items, more }) => {
+                        return (id, items, more);
+                    }
+                    Some(_) => {}
+                    None => panic!("the picker service stopped"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("the export came in time")
+    }
+
+    #[tokio::test]
+    async fn an_export_holds_every_match_of_the_latest_query_without_grep_heads() {
+        let env = MemoryEnv::new();
+        let (sender, mut rx) = service(&env, false);
+        let items = ["src/main.rs", "README.md", "src/lib.rs"]
+            .into_iter()
+            .map(|t| PickerItem {
+                text: t.to_string(),
+                target: PickTarget::Help(t.to_string()),
+            })
+            .collect();
+        open(&sender, 1, PickerFeed::Items(items));
+        let _ = results_until(&mut rx, |r| r.total == 3 && finished(r)).await;
+        // The query and the export come in one batch: the export waits for the match.
+        query(&sender, 1, "src");
+        sender
+            .try_send(PickerRequest::Export { id: 1 })
+            .expect("sent");
+        let (id, items, more) = exported(&mut rx).await;
+        assert_eq!(id, 1);
+        assert!(!more);
+        let mut texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        texts.sort_unstable();
+        assert_eq!(texts, ["src/lib.rs", "src/main.rs"]);
+        // An export for a picker that is not open is answered with nothing.
+        sender
+            .try_send(PickerRequest::Export { id: 7 })
+            .expect("sent");
+        let (id, items, _) = exported(&mut rx).await;
+        assert_eq!((id, items.len()), (7, 0));
+
+        script_grep(&env, "one", 1, "./a:1:one\n./b:2:one more\n", 0);
+        open(&sender, 2, PickerFeed::Grep { root: root() });
+        query(&sender, 2, "one");
+        let _ = results_until(&mut rx, |r| r.id == 2 && r.total == 2 && finished(r)).await;
+        sender
+            .try_send(PickerRequest::Export { id: 2 })
+            .expect("sent");
+        let (_, items, _) = exported(&mut rx).await;
+        let mut found: Vec<(&str, Option<usize>)> = items
+            .iter()
+            .map(|i| match &i.target {
+                PickTarget::File { line, .. } => (i.text.as_str(), *line),
+                _ => (i.text.as_str(), None),
+            })
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [("one", Some(0)), ("one more", Some(1))]);
     }
 
     #[test]

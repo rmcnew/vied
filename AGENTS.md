@@ -101,7 +101,7 @@ shortcoming.
 ### 2.4 Project status
 
 The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
-commands and layout), and M3 (presentation and navigation) of the
+commands and layout), M3 (presentation and navigation), and M4 (quickfix and jobs) of the
 [implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
 thin binary; the environment abstraction, file loading, and configuration; the terminal UI
 and the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the
@@ -110,7 +110,8 @@ external-change detection, and crash recovery; ex commands with ranges, Perl-syn
 and substitute, `:set`, key mappings, windows, tab pages, the buffer list, shell commands and
 filters, `:help`, and command-line history kept between sessions; and tree-sitter syntax
 highlighting for twenty languages, themes, the status line and gutter, the mouse, the file
-tree, and the fuzzy finder (the picker). Of the features above beyond Vim's core, the file
+tree, and the fuzzy finder (the picker); and quickfix and location lists, filled by `:grep`
+and `:make`, which run as background jobs and read their output with regex error formats. Of the features above beyond Vim's core, the file
 browser and the fuzzy finder are implemented; the others are planned. The core technology
 stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
@@ -820,7 +821,12 @@ AI providers. Treat every boundary as hostile.
 - **Editing cases.** [`tests/editing.rs`](tests/editing.rs) runs the table-driven cases in
   [`tests/editing/`](tests/editing/) in vied's core and, where `vim` is installed, in Vim,
   which must agree unless `tests/editing/vim_deviations.toml` lists the case. Cases that Vim
-  cannot run (`vim = false`) say why in a comment. Without `vim`, local runs skip the
+  cannot run (`vim = false`) say why in a comment. A case can load a quickfix or location
+  list (`quickfix`, `loclist`), which vied sets directly and Vim through `setqflist()` and
+  `setloclist()`, and check the current entries (`qfidx`, `llidx`). Captured shell commands
+  (filters, `:r !`, `:w !`) run with `sh -c` on both sides, so cases use only commands every
+  system has, such as `tr`; `:!` is not run, and `vim -es` shows no "Press ENTER" prompt.
+  Without `vim`, local runs skip the
   comparison with a notice; CI fails instead. Behavior checked against interactive Vim by
   hand, where `vim -es` differs, gets a comment naming the Vim version.
 - **Environment conformance.** Every `Environment` implementation passes the shared suite in
@@ -836,7 +842,9 @@ AI providers. Treat every boundary as hostile.
   change. Test-only hooks in the binary, such as `:DebugPanic`, exist only with the `test-util`
   feature and run only when `VIED_TEST_HOOKS=1` is set. The harness also sets
   `XDG_RUNTIME_DIR`, because test files under the system's temporary directory are on the
-  persistence skip list. Crash-recovery tests kill vied (SIGKILL, SIGTERM, SIGHUP), restart it
+  persistence skip list. A test can give vied a `PATH` of its own (`Vied::start_with_path`),
+  so that the fallback for a program that is not installed (`grep` for `rg`) runs on every
+  machine, not only on those without the program. Crash-recovery tests kill vied (SIGKILL, SIGTERM, SIGHUP), restart it
   on the same home, and recover; they wait for the recovery data by replaying it with
   `vied::persist::format`. Esc goes to the terminal alone, because Esc followed by a key in the
   same read is decoded as Alt and that key.

@@ -29,6 +29,9 @@ pub const MAX_GREP_RESULTS: usize = 10_000;
 /// The most bytes of a file the preview reads.
 pub const PREVIEW_BYTES: usize = 1024 * 1024;
 
+/// The most results `<C-q>` sends to the quickfix list.
+pub const MAX_PICKER_EXPORT: usize = 100_000;
+
 /// What the picker picks from (design §14.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PickerSource {
@@ -44,6 +47,8 @@ pub enum PickerSource {
     Commands,
     /// Help tags.
     Help,
+    /// The entries of the current quickfix list.
+    Quickfix,
 }
 
 impl PickerSource {
@@ -55,6 +60,7 @@ impl PickerSource {
         Self::Grep,
         Self::Commands,
         Self::Help,
+        Self::Quickfix,
     ];
 
     /// The name `:Pick` takes.
@@ -67,6 +73,7 @@ impl PickerSource {
             Self::Grep => "grep",
             Self::Commands => "commands",
             Self::Help => "help",
+            Self::Quickfix => "quickfix",
         }
     }
 
@@ -95,6 +102,7 @@ impl PickerSource {
             Self::Grep => "Grep",
             Self::Commands => "Commands",
             Self::Help => "Help",
+            Self::Quickfix => "Quickfix",
         }
     }
 }
@@ -125,6 +133,18 @@ pub enum PickTarget {
     Action(NamedAction),
     /// Shows a help tag.
     Help(String),
+    /// Goes to entry `index` (from 0) of quickfix list `list`, which is in `location` at
+    /// `line` (from 0).
+    Entry {
+        /// The list's id ([`crate::core::quickfix::QuickfixList::id`]).
+        list: u64,
+        /// The entry's index.
+        index: usize,
+        /// Its file.
+        location: Location,
+        /// Its line, if it has one.
+        line: Option<usize>,
+    },
 }
 
 impl PickTarget {
@@ -132,7 +152,9 @@ impl PickTarget {
     #[must_use]
     pub fn file(&self) -> Option<(&Location, Option<usize>)> {
         match self {
-            Self::File { location, line, .. } => Some((location, *line)),
+            Self::File { location, line, .. } | Self::Entry { location, line, .. } => {
+                Some((location, *line))
+            }
             _ => None,
         }
     }

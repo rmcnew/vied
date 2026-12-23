@@ -18,7 +18,9 @@ use crate::core::registers::RegisterName;
 use crate::core::search::find_delimiter;
 
 use commands::flags;
-pub use commands::{CommandId, CommandSpec, MapAction, MapModes, commands, find_command};
+pub use commands::{
+    CommandId, CommandSpec, ListJump, ListKind, MapAction, MapModes, commands, find_command,
+};
 pub use range::{AddressContext, LineRange, Range};
 
 /// An error in an ex command, with Vim's message and number where one exists.

@@ -362,6 +362,7 @@ async fn serve(
                 leader: config.leader,
                 mappings: config.mappings,
                 presentation: config.presentation,
+                quickfix: config.quickfix,
                 errors: errors.iter().map(ToString::to_string).collect(),
             })))
         }

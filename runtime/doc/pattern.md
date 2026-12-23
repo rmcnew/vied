@@ -133,7 +133,7 @@ extend at most `[search] lookahead_mib` (default 64 MiB) past its end. {#:s-look
 | Flag | Meaning {#:s_flags} |
 |------|---------|
 | {#:s_&} `&` | keeps the flags of the previous substitute; must come first |
-| {#:s_c} `c` | asks before each replacement: `y` yes, `n` no, `a` all, `q` quit, `l` this one and quit, `CTRL-E` and `CTRL-Y` scroll |
+| {#:s_c} `c` | asks before each replacement: `y` yes, `n` no, `a` all, `q` quit, `l` this one and quit, `CTRL-E` and `CTRL-Y` scroll; a typed `CTRL-C` also stops the [`:global`](#), [`:normal`](#), or [`:cdo`](#) that ran it, and the rest of the command line |
 | {#:s_e} `e` | no error when nothing matches |
 | {#:s_g} `g` | replaces every match on a line; with ['gdefault'](#), only the first |
 | {#:s_i} `i` | ignores case |

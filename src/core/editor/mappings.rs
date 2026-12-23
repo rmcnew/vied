@@ -142,7 +142,7 @@ impl Editor {
         if self.output.is_some() && self.output_takes_key(key) {
             return false;
         }
-        if mode == MapMode::Normal && self.tree_takes_key(key) {
+        if mode == MapMode::Normal && (self.tree_takes_key(key) || self.list_takes_key(key)) {
             return false;
         }
         match mode {
@@ -346,6 +346,7 @@ impl Editor {
         self.define_config_mappings(update.mappings);
         let mut errors = update.errors;
         errors.extend(self.presentation_loaded(update.presentation));
+        self.quickfix_config = update.quickfix;
         if errors.is_empty() {
             self.info("Configuration reloaded");
         } else {
@@ -716,6 +717,7 @@ mod tests {
                 MapRhs::Keys(parse_keys("~", NotationContext::default()).expect("valid")),
             )],
             presentation: Default::default(),
+            quickfix: Default::default(),
             errors: Vec::new(),
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(
@@ -768,6 +770,7 @@ mod tests {
             leader: KeyInput::char('\\'),
             mappings: Vec::new(),
             presentation: Default::default(),
+            quickfix: Default::default(),
             errors: vec!["c:1:1: one".into(), "c:2:1: two".into()],
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(

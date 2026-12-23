@@ -187,7 +187,7 @@ document; they stand unless changed during review. Items still needing a decisio
 | D27 | Option defaults | Vim semantics with modernized defaults (as Neovim chose), including `mouse=nvi` | Proposed (`mouse=nvi` decided) |
 | D28 | vied-specific commands | Capitalized ex commands with subcommands (`:Lsp restart`, `:Git blame`) | Proposed |
 | D29 | Project trust | One trust decision per project root gates language servers and project config; config approval is tied to the file's content hash | Decided |
-| D30 | `:make` error formats | Regex patterns with named groups instead of Vim's `errorformat` | Proposed |
+| D30 | `:make` error formats | Regex patterns with named groups instead of Vim's `errorformat`, with optional continuation patterns for messages on several lines | Decided (M4) |
 | D31 | Crate layout | One library crate plus a thin binary, per `AGENTS.md` §3 | Decided (M3, Q9) |
 | D32 | Line endings in memory | LF is the only line break in buffer text; CRLF files get their CRs back on write; a stray `\r` is ordinary text | Decided |
 | D33 | Binary files and hex mode | `binary` option in 1.0; hex editing mode in a 1.x release | Decided |
@@ -1103,6 +1103,8 @@ compatibility (D27):
 | History between sessions | viminfo file, `viminfo` option | `state.json`, merged by every instance; lines typed in skip-list buffers are not kept ([§18](#18-persistent-state)) |
 | `:help` | Vim's documentation | vied's own documentation |
 | Matches spanning lines in `:s` | Any length | At most `search.lookahead` bytes (default 64 MiB) past the end of the range ([§7.5](#75-substitute-and-global)) |
+| `:grep` and `:make` output | Every byte of a line is parsed | Error formats read the first 64 KiB of a line; the job's buffer keeps it whole ([§15](#15-quickfix-grep-and-make)) |
+| `:cdo` at a file that cannot be read | Runs the command in the empty buffer | Stops with the read error ([§15](#15-quickfix-grep-and-make)) |
 | Folding | Available | Deferred beyond 1.0 |
 
 Each deviation is documented in vied's user-facing help as it is implemented.
@@ -1139,9 +1141,9 @@ The grammar is `:[range]command[!] [arguments] [| next-command]`.
 | Options and mappings | `:se[t]` `:setl[ocal]` `:setg[lobal]` `:map` `:nmap` `:vmap` `:xmap` `:omap` `:imap` `:cmap` and their `noremap`/`unmap` forms, `:colo[rscheme]` |
 | Shell | `:!` `:r !` `:{range}!` `:w !` `:sh[ell]` |
 | Diff | `:difft[his]` `:diffs[plit]` `:diffo[ff]` `:diffu[pdate]` `:diffg[et]` `:diffpu[t]` |
-| Quickfix | `:gr[ep]` `:mak[e]` `:cope[n]` `:ccl[ose]` `:cn[ext]` `:cp[revious]` `:cfir[st]` `:cla[st]` `:cc` `:col[der]` `:cnew[er]` `:cdo` `:cfdo` and the location-list equivalents (`:lgrep`, `:lopen`, `:lnext`, ...) |
+| Quickfix | `:gr[ep]` `:grepa[dd]` `:mak[e]` `:cope[n]` `:ccl[ose]` `:cw[indow]` `:cn[ext]` `:cp[revious]` `:cN[ext]` `:cfir[st]` `:cr[ewind]` `:cla[st]` `:cnf[ile]` `:cpf[ile]` `:cNf[ile]` `:cc` `:cl[ist]` `:col[der]` `:cnew[er]` `:cdo` `:cfdo` and the location-list equivalents (`:lgrep`, `:lopen`, `:lnext`, ...) |
 | Information | `:mes[sages]` `:h[elp]` `:ve[rsion]` |
-| vied features | `:Tree`, `:Pick`, `:Lsp`, `:Git`, `:Agent`, `:Remote`, `:Container`, `:Config`, `:Trust` (see [Appendix A](#appendix-a-default-key-bindings-for-vied-features)) |
+| vied features | `:Tree`, `:Pick`, `:Job`, `:Lsp`, `:Git`, `:Agent`, `:Remote`, `:Container`, `:Config`, `:Trust` (see [Appendix A](#appendix-a-default-key-bindings-for-vied-features)) |
 
 vied-specific commands are capitalized and take subcommands (D28). Vim reserves capitalized
 names for user-defined commands, so this avoids collisions with Vim's built-in commands and
@@ -1220,6 +1222,20 @@ pattern and position; they never panic.
 - `:g/{pattern}/{command}` and `:v` first mark matching lines, then run the command (default
   `:p`) on each line still present, adjusting marks as lines change; the whole command is one
   undo step.
+- `:g`, `:normal`, and `:cdo` can run inside each other, as in Vim. Vim runs them to the end
+  before it takes the next key; in vied the core cannot wait for a file, a write, a job, a
+  shell command, or the system clipboard in the middle of a call, so each running command is a
+  frame, numbered in
+  the order started, that stops where it is when a command inside it waits (`:g` before its
+  next line, `:normal` with its keys not yet run, `:cdo` before its next entry). The rest of a
+  command line after `|` is a frame too, once a command before it starts a write, a read of
+  the window's file (a jump to another file), a job, or a shell command, or leaves a frame of
+  its own waiting: `:make | cnext` and `:cfdo %s/a/b/ | update | bdelete` run as in Vim. When
+  the answer comes, the core goes on with the innermost frame, then the next one out; a
+  command that failed while it waited ends the rest of its line and the keys left of its
+  `:normal`, as Vim's error does. Typed keys wait with them, except while a question
+  (`:s///c`) waits for its answer, which the keys give, and changes made by others are not
+  checked for until they have ended.
 - `:sort` supports `!`, `i`, `n`, `f`, `x`, `o`, `b`, `u`, `r`, and a `/pattern/`.
 
 ### 7.6 Shell commands and filters
@@ -1240,8 +1256,17 @@ pattern and position; they never panic.
 - The `!` operator, `=` with `equalprg`, and `gq` with `formatprg` start the command line
   with the range, as Vim's `op_colon()` does; `K` runs `keywordprg` (default `man`) with the
   terminal, or `:help` when it is a `:help` command.
-- Shell commands cannot run inside `:g` or `:normal`, whose commands run in one call of the
-  core and cannot wait for a process.
+- Inside `:g`, `:normal`, and `:cdo`, a shell command waits as the frames' other waits do
+  ([§7.5](#75-substitute-and-global)): they stop where they are and go on once it has ended,
+  and the changes of `:g` or `:normal` stay one undo step. As Vim's `wait_return()` does, the
+  "Press ENTER" prompt after `:!` reads a key already queued before it waits for a typed one:
+  a key of a mapping or a macro, one typed ahead, or inside `:normal` the next of its keys (and
+  none there means no wait), so the core tells the app not to show it. `<CR>`, `<NL>`,
+  `<Space>`, and `<C-c>` are used up; `b`, `k`, `u`, `g`, `<Up>`, and `<PageUp>`, which scroll
+  back through Vim's messages, are ignored, at the app's prompt too; any other key is left for
+  the next command. A `<C-c>` typed at the prompt ends the frames, as Vim's `got_int` does.
+  "shell returned N" is a message, not an error, as in Vim, so a mapping, `:g`, or `:normal`
+  goes on after a filter fails.
 - Shell commands are the one place where vied runs text through a shell, because the user wrote
   that text as shell code. Special characters that vied expands into the command (`%`, `#`) are
   inserted shell-quoted, unlike Vim, so file names containing spaces or metacharacters cannot
@@ -1773,20 +1798,62 @@ or tab; `<C-q>` sends all results to the quickfix list.
 ## 15. Quickfix, :grep, and :make
 
 - **Lists:** one quickfix list per editor and one location list per window, each with a stack
-  of up to 10 previous lists (`:colder`, `:cnewer`).
+  of up to 10 previous lists (`:colder`, `:cnewer`). The list model is pure core code
+  (`core::quickfix`). A split copies the window's location lists. When a window closes, its
+  location list stays while a window shows it (its location list window, or a job's output),
+  and the window that `<CR>` there goes to takes the list if it has none, as in Vim's
+  `qf_goto_win_with_ll_file()`; once no window shows it, it is forgotten and its jobs stop.
 - **Entries:** location, line, column, end position (optional), type (error, warning, info,
-  note), and text. The quickfix window is a buffer with its own syntax.
-- **`:grep`** runs `grepprg` in the current environment. Default: `rg --vimgrep --smart-case`
-  when `rg` is available, else `grep -rn`.
-- **`:make`** runs `makeprg` (default `make`) in the current environment; output streams into
-  a job view and is parsed when it ends (or incrementally).
+  note), and text; lines and byte columns count from 1, with 0 for none, as in Vim. A line of
+  output that no format recognizes is an entry with only text, as in Vim. The quickfix window
+  is a read-only `[Quickfix List]` buffer, highlighted as Vim's `qf.vim` syntax highlights
+  it, which opens below the last window, 10 lines high, with the global values of the window
+  options, as in Vim 9.1. List and job buffers stay when their window closes, as Vim's
+  quickfix buffer does ('bufhidden' "hide"), and an unloaded list buffer is filled again when
+  it is shown. `CTRL-W T` moves a window's location list with it.
+- **`:grep`** runs `grepprg` in the current environment. Default: `rg --vimgrep --smart-case`;
+  with that default, where `rg` cannot be started, `grep -rnIH -D skip` with the same
+  arguments, and `.` when they name no file (the options that take a value and a pattern
+  given with `-e` or `-f` are counted as such). Whether `rg` runs is checked once per
+  environment.
+- **`:make`** runs `makeprg` (default `make`) in the current environment.
+- **Running:** both run as `{shell} -c ({command}) 2>&1` in a process group of its own, with
+  standard input closed and the output limited (G28, `output_limit_mib`, 64 MiB by default).
+  The output streams into a `[Job N]` buffer shown in the list's window at the bottom of the
+  screen, and is parsed line by line, so the list fills as it comes. Each line is decoded by
+  itself (UTF-8, else ISO-8859-1), and the error formats read only its first 64 KiB, so that
+  one huge line never holds up the core; the buffer keeps it whole (a documented deviation).
+  Stopping a job kills it at once, whether or not the editor has taken its output, and the
+  editor waits for its task as it exits. When the job ends with
+  valid entries, the window shows the list; without, it keeps the output. vied jumps to the
+  first entry (unless `!`) only if no key, paste, or mouse event came after the command, so
+  that a finished job never moves the cursor from under the user; this deviation from Vim is
+  documented in `runtime/doc/differences.md`. Inside `:g`, `:normal`, or `:cdo` the commands
+  and typed keys wait for the job, as Vim's do, and it jumps when it ends
+  ([§7.5](#75-substitute-and-global)). A new job for the same list stops the previous one.
 - **Error formats** (D30): instead of Vim's scanf-like `errorformat`, formats are regex
   patterns (validated like search patterns) with named groups `file`, `line`, `col`,
-  `end_line`, `end_col`, `type`, and `message`. Built-in formats cover `file:line:col:text`
-  (vimgrep), GCC/Clang, rustc/cargo (`--message-format=short`), Go, Python tracebacks, and
-  TypeScript. Users add formats in configuration.
+  `end_line`, `end_col`, `type`, and `message`. A format may have a continuation pattern
+  (G7): following lines that it matches are added to the entry, their `message` (or the whole
+  line) on a line of its own, and their other groups fill what the entry lacks. Built-in
+  formats: `vimgrep` (`file:line:col:text`), `grep` (`file:line:text`), `gcc` (GCC/Clang),
+  `rustc` (rustc/cargo `--message-format=short`), `go`, `python` (tracebacks, with a
+  continuation pattern), and `typescript`. `:grep` uses `vimgrep` and `grep`; `:make` the
+  others. Users choose formats and add their own in `[grep]` and `[make]` ([§17.2](#172-structure)).
 - **Jobs** run asynchronously, can be cancelled (`:Job stop` or `<C-c>` in the job view), and
-  never block the UI.
+  never block the UI. `:Job list` lists the running jobs and the 10 newest that ended,
+  `:Job stop [N]` stops one, and `:Job view [N]` shows its output again (G6).
+- **`:cdo` and `:cfdo`** follow Vim's `ex_listdo()`: without `!`, a current buffer that
+  cannot be abandoned stops them first (E37); they go to the first entry of the range, run
+  the command, and then go on as `:cnext` (`:cnfile`) would in the list current then, until
+  they have run it once for each valid entry (or file) of the range when they started. A
+  failing command does not end the run; failing to go to the next entry does, and so does an
+  entry whose file could not be read, where Vim runs the command in the empty buffer (a
+  documented deviation). Each entry waits for the file to be read and
+  for the command to finish: its writes, its questions, its jobs and shell commands, and the
+  commands it runs ([§7.5](#75-substitute-and-global)).
+- `:Pick quickfix` picks from the list, and the picker's `<C-q>` makes a list of its matches
+  ([§14](#14-file-browser-and-fuzzy-finder)).
 - LSP references and diagnostics can populate lists.
 
 ---
@@ -1977,7 +2044,7 @@ trust the project.
 | `[language_servers.<name>]` | Command, arguments, environment, settings, root markers |
 | `[agents.<name>]` | Command, arguments, environment variables, review policy |
 | `[git]` | Enable signs, blame display |
-| `[grep]`, `[make]` | Programs and error formats |
+| `[grep]`, `[make]` | The program (`program`, which sets `grepprg` or `makeprg`), the error formats in order (`error_formats`), formats of the user's own (`[[make.custom_formats]]`: `name`, `pattern`, optional `continuation`), and the output limit (`output_limit_mib`) ([§15](#15-quickfix-grep-and-make)) |
 | `[search]` | Total search-cache memory (`cache_limit`), look-ahead for matches that span lines (`lookahead`) |
 | `[remote]` | Idle disconnect timeout, polling interval |
 | `[container]` | Engine (`podman`, the default, or `docker`), `devcontainer` CLI path |
@@ -2434,7 +2501,7 @@ program = "rg --vimgrep --smart-case"
 
 [make]
 program = "cargo build --message-format=short"
-error_formats = ["rustc"]
+error_formats = ["rustc", "mytool"]
 
 [[make.custom_formats]]
 name = "mytool"
@@ -2475,3 +2542,5 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-14 | Revised after design review. Decided: LF-only buffer text with `crlf(false)` searches (D32); `binary` option in 1.0, hex mode in 1.x (D33); agent edits saved to disk and rejectable (D25, [§16.5](#165-reviewing-agent-changes)); edit journal for crash recovery (D26, [§5.7](#57-crash-recovery)); one trust decision per project covering language servers, with config approval tied to its hash (D29, [§17.1](#171-files-and-precedence)); `mouse=nvi`. Added: release-mode contracts and fail-safe boundaries (D34, [§5.3](#53-edits-transactions-and-change-sets)); non-blocking dispatch and interruptible long-running commands ([§4.7](#47-dispatch-and-backpressure), [§4.8](#48-long-running-commands-and-interrupts)); synchronous command searches (D36, [§7.4](#74-search)); recovery registry for the panic hook; terminal handoff that stops the input reader ([§8.5](#85-terminal-features)); streaming environment I/O and container requirements ([§10.1](#101-the-environment-abstraction), [§10.4](#104-devcontainer-environment)); two-stage configuration validation ([§17.3](#173-validation)); persistence skip list (D38, [§18](#18-persistent-state)); OSC 52 output rules ([§6.5](#65-registers-and-clipboard)); character-boundary checks and blockwise edits across wide characters ([§5.3](#53-edits-transactions-and-change-sets), [§6.4](#64-command-catalog)); `log`, `bytes`, and `blake3` dependencies; self-hosting checkpoint ([§25](#25-roadmap)). |
 | 2026-12-16 | Renamed project from `via` to `vied` (including config/state paths and `VIED_LOG`). Decided: Podman as the default container engine, with Docker configurable (D39, [§10.4](#104-devcontainer-environment)); Zellij as the primary terminal multiplexer, with tmux still supported (D40, [§6.5](#65-registers-and-clipboard)). Revised D34: `contracts` is declared with `override_debug`, so contracts panic in debug and test builds and are compiled out of every release build, replacing `override_log`; removed the `log` dependency. Decided D41: a bounded look-ahead for matches that span lines, and a search cache kept current in place with a total memory limit ([§7.4](#74-search), [§7.5](#75-substitute-and-global)). M0 implementation: `EnvId`, `EnvPath`, and `Location` live in `core::location` and the core's clock in `core::clock` ([§4.5](#45-module-map)); base directories are resolved without `etcetera`, which cannot take an injected environment ([§17.1](#171-files-and-precedence)); log files are opened with mode 0600 and rotated by size ([§19](#19-logging-and-diagnostics)). M0 review: LF-only `ropey` features, a maximum file size, regular files only, and lazy loading of the files named on the command line ([§5.6](#56-loading-and-saving-files), [§17.2](#172-structure)); private state directories, sanitized logs, crash reports, and standard error, and violation logging ([§19](#19-logging-and-diagnostics)); Vim's read-only rule through `access(2)` ([§5.6](#56-loading-and-saving-files)). |
 | 2026-12-22 | M3 implementation. Decided D20, D21, and D31, and resolved Q7 and Q9 ([§27](#27-open-questions)). Confirmed the grammar set, with `tree-sitter-containerfile` for Dockerfiles, and recorded the syntax worker's job handling, highlighting within a frame's budget, and the `[syntax]` limits ([§9.2](#92-tree-sitter-integration), [§9.3](#93-safeguards)); the status line components, message view, themes, and terminal title ([§8.3](#83-status-line-tab-line-messages)–[§8.5](#85-terminal-features)); the file tree as a window and the picker's worker, sources, and limits, with live grep on fixed text ([§14](#14-file-browser-and-fuzzy-finder)); `[syntax]` and `[statusline]` ([§17.2](#172-structure)); recent files in the state file ([§18](#18-persistent-state)); the source layout and the approved `nucleo` and `ignore` ([§24](#24-project-structure-and-dependencies)). |
+| 2026-12-22 | M4 implementation. Decided D30 with continuation patterns (G7), and added `:Job list`, `:Job stop`, and `:Job view` (G6, [§7.2](#72-initial-command-set)). Recorded the list model, the quickfix window, the `rg` fallback, how jobs run, stream, and are limited, the jump that waits for no typed key (a Vim deviation), the built-in formats, and `:cdo`'s waits ([§15](#15-quickfix-grep-and-make)); the keys of `[grep]` and `[make]` ([§17.2](#172-structure)). Then, as in Vim: location lists that stay while a window shows them, `:cdo` as `ex_listdo()`, and `:g`, `:normal`, and `:cdo` inside each other, waiting for jobs, files, and questions as frames ([§7.5](#75-substitute-and-global), [§7.6](#76-shell-commands-and-filters), [§15](#15-quickfix-grep-and-make)); shell commands inside `:g` and `:normal`, the "Press ENTER" prompt reading queued keys and ignoring the keys that scroll back, and "shell returned N" as a message ([§7.6](#76-shell-commands-and-filters)). |
+| 2026-12-23 | M4 review. The rest of a command line after `|` waits for writes, reads, jobs, and shell commands as a frame, and a command that failed while it waited ends its line and its `:normal` keys; no check for changes made by others while frames wait ([§7.5](#75-substitute-and-global)). `:cdo` stops at a file that could not be read, and error formats read the first 64 KiB of a line (documented deviations); jobs decode each line by itself, are killed at once when stopped, and are waited for at exit; the `grep` fallback skips devices and counts its operands; list and job buffers stay when their window closes ([§15](#15-quickfix-grep-and-make)). |

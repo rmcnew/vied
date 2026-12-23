@@ -23,6 +23,7 @@ mod global;
 mod helpcmd;
 mod history;
 mod insert;
+mod jobs;
 mod linecmd;
 mod listing;
 mod mappings;
@@ -31,6 +32,7 @@ mod normal;
 mod operator;
 mod output;
 mod picker;
+mod quickfix;
 mod recovery;
 mod repeat;
 mod search;
@@ -65,11 +67,13 @@ use crate::core::event::{
     LoadedFile, ServiceMessage, ShutdownReason, TerminalEvent, TimerId,
 };
 use crate::core::keymap::{KeyInput, Keymaps, MapDefinition};
-use crate::core::layout::Window;
+use crate::core::layout::{Window, WindowId};
 use crate::core::location::{EnvPath, Location};
 use crate::core::marks::{MarkMove, map_mark};
 use crate::core::options::{OptionContext, OptionId, OptionStore, OptionValue};
 use crate::core::presentation::PresentationConfig;
+use crate::core::quickfix::ListStack;
+use crate::core::quickfix::format::QuickfixConfig;
 use crate::core::registers::{
     ClipboardOption, RegisterName, RegisterValue, Registers, WriteReason,
 };
@@ -235,6 +239,8 @@ pub struct EditorConfig {
     pub presentation: PresentationConfig,
     /// The terminal's color depth, which themes are downsampled to.
     pub color_depth: ColorDepth,
+    /// The error formats and output limits of `:grep` and `:make` (`[grep]`, `[make]`).
+    pub quickfix: QuickfixConfig,
 }
 
 impl Default for EditorConfig {
@@ -260,6 +266,7 @@ impl Default for EditorConfig {
             mappings: Vec::new(),
             presentation: PresentationConfig::default(),
             color_depth: ColorDepth::default(),
+            quickfix: QuickfixConfig::default(),
         }
     }
 }
@@ -387,7 +394,7 @@ pub struct Editor {
     /// How deeply `:normal` commands are nested; their changes form one undo step.
     normal_depth: usize,
     /// The `:normal` commands running, the innermost last; they stay while one waits for the
-    /// clipboard.
+    /// clipboard, a file, or a job.
     normal_runs: Vec<global::NormalRun>,
     /// How the next read of a buffer's file decodes it (`:e ++enc`).
     read_options: Option<files::ReadOptions>,
@@ -459,6 +466,38 @@ pub struct Editor {
     next_picker: u64,
     /// Where the cursor goes in a buffer picked from live grep, once its file is read.
     picked_position: Option<(BufferId, Position)>,
+    /// The quickfix lists (`:help quickfix-error-lists`).
+    quickfix: ListStack,
+    /// The location lists, by the window each belongs to (`:help location-list`).
+    location_lists: HashMap<WindowId, ListStack>,
+    /// The buffers that show lists, and what each shows.
+    list_buffers: HashMap<BufferId, quickfix::ListBuffer>,
+    /// The `:cdo` and `:cfdo` commands that run, the innermost last.
+    list_runs: Vec<quickfix::ListRun>,
+    /// The rest of command lines whose command waits for a write, a read, or a job, the
+    /// innermost last (see `global`).
+    line_runs: Vec<global::LineRun>,
+    /// The job that a `:grep` or `:make` run inside `:g`, `:normal`, or `:cdo`, or followed
+    /// by `|` and another command, started: they wait for it, and typed keys with them.
+    waiting_job: Option<u64>,
+    /// The job that the command being run started, for the rest of its line to wait for.
+    started_job: Option<u64>,
+    /// The number of the last `:g`, `:normal`, `:cdo`, or rest of a line started; the one
+    /// with the highest number that still runs is the innermost.
+    frame_seq: u64,
+    /// Where the cursor goes in a buffer gone to from a list, once its file is read.
+    entry_position: Option<quickfix::EntryPosition>,
+    /// The background jobs that run, and the last ones that ended.
+    jobs: Vec<jobs::Job>,
+    /// The id the next job gets.
+    next_job: u64,
+    /// Counts the keys, pastes, and mouse events received: a job that ends goes to its
+    /// first entry only if none came since it started.
+    input_serial: u64,
+    /// The error formats and output limits of `:grep` and `:make`.
+    quickfix_config: QuickfixConfig,
+    /// The picker whose results `<C-q>` asked for, and the title of their list.
+    picker_export: Option<(u64, String)>,
 }
 
 impl Editor {
@@ -578,6 +617,20 @@ impl Editor {
             picker: None,
             next_picker: 0,
             picked_position: None,
+            quickfix: ListStack::default(),
+            location_lists: HashMap::new(),
+            list_buffers: HashMap::new(),
+            list_runs: Vec::new(),
+            line_runs: Vec::new(),
+            waiting_job: None,
+            started_job: None,
+            frame_seq: 0,
+            entry_position: None,
+            jobs: Vec::new(),
+            next_job: 1,
+            input_serial: 0,
+            quickfix_config: config.quickfix,
+            picker_export: None,
         };
         editor.define_default_mappings();
         editor.define_config_mappings(config.mappings);
@@ -723,6 +776,14 @@ impl Editor {
         if self.exit.is_some() {
             return Vec::new();
         }
+        if matches!(
+            event,
+            Event::Terminal(
+                TerminalEvent::Key(_) | TerminalEvent::Paste(_) | TerminalEvent::Mouse(_)
+            )
+        ) {
+            self.input_serial = self.input_serial.wrapping_add(1);
+        }
         match event {
             Event::Terminal(TerminalEvent::Key(key)) => self.handle_key(key),
             Event::Terminal(TerminalEvent::Paste(text)) => {
@@ -766,6 +827,7 @@ impl Editor {
             }
         }
         if self.exit.is_none() {
+            self.tidy_lists();
             self.run_wanted_check();
             self.fit_gutters();
         }
@@ -1126,8 +1188,12 @@ impl Editor {
             } else if self.clipboard_wait.is_some() {
                 self.cancel_clipboard_wait();
             } else if self.shell_running() {
+                // Like Vim's got_int, the interrupt also ends the commands that wait for it.
                 self.interrupt_shell();
-            } else {
+                self.abandon_commands();
+            } else if self.commands_hold_input() {
+                self.interrupt_commands();
+            } else if self.holds_input() {
                 self.interrupt_read_wait();
             }
             return;
@@ -1152,10 +1218,12 @@ impl Editor {
     }
 
     /// Returns `true` while typed keys and pastes wait: for the clipboard (gap G5), for a
-    /// shell command, or for the window's file to be read.
+    /// shell command, for commands that wait for a job or a file (see `global`), or for the
+    /// window's file to be read.
     fn holds_input(&self) -> bool {
         self.clipboard_wait.is_some()
             || self.shell_running()
+            || self.commands_hold_input()
             || (!self.read_wait_interrupted && self.reading_window_file())
     }
 
@@ -1226,7 +1294,7 @@ impl Editor {
         if self.prompt.is_some() {
             // The next key answers the question, as in Vim's confirm().
             self.prompt_key(key);
-            self.continue_global();
+            self.resume_commands();
             return;
         }
         if self.confirm.is_some() {
@@ -1337,12 +1405,25 @@ impl Editor {
                 self.read_done(buffer, result);
             }
             ServiceMessage::FileLoaded { buffer, result } => {
+                // Commands that wait for the read go on once it is done (see `global`); a
+                // failure from before it is not theirs.
+                let frames = self.in_frame();
+                if frames {
+                    self.failed = false;
+                }
                 match result {
                     Ok(file) => self.file_loaded(buffer, file),
                     Err(failure) => self.load_failed(buffer, &failure),
                 }
                 if let Some((_, commands)) = self.startup_commands.take_if(|(b, _)| *b == buffer) {
                     self.run_commands(commands);
+                }
+                if frames {
+                    self.resume_commands();
+                    if self.failed && self.typeahead.has_stuffed() {
+                        self.typeahead.clear_stuffed();
+                        self.parser.reset();
+                    }
                 }
                 self.after_read();
             }
@@ -1351,7 +1432,17 @@ impl Editor {
                 revision,
                 location,
                 result,
-            } => self.file_written(buffer, revision, &location, result),
+            } => {
+                let frames = self.in_frame();
+                if frames {
+                    self.failed = false;
+                }
+                self.file_written(buffer, revision, &location, result);
+                if frames {
+                    self.resume_commands();
+                    self.after_commands_resumed();
+                }
+            }
             ServiceMessage::FileChanged { buffer, change } => self.file_changed(buffer, change),
             ServiceMessage::FileTouched { buffer } => self.file_touched(buffer),
             ServiceMessage::RecoveryFound {
@@ -1374,7 +1465,24 @@ impl Editor {
             ServiceMessage::DirectoryChanged { location } => self.tree_directory_changed(location),
             ServiceMessage::PickerResults(results) => self.picker_results(*results),
             ServiceMessage::PickerPreview(preview) => self.picker_preview(*preview),
+            ServiceMessage::PickerExported { id, items, more } => {
+                self.picker_exported(id, items, more);
+            }
             ServiceMessage::ShellDone { id, result } => self.shell_done(id, result),
+            ServiceMessage::JobStarted { id, fallback } => self.job_started(id, fallback),
+            ServiceMessage::JobOutput { id, text } => self.job_output(id, &text),
+            ServiceMessage::JobDone { id, result } => {
+                let waited = self.waiting_job.take_if(|job| *job == id).is_some();
+                if waited {
+                    // Its failure is that of the command that waited.
+                    self.failed = false;
+                }
+                self.job_done(id, result, waited);
+                if waited {
+                    self.resume_commands();
+                    self.after_commands_resumed();
+                }
+            }
             ServiceMessage::Resumed => self.resumed(),
             ServiceMessage::StateLoaded { state, notice } => self.state_loaded(&state, notice),
             ServiceMessage::ConfigLoaded(update) => self.config_loaded(*update),
@@ -1507,6 +1615,7 @@ impl Editor {
             self.find_recovery(buffer);
             self.remember_recent(buffer);
             self.go_to_picked_position(buffer);
+            self.go_to_entry_position(buffer);
         }
         self.redraw = true;
     }
@@ -1583,6 +1692,14 @@ impl Editor {
         if state == LoadState::New {
             // A file that was never written can still have recovery data.
             self.find_recovery(buffer);
+            // The cursor goes where the picker or a list entry said, as after a read.
+            self.go_to_picked_position(buffer);
+            self.go_to_entry_position(buffer);
+        } else {
+            // Nothing was read: the place waiting for the text is forgotten, so that a later
+            // read does not move the cursor there.
+            self.picked_position.take_if(|(b, _)| *b == buffer);
+            self.forget_entry_position(buffer);
         }
     }
 
@@ -1779,11 +1896,7 @@ impl Editor {
             self.parser.reset();
             self.clipboard_fresh.clear();
             self.info("Interrupted");
-            self.abandon_normal();
-            if self.global.is_some() {
-                self.search.totals.interrupted = true;
-                self.end_global();
-            }
+            self.abandon_commands();
             if self.mode == Mode::InsertNormal {
                 // The command `<C-o>` ran did not finish; Insert mode continues.
                 self.resume_insert();
@@ -1798,8 +1911,7 @@ impl Editor {
         // already are not read again.
         self.clipboard_fresh.push(selection);
         self.run_resume(resume);
-        self.continue_normal(0);
-        self.continue_global();
+        self.resume_commands();
         if self.clipboard_wait.is_none() {
             self.clipboard_fresh.clear();
             if self.mode == Mode::InsertNormal {
@@ -1916,9 +2028,10 @@ impl Editor {
     }
 
     /// Ends the current undo step; the next change starts a new one. While `:g` or
-    /// `:normal` runs, its changes stay in one step (`:help :g`).
+    /// `:normal` runs, its changes stay in one step (`:help :g`), also those made when a
+    /// wait in it ends, such as a filter's.
     fn commit_undo(&mut self) {
-        if self.global.is_some() || self.normal_depth > 0 {
+        if self.global.is_some() || self.normal_depth > 0 || !self.normal_runs.is_empty() {
             return;
         }
         self.end_undo_step();

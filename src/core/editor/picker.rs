@@ -6,7 +6,8 @@
 //! ([`ServiceMessage::PickerResults`](crate::core::event::ServiceMessage::PickerResults)).
 //! Typed keys are never mapped while the picker is open: they edit the query, move the
 //! selection, or pick. Buffers are previewed from their text; other files are read by the
-//! service.
+//! service. `<C-q>` sends every result that matches to the quickfix list (plan M4.3); the
+//! service has them all, where the editor has only the best.
 
 use std::sync::Arc;
 
@@ -16,14 +17,16 @@ use crate::core::ex::commands;
 use crate::core::keymap::{Key, KeyInput, NamedAction};
 use crate::core::location::{EnvId, Location};
 use crate::core::picker::{
-    PickTarget, PickerFeed, PickerItem, PickerLayout, PickerResults, PickerSource, PickerState,
-    Preview, PreviewRequest, preview_range,
+    MAX_PICKER_EXPORT, PickTarget, PickerFeed, PickerItem, PickerLayout, PickerResults,
+    PickerSource, PickerState, Preview, PreviewRequest, preview_range,
 };
+use crate::core::quickfix::{Entry, QuickfixError, QuickfixList};
 use crate::core::state::{RECENT_FILES_LIMIT, SavedRecentFile};
 use crate::core::text::{ByteCol, LineIdx, Position};
 
 use super::Editor;
 use super::excmd::ExCall;
+use super::quickfix::ListTarget;
 use super::tree::OpenIn;
 
 impl Editor {
@@ -82,6 +85,14 @@ impl Editor {
             PickerSource::Recent => PickerFeed::Items(self.recent_items()),
             PickerSource::Commands => PickerFeed::Items(self.command_items()),
             PickerSource::Help => PickerFeed::Items(self.help_items()),
+            PickerSource::Quickfix => {
+                let items = self.quickfix_items();
+                if items.is_empty() {
+                    self.error(QuickfixError::NoErrors.to_string());
+                    return;
+                }
+                PickerFeed::Items(items)
+            }
         };
         self.close_picker();
         self.next_picker = self.next_picker.wrapping_add(1);
@@ -169,6 +180,129 @@ impl Editor {
             .collect()
     }
 
+    /// The valid entries of the current quickfix list, as the quickfix window shows them.
+    fn quickfix_items(&self) -> Vec<PickerItem> {
+        let Some(list) = self.quickfix.current() else {
+            return Vec::new();
+        };
+        let id = list.id();
+        list.entries()
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.valid)
+            .filter_map(|(index, entry)| {
+                let location = entry.location.clone()?;
+                let file = self.location_name(&location);
+                Some(PickerItem {
+                    text: entry.window_line(&file),
+                    target: PickTarget::Entry {
+                        list: id,
+                        index,
+                        location,
+                        line: entry.line.checked_sub(1),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    /// Entry `index` of quickfix list `list`, if the list still holds it in `location`.
+    fn picked_entry(&self, list: u64, index: usize, location: &Location) -> Option<&Entry> {
+        self.quickfix
+            .by_id(list)?
+            .entries()
+            .get(index)
+            .filter(|entry| entry.location.as_ref() == Some(location))
+    }
+
+    /// `<C-q>`: asks the service for every result that matches, for the quickfix list, and
+    /// closes the picker. Results that are not places in files stay in the picker.
+    fn export_picker(&mut self) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        if matches!(picker.source(), PickerSource::Commands | PickerSource::Help) {
+            self.error("vied: these results are not places in files");
+            return;
+        }
+        let id = picker.id();
+        let title = format!(":Pick {} {}", picker.source(), picker.query());
+        self.effects.push(Effect::PickerExport { id });
+        self.picker_export = Some((id, title.trim_end().to_string()));
+        self.close_picker();
+    }
+
+    /// The service sent the results `<C-q>` asked for: they become a new quickfix list, which
+    /// the quickfix window shows.
+    pub(super) fn picker_exported(&mut self, id: u64, items: Vec<PickerItem>, more: bool) {
+        let Some((_, title)) = self.picker_export.take_if(|(wanted, _)| *wanted == id) else {
+            return;
+        };
+        let entries: Vec<Entry> = items
+            .into_iter()
+            .filter_map(|item| {
+                let (location, line, col) = match item.target {
+                    PickTarget::File {
+                        location,
+                        line,
+                        col,
+                    } => (location, line, col),
+                    // An entry is copied whole, with its column, end, kind, and own text.
+                    PickTarget::Entry {
+                        list,
+                        index,
+                        location,
+                        line,
+                    } => match self.picked_entry(list, index, &location) {
+                        Some(entry) => return Some(entry.clone()),
+                        None => (location, line, None),
+                    },
+                    PickTarget::Buffer(buffer) => {
+                        (self.buffers.get(buffer)?.location()?.clone(), None, None)
+                    }
+                    PickTarget::Command(_) | PickTarget::Action(_) | PickTarget::Help(_) => {
+                        return None;
+                    }
+                };
+                // A file or a buffer is its name, which the quickfix window shows already.
+                let text = if line.is_some() {
+                    item.text
+                } else {
+                    String::new()
+                };
+                Some(Entry {
+                    location: Some(location),
+                    line: line.map_or(0, |l| l + 1),
+                    col: col.map_or(0, |c| c + 1),
+                    text,
+                    valid: true,
+                    ..Entry::default()
+                })
+            })
+            .collect();
+        let count = entries.len();
+        self.set_quickfix_list(&title, entries);
+        // As `:cwindow` does, an empty list opens no window.
+        if count > 0 {
+            let buffer = self.list_buffer(ListTarget::Quickfix);
+            let previous = self.window_id();
+            if let Some(window) = self.open_list_window(ListTarget::Quickfix, buffer, None) {
+                self.enter_window(window);
+                if previous != window {
+                    self.tab.previous = Some(previous);
+                }
+            }
+        }
+        if more {
+            self.warn(format!(
+                "vied: the quickfix list holds the first {MAX_PICKER_EXPORT} results"
+            ));
+        } else {
+            let noun = if count == 1 { "entry" } else { "entries" };
+            self.info(format!("{title}: {count} {noun}"));
+        }
+    }
+
     /// How many results the picker shows on this screen.
     fn picker_rows(&self) -> usize {
         PickerLayout::new(
@@ -230,6 +364,7 @@ impl Editor {
             _ if ctrl('s') => return self.pick(OpenIn::Split),
             _ if ctrl('v') => return self.pick(OpenIn::VerticalSplit),
             _ if ctrl('t') => return self.pick(OpenIn::Tab),
+            _ if ctrl('q') => return self.export_picker(),
             Key::Tab if shift => picker.move_selection(-1, rows),
             Key::Down | Key::Tab => picker.move_selection(1, rows),
             _ if ctrl('n') || ctrl('j') => picker.move_selection(1, rows),
@@ -304,7 +439,7 @@ impl Editor {
         };
         let preview = match target {
             PickTarget::Buffer(buffer) => self.buffer_preview(id, buffer, None),
-            PickTarget::File { location, line, .. } => {
+            PickTarget::File { location, line, .. } | PickTarget::Entry { location, line, .. } => {
                 let loaded = self.buffers.iter().find(|(_, b)| {
                     b.location() == Some(&location) && b.load_state() == LoadState::Loaded
                 });
@@ -424,6 +559,19 @@ impl Editor {
             PickTarget::Buffer(buffer) => {
                 if self.window_for_opening(how) {
                     self.goto_buffer(buffer, false);
+                }
+            }
+            PickTarget::Entry {
+                list,
+                index,
+                location,
+                ..
+            } => {
+                let current = self.quickfix.current().map(QuickfixList::id) == Some(list);
+                if !current || self.picked_entry(list, index, &location).is_none() {
+                    self.error("vied: the quickfix list has changed since it was picked from");
+                } else if self.window_for_opening(how) {
+                    let _ = self.go_to_entry(ListTarget::Quickfix, index, false);
                 }
             }
             PickTarget::Command(name) => {
@@ -567,7 +715,7 @@ mod tests {
         let _ = keys(&mut editor, ":Pick<CR>");
         assert_eq!(
             message_text(&editor),
-            "vied: :Pick needs a source: files, buffers, recent, grep, commands, help"
+            "vied: :Pick needs a source: files, buffers, recent, grep, commands, help, quickfix"
         );
         let _ = keys(&mut editor, ":Pick symbols<CR>");
         assert!(message_text(&editor).starts_with("vied: unknown picker source: symbols"));
@@ -921,5 +1069,279 @@ mod tests {
         let effects = keys(&mut editor, "\\r");
         let names: Vec<String> = items(&effects).into_iter().map(|i| i.text).collect();
         assert_eq!(names, ["b.txt", "a.txt", "/old/notes.md"]);
+    }
+
+    fn qf_entry(name: &str, line: usize, text: &str) -> Entry {
+        Entry {
+            location: Some(Location::local(path(&format!("/test/{name}")))),
+            line,
+            text: text.to_string(),
+            valid: true,
+            ..Entry::default()
+        }
+    }
+
+    fn exported(editor: &mut Editor, id: u64, items: Vec<PickerItem>, more: bool) {
+        let _ = editor.handle(Event::Service(ServiceMessage::PickerExported {
+            id,
+            items,
+            more,
+        }));
+    }
+
+    #[test]
+    fn pick_quickfix_lists_the_places_and_picking_one_makes_it_current() {
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let _ = keys(&mut editor, ":Pick quickfix<CR>");
+        assert_eq!(message_text(&editor), "E42: No Errors");
+        assert!(editor.picker().is_none());
+        editor.set_quickfix_list(
+            ":test",
+            vec![
+                qf_entry("a.txt", 1, "first"),
+                Entry::text_only("a note"),
+                qf_entry("b.txt", 1, "second"),
+            ],
+        );
+        let effects = keys(&mut editor, ":Pick quickfix<CR>");
+        let listed = items(&effects);
+        let shown: Vec<(&str, Option<usize>)> = listed
+            .iter()
+            .map(|i| match &i.target {
+                PickTarget::Entry { index, .. } => (i.text.as_str(), Some(*index)),
+                _ => (i.text.as_str(), None),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [("a.txt|1| first", Some(0)), ("b.txt|1| second", Some(2))]
+        );
+        let _ = publish(&mut editor, listed);
+        let effects = keys(&mut editor, "<Down><CR>");
+        answer_reads(&mut editor, effects);
+        assert!(editor.picker().is_none());
+        assert_eq!(current_name(&editor), "b.txt");
+        assert_eq!(editor.quickfix_list().map(|l| l.index()), Some(2));
+    }
+
+    #[test]
+    fn ctrl_q_sends_every_match_to_a_new_quickfix_list() {
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let _ = keys(&mut editor, "\\/");
+        let id = editor.picker().expect("a picker").id();
+        let _ = keys(&mut editor, "let");
+        let _ = publish(&mut editor, vec![file_item("/test/c.rs", Some(2), Some(3))]);
+        let effects = keys(&mut editor, "<C-q>");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::PickerExport { id: sent } if *sent == id))
+        );
+        assert!(editor.picker().is_none());
+        // Results for another picker are not wanted.
+        exported(
+            &mut editor,
+            id + 1,
+            vec![file_item("/test/x.rs", None, None)],
+            false,
+        );
+        assert!(editor.quickfix_list().is_none());
+        exported(
+            &mut editor,
+            id,
+            vec![
+                file_item("/test/c.rs", Some(2), Some(3)),
+                file_item("/test/d.rs", None, None),
+            ],
+            false,
+        );
+        let list = editor.quickfix_list().expect("a list");
+        assert_eq!(list.title(), ":Pick grep let");
+        let places: Vec<(usize, usize, &str)> = list
+            .entries()
+            .iter()
+            .map(|e| (e.line, e.col, e.text.as_str()))
+            .collect();
+        assert_eq!(places, [(3, 4, "/test/c.rs"), (0, 0, "")]);
+        assert_eq!(
+            editor.current_buffer().map(|b| b.kind()),
+            Some(crate::core::buffer::BufferKind::Quickfix)
+        );
+        assert_eq!(message_text(&editor), ":Pick grep let: 2 entries");
+        // The same answer again changes nothing.
+        exported(&mut editor, id, Vec::new(), false);
+        assert_eq!(editor.quickfix_stack().len(), 1);
+    }
+
+    #[test]
+    fn ctrl_q_from_pick_quickfix_keeps_each_entry_whole() {
+        // Review finding H-3: the new list's entries lost their column, end, and kind, an
+        // entry for a whole file lost its text, and the quickfix window showed every name
+        // twice.
+        use crate::core::quickfix::EntryKind;
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let mut error = qf_entry("a.txt", 1, "cannot find value");
+        error.col = 5;
+        error.end_line = 1;
+        error.end_col = 9;
+        error.kind = EntryKind::Error;
+        let whole_file = qf_entry("b.txt", 0, "a note on the file");
+        editor.set_quickfix_list(":test", vec![error.clone(), whole_file.clone()]);
+        let effects = keys(&mut editor, ":Pick quickfix<CR>");
+        let listed = items(&effects);
+        let id = editor.picker().expect("a picker").id();
+        let _ = publish(&mut editor, listed.clone());
+        let _ = keys(&mut editor, "<C-q>");
+        exported(&mut editor, id, listed, false);
+        let list = editor.quickfix_list().expect("a list");
+        assert_eq!(list.title(), ":Pick quickfix");
+        assert_eq!(list.entries(), [error.clone(), whole_file.clone()]);
+        assert_eq!(
+            editor.text().map(|t| t.contents().to_string()),
+            Some(format!(
+                "{}\n{}",
+                error.window_line("a.txt"),
+                whole_file.window_line("b.txt")
+            ))
+        );
+    }
+
+    /// How many windows of the current tab page show a quickfix list.
+    fn list_windows(editor: &Editor) -> usize {
+        editor
+            .window_ids()
+            .into_iter()
+            .filter(|&id| {
+                editor
+                    .window_by_id(id)
+                    .and_then(|w| editor.buffers.get(w.buffer()))
+                    .is_some_and(|b| b.kind() == crate::core::buffer::BufferKind::Quickfix)
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_place_picked_from_the_quickfix_window_opens_where_an_entry_would() {
+        // Review finding H-3: a split window or tab page made from the quickfix window showed
+        // the list again, and a file picked with <CR> replaced the list.
+        for how in ["<C-s>", "<C-v>", "<C-t>", "<CR>"] {
+            let mut editor = editor_with_files(files_config(), &["a.txt"]);
+            editor.set_quickfix_list(
+                ":test",
+                vec![
+                    qf_entry("a.txt", 1, "first"),
+                    qf_entry("b.txt", 1, "second"),
+                ],
+            );
+            let _ = keys(&mut editor, ":copen<CR>");
+            assert_eq!(list_windows(&editor), 1);
+            let effects = keys(&mut editor, ":Pick quickfix<CR>");
+            let _ = publish(&mut editor, items(&effects));
+            let effects = keys(&mut editor, &format!("<Down>{how}"));
+            answer_reads(&mut editor, effects);
+            assert_eq!(current_name(&editor), "b.txt", "{how}");
+            let (windows, lists, tabs) = match how {
+                "<C-t>" => (1, 0, 2),
+                "<CR>" => (2, 1, 1),
+                _ => (3, 1, 1),
+            };
+            assert_eq!(editor.window_ids().len(), windows, "{how}");
+            assert_eq!(list_windows(&editor), lists, "{how}");
+            assert_eq!(editor.tab_count(), tabs, "{how}");
+        }
+        // A file picked from any picker goes there too.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        editor.set_quickfix_list(":test", vec![qf_entry("a.txt", 1, "first")]);
+        let _ = keys(&mut editor, ":copen<CR>");
+        let _ = keys(&mut editor, "\\f");
+        let _ = publish(&mut editor, vec![file_item("/test/c.txt", None, None)]);
+        let effects = keys(&mut editor, "<CR>");
+        answer_reads(&mut editor, effects);
+        assert_eq!(current_name(&editor), "c.txt");
+        assert_eq!(editor.window_ids().len(), 2);
+        assert_eq!(list_windows(&editor), 1, "the list stays");
+    }
+
+    #[test]
+    fn an_entry_picked_after_its_list_was_replaced_is_not_gone_to() {
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        editor.set_quickfix_list(
+            ":one",
+            vec![
+                qf_entry("a.txt", 1, "first"),
+                qf_entry("b.txt", 1, "second"),
+            ],
+        );
+        let effects = keys(&mut editor, ":Pick quickfix<CR>");
+        let _ = publish(&mut editor, items(&effects));
+        editor.set_quickfix_list(
+            ":two",
+            vec![
+                qf_entry("c.txt", 1, "third"),
+                qf_entry("d.txt", 1, "fourth"),
+            ],
+        );
+        let effects = keys(&mut editor, "<Down><CR>");
+        answer_reads(&mut editor, effects);
+        assert_eq!(current_name(&editor), "a.txt");
+        assert_eq!(
+            message_text(&editor),
+            "vied: the quickfix list has changed since it was picked from"
+        );
+    }
+
+    #[test]
+    fn ctrl_q_with_no_places_opens_no_window() {
+        // Review finding L-4: an empty quickfix window opened and took the focus.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let _ = keys(&mut editor, "\\/");
+        let id = editor.picker().expect("a picker").id();
+        let _ = keys(&mut editor, "zebra");
+        let _ = keys(&mut editor, "<C-q>");
+        exported(&mut editor, id, Vec::new(), false);
+        assert_eq!(editor.window_ids().len(), 1);
+        assert_eq!(current_name(&editor), "a.txt");
+        assert_eq!(message_text(&editor), ":Pick grep zebra: 0 entries");
+        assert_eq!(editor.quickfix_list().map(|l| l.len()), Some(0));
+    }
+
+    #[test]
+    fn ctrl_q_says_when_the_list_holds_only_the_first_results() {
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let _ = keys(&mut editor, "\\f");
+        let id = editor.picker().expect("a picker").id();
+        let _ = keys(&mut editor, "<C-q>");
+        exported(
+            &mut editor,
+            id,
+            vec![file_item("/test/c.rs", None, None)],
+            true,
+        );
+        assert_eq!(
+            message_text(&editor),
+            format!("vied: the quickfix list holds the first {MAX_PICKER_EXPORT} results")
+        );
+        assert_eq!(editor.quickfix_list().map(|l| l.len()), Some(1));
+    }
+
+    #[test]
+    fn ctrl_q_keeps_results_that_are_not_places_in_the_picker() {
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        for source in ["commands", "help"] {
+            let effects = keys(&mut editor, &format!(":Pick {source}<CR>"));
+            assert!(opened(&effects).is_some());
+            let effects = keys(&mut editor, "<C-q>");
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::PickerExport { .. }))
+            );
+            assert_eq!(
+                message_text(&editor),
+                "vied: these results are not places in files"
+            );
+            assert!(editor.picker().is_some());
+            let _ = keys(&mut editor, "<Esc>");
+        }
     }
 }

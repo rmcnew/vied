@@ -1,5 +1,7 @@
 //! Shell commands (plan M2.10, design §7.6, §8.5): captured commands run in the background,
-//! and commands that need the terminal run while vied hands it over.
+//! and commands that need the terminal run while vied hands it over. Background jobs (`:grep`,
+//! `:make`, plan M4.3) run here too, several at a time, with their output streamed to the
+//! editor as it comes.
 //!
 //! A captured command (a filter, `:r !`, `:w !`) gets its input through a pipe that is written
 //! while its output is read, so that neither side waits for the other. Its output, standard
@@ -20,9 +22,15 @@ use tokio_util::sync::CancellationToken;
 use super::event_loop::Screen;
 use super::registry::EnvRegistry;
 use crate::core::editor::Editor;
-use crate::core::event::{ServiceMessage, ShellJob, ShellMode, ShellOutcome, TerminalEvent};
+use crate::core::event::{
+    JobEnd, JobSpec, ServiceMessage, ShellJob, ShellMode, ShellOutcome, TerminalEvent,
+    prompt_ignores,
+};
+use crate::core::location::EnvId;
 use crate::core::text::make_visible;
-use crate::env::{ChildOutput, CommandSpec, EnvHandle, EnvResolver, ProcessGroup, StdioSpec};
+use crate::env::{
+    ChildOutput, CommandSpec, EnvErrorKind, EnvHandle, EnvResolver, ProcessGroup, StdioSpec,
+};
 use crate::ui::terminal::{self as term, InputTask};
 
 /// Runs captured shell commands; at most one runs at a time, as the editor waits for each.
@@ -75,6 +83,19 @@ impl JobRunner {
             cancel.cancel();
         }
     }
+
+    /// Kills the command that runs, if any, and returns its task, for the editor to wait for
+    /// as it exits.
+    pub fn stop_all(&mut self) -> Vec<JoinHandle<()>> {
+        self.current
+            .take()
+            .map(|(_, cancel, handle)| {
+                cancel.cancel();
+                handle
+            })
+            .into_iter()
+            .collect()
+    }
 }
 
 impl Drop for JobRunner {
@@ -85,6 +106,332 @@ impl Drop for JobRunner {
             cancel.cancel();
         }
     }
+}
+
+/// How long the check whether a fallback is needed may take (`rg --version`).
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs background jobs (`:grep`, `:make`): any number at a time, each with its output
+/// streamed to the editor and its processes in a process group of their own, so that
+/// stopping a job stops everything it started.
+#[derive(Debug)]
+pub struct BackgroundJobs {
+    envs: EnvRegistry,
+    services: mpsc::Sender<ServiceMessage>,
+    running: std::collections::HashMap<u64, (CancellationToken, JoinHandle<()>)>,
+    probes: Probes,
+}
+
+/// The programs known to run in each environment, so that `rg --version` runs once per
+/// environment rather than before every `:grep`. Only programs that ran are kept: a program
+/// that could not start costs little to look for again, and may have been installed since.
+type Probes = Arc<std::sync::Mutex<std::collections::HashSet<(EnvId, String)>>>;
+
+impl BackgroundJobs {
+    /// Creates a runner that starts jobs in `envs` and reports on `services`.
+    #[must_use]
+    pub fn new(envs: EnvRegistry, services: mpsc::Sender<ServiceMessage>) -> Self {
+        Self {
+            envs,
+            services,
+            running: std::collections::HashMap::new(),
+            probes: Probes::default(),
+        }
+    }
+
+    /// Starts `job`; it answers with [`ServiceMessage::JobStarted`], then
+    /// [`ServiceMessage::JobOutput`] as output comes, and last [`ServiceMessage::JobDone`].
+    pub fn start(&mut self, job: JobSpec) {
+        self.running.retain(|_, (_, handle)| !handle.is_finished());
+        let id = job.id;
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let env = self.envs.resolve(job.env);
+        let services = self.services.clone();
+        let probes = Arc::clone(&self.probes);
+        let handle = tokio::spawn(async move {
+            let result = match env {
+                Some(env) => run_streaming(&env, job, &token, &services, &probes).await,
+                None => Err("vied: the job's environment is not available".to_string()),
+            };
+            // The editor is gone if this fails; nothing waits for the answer then.
+            let _ = services.send(ServiceMessage::JobDone { id, result }).await;
+        });
+        if let Some((old, _)) = self.running.insert(id, (cancel, handle)) {
+            old.cancel();
+        }
+    }
+
+    /// Stops the job with this id, if it still runs; it still answers.
+    pub fn stop(&mut self, id: u64) {
+        if let Some((cancel, _)) = self.running.get(&id) {
+            cancel.cancel();
+        }
+    }
+
+    /// Stops every job and returns their tasks, for the editor to wait for as it exits: each
+    /// kills its processes and waits for them.
+    pub fn stop_all(&mut self) -> Vec<JoinHandle<()>> {
+        self.running
+            .drain()
+            .map(|(_, (cancel, handle))| {
+                cancel.cancel();
+                handle
+            })
+            .collect()
+    }
+}
+
+impl Drop for BackgroundJobs {
+    fn drop(&mut self) {
+        for (cancel, _) in self.running.values() {
+            cancel.cancel();
+        }
+    }
+}
+
+/// Returns `false` if `program` cannot be started in environment `id` because it is not
+/// installed; a program found to run there once is not looked for again.
+async fn program_runs(env: &EnvHandle, id: EnvId, program: &str, probes: &Probes) -> bool {
+    let key = (id, program.to_string());
+    if probes.lock().is_ok_and(|known| known.contains(&key)) {
+        return true;
+    }
+    let runs = probe(env, program).await;
+    if runs && let Ok(mut known) = probes.lock() {
+        known.insert(key);
+    }
+    runs
+}
+
+/// Runs `program --version` to see whether it can start.
+async fn probe(env: &EnvHandle, program: &str) -> bool {
+    let spec = CommandSpec::new(program)
+        .arg("--version")
+        .stdin(StdioSpec::Null)
+        .stdout(StdioSpec::Null)
+        .stderr(StdioSpec::Null);
+    match env.spawn(&spec).await {
+        Ok(mut child) => {
+            if tokio::time::timeout(PROBE_TIMEOUT, child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
+            }
+            true
+        }
+        Err(error) => error.kind() != EnvErrorKind::NotFound,
+    }
+}
+
+/// Collects a job's output and sends it to the editor in whole lines.
+struct LineSender<'a> {
+    id: u64,
+    services: &'a mpsc::Sender<ServiceMessage>,
+    /// Fires when the job is stopped; a send that waits for the editor ends then.
+    cancel: &'a CancellationToken,
+    /// Bytes after the last line break, waiting for the rest of their line.
+    pending: Vec<u8>,
+}
+
+impl LineSender<'_> {
+    /// Adds output; sends every line it completes. Returns `false` if the job was stopped
+    /// while the lines waited for the editor to take them.
+    async fn push(&mut self, bytes: &[u8]) -> bool {
+        self.pending.extend_from_slice(bytes);
+        let Some(end) = self.pending.iter().rposition(|&b| b == b'\n') else {
+            return true;
+        };
+        let rest = self.pending.split_off(end + 1);
+        let lines = std::mem::replace(&mut self.pending, rest);
+        self.send(&lines).await
+    }
+
+    /// Sends what is left, a last line without its line break. When the output was `cut` at
+    /// the limit, a character it split in two is dropped rather than read as ISO-8859-1.
+    async fn finish(&mut self, cut: bool) {
+        if cut {
+            drop_split_character(&mut self.pending);
+        }
+        if !self.pending.is_empty() {
+            let lines = std::mem::take(&mut self.pending);
+            self.send(&lines).await;
+        }
+    }
+
+    async fn send(&self, bytes: &[u8]) -> bool {
+        let text = decode_lines(bytes);
+        // A full channel must not hold up stopping the job: the editor may be busy, and the
+        // processes go on running until they are killed.
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => false,
+            _ = self.services.send(ServiceMessage::JobOutput { id: self.id, text }) => true,
+        }
+    }
+}
+
+/// Drops an incomplete UTF-8 sequence from the end of `line` when everything before it is
+/// UTF-8: a cut at a byte limit split the line's last character.
+fn drop_split_character(line: &mut Vec<u8>) {
+    if let Err(error) = std::str::from_utf8(line)
+        && error.error_len().is_none()
+    {
+        line.truncate(error.valid_up_to());
+    }
+}
+
+/// Decodes job output line by line: as UTF-8, or as ISO-8859-1 if a line is not UTF-8, so
+/// that one such line never changes how the lines around it are read.
+fn decode_lines(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        match std::str::from_utf8(line) {
+            Ok(line) => text.push_str(line),
+            Err(_) => text.extend(line.iter().copied().map(char::from)),
+        }
+    }
+    text
+}
+
+/// Runs a background job to its end, or until `cancel` fires or its output passes its limit,
+/// sending its output to `services` as it comes.
+async fn run_streaming(
+    env: &EnvHandle,
+    job: JobSpec,
+    cancel: &CancellationToken,
+    services: &mpsc::Sender<ServiceMessage>,
+    probes: &Probes,
+) -> Result<JobEnd, String> {
+    let mut command = job.command.clone();
+    let mut fallback = false;
+    if let Some(alternative) = &job.fallback {
+        // A job stopped while the check runs ends there; the check's process dies with it.
+        let runs = tokio::select! {
+            () = cancel.cancelled() => {
+                return Ok(JobEnd {
+                    stopped: true,
+                    ..JobEnd::default()
+                });
+            }
+            runs = program_runs(env, job.env, &alternative.program, probes) => runs,
+        };
+        if !runs {
+            command.clone_from(&alternative.command);
+            fallback = true;
+        }
+    }
+    let mut spec = CommandSpec::new(&job.shell)
+        .arg("-c")
+        .arg(&command)
+        .stdin(StdioSpec::Null)
+        .stdout(StdioSpec::Piped)
+        .stderr(StdioSpec::Piped)
+        .process_group(ProcessGroup::Own);
+    if let Some(cwd) = &job.cwd {
+        spec = spec.current_dir(cwd.clone());
+    }
+    let mut child = env
+        .spawn(&spec)
+        .await
+        .map_err(|e| format!("vied: cannot run '{}': {e}", job.shell))?;
+    let _ = services
+        .send(ServiceMessage::JobStarted {
+            id: job.id,
+            fallback,
+        })
+        .await;
+    // Each stream has its own partial line, so that lines of the two never mix; the command
+    // sends its standard error to standard output (`2>&1`), and the shell's own messages
+    // come on standard error.
+    let mut senders = [
+        LineSender {
+            id: job.id,
+            services,
+            cancel,
+            pending: Vec::new(),
+        },
+        LineSender {
+            id: job.id,
+            services,
+            cancel,
+            pending: Vec::new(),
+        },
+    ];
+    let mut streams = [child.take_stdout(), child.take_stderr()];
+    const CHUNK: usize = 64 * 1024;
+    let mut chunks = [vec![0u8; CHUNK], vec![0u8; CHUNK]];
+    let mut sent = 0usize;
+    let mut end = JobEnd::default();
+    // Until both streams have ended: the branch that waits for `cancel` never ends the
+    // `select!` by itself.
+    while streams.iter().any(Option::is_some) {
+        let [stdout, stderr] = &mut streams;
+        let [out_chunk, err_chunk] = &mut chunks;
+        let (read, which) = tokio::select! {
+            () = cancel.cancelled() => {
+                end.stopped = true;
+                break;
+            }
+            read = read_some(stdout, out_chunk), if stdout.is_some() => (read, 0),
+            read = read_some(stderr, err_chunk), if stderr.is_some() => (read, 1),
+        };
+        let read = match read {
+            Ok(read) => read,
+            Err(error) => {
+                let _ = child.kill().await;
+                return Err(format!("vied: reading the job's output: {error}"));
+            }
+        };
+        let (Some(chunk), Some(sender)) = (
+            chunks
+                .get(which)
+                .and_then(|c| c.get(..read))
+                .filter(|c| !c.is_empty()),
+            senders.get_mut(which),
+        ) else {
+            if let Some(stream) = streams.get_mut(which) {
+                *stream = None;
+            }
+            continue;
+        };
+        let room = job.limit.saturating_sub(sent);
+        if chunk.len() > room {
+            end.over_limit = true;
+            let _ = child.kill().await;
+            if !sender.push(chunk.get(..room).unwrap_or_default()).await {
+                end.stopped = true;
+            }
+            break;
+        }
+        sent += chunk.len();
+        if !sender.push(chunk).await {
+            end.stopped = true;
+            break;
+        }
+    }
+    // A job that was stopped is killed at once, and the end of a line that it had not
+    // finished is dropped; past the limit, the output read so far still counts.
+    if end.stopped {
+        let _ = child.kill().await;
+    } else {
+        for sender in &mut senders {
+            sender.finish(end.over_limit).await;
+        }
+    }
+    let status = tokio::select! {
+        () = cancel.cancelled(), if !end.stopped => {
+            end.stopped = true;
+            let _ = child.kill().await;
+            child.wait().await
+        }
+        status = child.wait() => status,
+    }
+    .map_err(|e| format!("vied: waiting for the job: {e}"))?;
+    end.code = status.code;
+    end.signal = status.signal;
+    Ok(end)
 }
 
 /// The arguments that run `job`'s command: `{shell} -c {command}`, or the shell alone.
@@ -381,7 +728,13 @@ impl<'t> TerminalScreen<'t> {
                     let _ = tokio::task::spawn_blocking(term::discard_input).await;
                     let _ = out.write_all(b"\r\nPress ENTER or type command to continue");
                     let _ = out.flush();
-                    outcome.key = term::read_key().await;
+                    // Keys that only scroll back through Vim's messages do nothing here.
+                    outcome.key = loop {
+                        match term::read_key().await {
+                            Some(key) if prompt_ignores(key) => {}
+                            key => break key,
+                        }
+                    };
                 }
                 Err(error) => tracing::warn!(%error, "could not read the key that continues"),
             }
@@ -432,7 +785,7 @@ impl Screen for TerminalScreen<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::location::EnvId;
+    use crate::core::location::{EnvId, EnvPath};
     use crate::env::LocalEnv;
 
     fn local() -> EnvRegistry {
@@ -697,5 +1050,364 @@ mod tests {
         let mut job = captured(1, "x", None, 1);
         job.command = None;
         assert!(shell_command(&job).arguments().is_empty());
+    }
+
+    fn background(id: u64, command: &str, limit: usize) -> JobSpec {
+        JobSpec {
+            id,
+            env: EnvId::Local,
+            cwd: None,
+            shell: "sh".to_string(),
+            command: command.to_string(),
+            fallback: None,
+            limit,
+        }
+    }
+
+    /// What a background job sent: whether it ran its fallback, its output messages, and its
+    /// end.
+    struct Report {
+        fallback: Option<bool>,
+        outputs: Vec<String>,
+        result: Result<JobEnd, String>,
+    }
+
+    async fn collect(rx: &mut mpsc::Receiver<ServiceMessage>, id: u64) -> Report {
+        let mut report = Report {
+            fallback: None,
+            outputs: Vec::new(),
+            result: Err("no end".to_string()),
+        };
+        let wait = std::time::Duration::from_secs(20);
+        while let Ok(Some(message)) = tokio::time::timeout(wait, rx.recv()).await {
+            match message {
+                ServiceMessage::JobStarted { id: got, fallback } if got == id => {
+                    report.fallback = Some(fallback);
+                }
+                ServiceMessage::JobOutput { id: got, text } if got == id => {
+                    report.outputs.push(text);
+                }
+                ServiceMessage::JobDone { id: got, result } if got == id => {
+                    report.result = result;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        report
+    }
+
+    async fn run_background(job: JobSpec) -> Report {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut jobs = BackgroundJobs::new(local(), tx);
+        let id = job.id;
+        jobs.start(job);
+        collect(&mut rx, id).await
+    }
+
+    #[tokio::test]
+    async fn background_output_comes_in_whole_lines_as_it_is_written() {
+        let report = run_background(background(
+            7,
+            "(printf 'a\\nb'; sleep 0.2; printf 'c\\nd\\n'; echo err >&2; printf e) 2>&1",
+            1 << 20,
+        ))
+        .await;
+        assert_eq!(report.fallback, Some(false));
+        assert!(
+            report.outputs.len() >= 2,
+            "output comes as it is written: {:?}",
+            report.outputs
+        );
+        assert_eq!(report.outputs.first().map(String::as_str), Some("a\n"));
+        let (last, lines) = report.outputs.split_last().expect("output");
+        assert!(lines.iter().all(|text| text.ends_with('\n')), "whole lines");
+        assert_eq!(
+            last, "e",
+            "the last line may lack its line break: {:?}",
+            report.outputs
+        );
+        assert_eq!(report.outputs.concat(), "a\nbc\nd\nerr\ne");
+        assert_eq!(report.result.map(|end| end.code), Ok(Some(0)));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_background_job_kills_the_processes_it_started() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let pid_file = dir.path().join("pid");
+        let command = format!(
+            "(sh -c 'echo $$ > {}; exec sleep 600') & echo started; wait",
+            pid_file.display()
+        );
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut jobs = BackgroundJobs::new(local(), tx);
+        jobs.start(background(3, &command, 1 << 20));
+        let mut pid = String::new();
+        for _ in 0..200 {
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let pid = pid.trim().to_string();
+        assert!(!pid.is_empty(), "the subshell started");
+        jobs.stop(3);
+        let report = collect(&mut rx, 3).await;
+        let end = report.result.expect("the job ran");
+        assert!(end.stopped);
+        assert!(wait_until_dead(&pid).await, "the subshell was killed too");
+    }
+
+    #[tokio::test]
+    async fn a_background_job_past_its_limit_is_stopped_and_says_so() {
+        let report = run_background(background(4, "yes", 1000)).await;
+        let end = report.result.expect("yes ran");
+        assert!(end.over_limit);
+        let total: usize = report.outputs.iter().map(String::len).sum();
+        assert_eq!(total, 1000, "exactly the limit is sent");
+        assert!(
+            report
+                .outputs
+                .concat()
+                .chars()
+                .all(|c| c == 'y' || c == '\n')
+        );
+    }
+
+    #[tokio::test]
+    async fn each_line_of_job_output_is_decoded_alone() {
+        // Review finding H-2: one line that was not UTF-8 made every line read with it
+        // ISO-8859-1, so that file names on the other lines named no file.
+        let report = run_background(background(
+            9,
+            "printf 'caf\\303\\251\\n\\351t\\351\\nna\\303\\257ve\\n'",
+            1 << 20,
+        ))
+        .await;
+        assert_eq!(
+            report.outputs.concat(),
+            "caf\u{e9}\n\u{e9}t\u{e9}\nna\u{ef}ve\n"
+        );
+    }
+
+    #[test]
+    fn output_cut_at_the_limit_drops_a_split_character_only() {
+        let mut cut = b"ab\xc3".to_vec();
+        drop_split_character(&mut cut);
+        assert_eq!(cut, b"ab");
+        let mut cut = b"a\xf0\x9f\x98".to_vec();
+        drop_split_character(&mut cut);
+        assert_eq!(cut, b"a");
+        // A line that is not UTF-8 before its end is ISO-8859-1, and keeps every byte.
+        let mut latin1 = b"\xe9t\xc3".to_vec();
+        drop_split_character(&mut latin1);
+        assert_eq!(latin1, b"\xe9t\xc3");
+        let mut whole = "caf\u{e9}".as_bytes().to_vec();
+        drop_split_character(&mut whole);
+        assert_eq!(whole, "caf\u{e9}".as_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_character_split_by_the_limit_is_dropped() {
+        // Review finding H-2: the cut made the last line ISO-8859-1.
+        let report = run_background(background(10, "printf 'ab\\303\\251cd'", 3)).await;
+        assert!(report.result.expect("printf ran").over_limit);
+        assert_eq!(report.outputs.concat(), "ab");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_job_kills_it_at_once_while_the_editor_takes_no_output() {
+        // Review finding H-2: a job waited for room in the editor's channel before it was
+        // killed, so a busy editor kept a stopped job running.
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let pid_file = dir.path().join("pid");
+        let command = format!(
+            "echo $$ > {}; while :; do echo line; done",
+            pid_file.display()
+        );
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut jobs = BackgroundJobs::new(local(), tx);
+        jobs.start(background(8, &command, 1 << 30));
+        let mut pid = String::new();
+        for _ in 0..200 {
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let pid = pid.trim().to_string();
+        assert!(!pid.is_empty(), "the job started");
+        // Nothing is received, so its output fills the channel.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        jobs.stop(8);
+        assert!(
+            wait_until_dead(&pid).await,
+            "the job was killed while its output waited"
+        );
+        let report = collect(&mut rx, 8).await;
+        assert!(
+            report.result.expect("the job ran").stopped,
+            "it still answers"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fallback_runs_where_the_program_is_not_installed() {
+        let mut job = background(5, "echo first", 1 << 20);
+        job.fallback = Some(crate::core::event::JobFallback {
+            program: "vied-test-no-such-program".to_string(),
+            command: "echo fallback".to_string(),
+        });
+        let report = run_background(job.clone()).await;
+        assert_eq!(report.fallback, Some(true));
+        assert_eq!(report.outputs.concat(), "fallback\n");
+        // A program that runs keeps the job's own command.
+        job.fallback = Some(crate::core::event::JobFallback {
+            program: "sh".to_string(),
+            command: "echo fallback".to_string(),
+        });
+        let report = run_background(job).await;
+        assert_eq!(report.fallback, Some(false));
+        assert_eq!(report.outputs.concat(), "first\n");
+    }
+
+    #[tokio::test]
+    async fn stopping_all_jobs_hands_over_tasks_that_end_once_their_processes_die() {
+        // Review finding M-6: the editor exited without waiting for the jobs' tasks.
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let pid_file = dir.path().join("pid");
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut jobs = BackgroundJobs::new(local(), tx.clone());
+        jobs.start(background(
+            21,
+            &format!("echo $$ > '{}'; exec sleep 600", pid_file.display()),
+            1 << 20,
+        ));
+        let mut runner = JobRunner::new(local(), tx);
+        runner.start(captured(22, "exec sleep 600", None, 1 << 20));
+        let mut pid = String::new();
+        for _ in 0..200 {
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let pid = pid.trim().to_string();
+        assert!(!pid.is_empty(), "the job started");
+        let mut tasks = jobs.stop_all();
+        tasks.extend(runner.stop_all());
+        assert_eq!(tasks.len(), 2);
+        assert!(jobs.stop_all().is_empty() && runner.stop_all().is_empty());
+        // As at exit, nothing takes the answers.
+        rx.close();
+        let joined = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            futures::future::join_all(tasks),
+        )
+        .await
+        .expect("the tasks end");
+        assert!(joined.iter().all(Result::is_ok));
+        assert!(
+            is_dead(&pid),
+            "the job's process died before its task ended"
+        );
+    }
+
+    /// Writes an executable shell script `name` into `dir` and returns its path.
+    fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("script made executable");
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn the_program_is_looked_for_once_per_environment() {
+        // Review finding M-1: `rg --version` ran before every `:grep`.
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let count = dir.path().join("count");
+        let program = script(
+            dir.path(),
+            "probed",
+            &format!("echo run >> '{}'", count.display()),
+        );
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut jobs = BackgroundJobs::new(local(), tx);
+        for id in [11, 12] {
+            let mut job = background(id, "echo first", 1 << 20);
+            job.fallback = Some(crate::core::event::JobFallback {
+                program: program.clone(),
+                command: "echo fallback".to_string(),
+            });
+            jobs.start(job);
+            let report = collect(&mut rx, id).await;
+            assert_eq!(report.fallback, Some(false));
+        }
+        let runs = std::fs::read_to_string(&count).expect("the program ran");
+        assert_eq!(runs.lines().count(), 1, "looked for once");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_job_while_its_program_is_looked_for_ends_it_at_once() {
+        // Review finding M-1: the check could not be stopped, and held the job up to its
+        // time limit.
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let pid_file = dir.path().join("pid");
+        let program = script(
+            dir.path(),
+            "slow",
+            &format!("echo $$ > '{}'; exec sleep 600", pid_file.display()),
+        );
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut jobs = BackgroundJobs::new(local(), tx);
+        let mut job = background(13, "echo ran", 1 << 20);
+        job.fallback = Some(crate::core::event::JobFallback {
+            program,
+            command: "echo fallback".to_string(),
+        });
+        jobs.start(job);
+        let mut pid = String::new();
+        for _ in 0..200 {
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let pid = pid.trim().to_string();
+        assert!(!pid.is_empty(), "the check started");
+        let stopped_at = std::time::Instant::now();
+        jobs.stop(13);
+        let report = collect(&mut rx, 13).await;
+        assert!(
+            stopped_at.elapsed() < PROBE_TIMEOUT / 2,
+            "stopped at once: {:?}",
+            stopped_at.elapsed()
+        );
+        assert!(report.result.expect("it ends").stopped);
+        assert!(report.outputs.is_empty(), "the command never ran");
+        assert!(
+            wait_until_dead(&pid).await,
+            "the check's process was killed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_background_job_runs_in_its_directory_and_reports_a_missing_shell() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().canonicalize().expect("canonical path");
+        let mut job = background(6, "pwd", 1 << 20);
+        job.cwd = EnvPath::new(path.to_string_lossy().into_owned()).ok();
+        let report = run_background(job.clone()).await;
+        assert_eq!(report.outputs.concat(), format!("{}\n", path.display()));
+        job.shell = "vied-test-no-such-shell".to_string();
+        let report = run_background(job).await;
+        assert!(report.result.is_err(), "{:?}", report.result);
+        assert_eq!(report.fallback, None);
     }
 }

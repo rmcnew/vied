@@ -4,7 +4,9 @@
 //! handed over (`:!`, `:shell`, `K`), or with its input and output captured (filters, `:r !`,
 //! `:w !`). While a command runs, typed keys wait, as they do in Vim, which runs it before it
 //! takes another key; `CTRL-C` stops a captured command. Afterwards vied checks whether files
-//! changed (`:checktime`).
+//! changed (`:checktime`). Inside `:g`, `:normal`, and `:cdo`, the command waits as any
+//! command does that the app answers (see the `global` module), and they go on once it has
+//! ended.
 //!
 //! `%` and `#` in a command are replaced by file names quoted for the shell (design §6.8): a
 //! name with spaces or shell characters stays one word and cannot run anything. Vim inserts
@@ -12,16 +14,16 @@
 
 use crate::core::buffer::{BufferId, Revision};
 use crate::core::edit::{Count, Operator};
-use crate::core::event::{Effect, ShellJob, ShellMode, ShellOutcome};
+use crate::core::event::{Effect, ShellJob, ShellMode, ShellOutcome, prompt_ignores};
 use crate::core::keymap::{Key, KeyInput};
 use crate::core::location::EnvId;
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::text::{ByteCol, ByteIdx, Edit, LineIdx, Position, Text};
 
-use super::Editor;
 use super::excmd::ExCall;
 use super::operator::Region;
 use super::repeat::Remap;
+use super::{Editor, MessageKind};
 
 /// The default limit on the output of a captured command (design G28), in bytes.
 pub const DEFAULT_OUTPUT_LIMIT: usize = 64 << 20;
@@ -64,7 +66,7 @@ impl Editor {
     }
 
     /// The value of a string option in the current window and buffer.
-    fn string_option(&self, id: OptionId) -> String {
+    pub(super) fn string_option(&self, id: OptionId) -> String {
         match self.options.get(id, self.option_context()) {
             OptionValue::String(s) => s,
             other => other.to_string(),
@@ -77,13 +79,12 @@ impl Editor {
             self.error("vied: a shell command is already running");
             return;
         }
-        if self.global.is_some() || self.normal_depth > 0 {
-            // A command line that runs a shell command waits for it, and `:g` and `:normal`
-            // cannot wait in the middle.
-            self.error("vied: shell commands cannot run inside :global or :normal");
-            self.fail();
-            return;
-        }
+        let mode = match mode {
+            ShellMode::Terminal { prompt: true } if self.queued_key_answers_prompt() => {
+                ShellMode::Terminal { prompt: false }
+            }
+            mode => mode,
+        };
         let id = self.next_shell_id;
         self.next_shell_id = self.next_shell_id.wrapping_add(1);
         let env = self
@@ -105,6 +106,27 @@ impl Editor {
             cancelled: false,
         });
         self.redraw = true;
+    }
+
+    /// Vim's "Press ENTER" prompt (`wait_return()`) reads the next key queued, and waits for
+    /// a typed one only when none is: a key from a macro or a mapping, or typed ahead; inside
+    /// `:normal`, the next of its keys, or the `<Esc>` that ends them when none is left, so
+    /// that it never waits there. The keys that the prompt ignores ([`prompt_ignores`]) are
+    /// used up and do nothing, and a key that ends the prompt ([`ends_prompt`]) is used up,
+    /// as the prompt would use them; any other key is left for the next command. Returns
+    /// `true` if a queued key answers the prompt, which the app then does not show.
+    fn queued_key_answers_prompt(&mut self) -> bool {
+        while self.typeahead.peek_key().is_some_and(prompt_ignores) {
+            let _ = self.typeahead.next();
+        }
+        if self.typeahead.is_empty() {
+            // The `<Esc>` that Vim gives the prompt is then run by `:normal`, which ends.
+            return self.normal_depth > 0;
+        }
+        if self.typeahead.peek_key().is_some_and(ends_prompt) {
+            let _ = self.typeahead.next();
+        }
+        true
     }
 
     /// A captured command: standard error goes with standard output, as Vim's 'shellredir'
@@ -389,6 +411,7 @@ impl Editor {
         let Some(wait) = self.shell_job.take() else {
             return;
         };
+        let frames = self.in_frame();
         self.redraw = true;
         match result {
             _ if wait.cancelled => self.error("Interrupted"),
@@ -399,7 +422,11 @@ impl Editor {
             Ok(outcome) => self.use_shell_outcome(wait.purpose, outcome),
         }
         self.ex_checktime();
-        if !self.holds_input() {
+        if frames {
+            // A `:cdo` waited for it.
+            self.resume_commands();
+            self.after_commands_resumed();
+        } else if !self.holds_input() {
             self.run_typeahead();
         }
     }
@@ -414,13 +441,18 @@ impl Editor {
         }
         match purpose {
             ShellPurpose::Terminal => {
-                // "Press ENTER or type command to continue": a key other than `<CR>` and
-                // `<Space>` is used as typed.
-                if let Some(key) = outcome.key
-                    && key != KeyInput::key(Key::Enter)
-                    && key != KeyInput::char(' ')
-                {
-                    self.typeahead.push_typed(key);
+                // "Press ENTER or type command to continue": a key that does not end the
+                // prompt is used as typed. A typed `CTRL-C` interrupts, as Vim's `got_int`
+                // does: the keys queued are dropped, and so are the `:g`, `:normal`, and
+                // `:cdo` that ran the command.
+                match outcome.key {
+                    Some(key) if key.simplified() == KeyInput::ctrl('c') => {
+                        self.typeahead.clear();
+                        self.parser.reset();
+                        self.interrupt_frames();
+                    }
+                    Some(key) if !ends_prompt(key) => self.typeahead.push_typed(key),
+                    _ => {}
                 }
             }
             ShellPurpose::Filter {
@@ -469,13 +501,16 @@ impl Editor {
     }
 
     /// Says that a command failed, as Vim does: "shell returned N", or "Command terminated"
-    /// when a signal ended it.
+    /// when a signal ended it. In Vim this is not an error message, so the command that ran
+    /// it has not failed: a mapping, `:g`, or `:normal` goes on. It is shown as an error, so
+    /// that it stays until seen.
     fn report_status(&mut self, outcome: &ShellOutcome) {
-        match (outcome.code, outcome.signal) {
-            (Some(code), _) if code != 0 => self.error(format!("shell returned {code}")),
-            (None, Some(_)) => self.error("Command terminated"),
-            _ => {}
-        }
+        let text = match (outcome.code, outcome.signal) {
+            (Some(code), _) if code != 0 => format!("shell returned {code}"),
+            (None, Some(_)) => "Command terminated".to_string(),
+            _ => return,
+        };
+        self.set_message(MessageKind::Error, text);
     }
 
     /// Replaces lines `first..=last` (1-based) with `output`, in one undo step. As in Vim's
@@ -529,6 +564,16 @@ impl Editor {
         self.move_to_line(end, true);
         self.report_lines(new.len(), "more line", "more lines");
     }
+}
+
+/// Returns `true` for the keys that end Vim's "Press ENTER" prompt without being used as a
+/// command: `<CR>`, `<NL>`, `<Space>`, and `CTRL-C`.
+fn ends_prompt(key: KeyInput) -> bool {
+    let key = key.simplified();
+    key == KeyInput::key(Key::Enter)
+        || key == KeyInput::ctrl('j')
+        || key == KeyInput::char(' ')
+        || key == KeyInput::ctrl('c')
 }
 
 /// The lines of a command's output: split at line breaks, without the break that ends the
@@ -816,16 +861,164 @@ mod tests {
         assert_eq!(message_text(&editor), "Command terminated");
     }
 
+    /// The shell job among `effects`, if one was asked for.
+    fn next_job(effects: Vec<Effect>) -> Option<ShellJob> {
+        effects.into_iter().find_map(|e| match e {
+            Effect::RunShell(job) => Some(*job),
+            _ => None,
+        })
+    }
+
+    fn with_key(key: KeyInput) -> ShellOutcome {
+        ShellOutcome {
+            key: Some(key),
+            ..ShellOutcome::default()
+        }
+    }
+
+    fn input(job: &ShellJob) -> Option<&str> {
+        match &job.mode {
+            ShellMode::Captured { input, .. } => input.as_deref(),
+            ShellMode::Terminal { .. } => None,
+        }
+    }
+
     #[test]
-    fn shell_commands_cannot_run_inside_normal() {
-        let (mut editor, _) = editor_with("a", 80, 24);
-        let effects = keys(&mut editor, ":normal :!true<C-v><CR><CR>");
-        assert!(!effects.iter().any(|e| matches!(e, Effect::RunShell(_))));
-        assert!(
-            message_text(&editor).contains("inside :global or :normal"),
-            "{}",
-            message_text(&editor)
+    fn shell_commands_run_inside_normal_whose_keys_answer_the_prompt() {
+        // Vim's wait_return() reads the next key of `:normal`: `<CR>` is used up.
+        let (mut editor, _) = editor_with("ab\ncd", 80, 24);
+        let job = shell_job(&mut editor, ":normal :!true<C-v><CR><C-v><CR>x<CR>");
+        assert!(matches!(job.mode, ShellMode::Terminal { prompt: false }));
+        assert_eq!(text(&editor), "ab\ncd", "the keys after it wait for it");
+        finish(&mut editor, job.id, ShellOutcome::default());
+        assert_eq!(text(&editor), "b\ncd", "x ran on the first line");
+        // Any other key is left for the next command.
+        let job = shell_job(&mut editor, ":normal :!true<C-v><CR>x<CR>");
+        assert!(matches!(job.mode, ShellMode::Terminal { prompt: false }));
+        finish(&mut editor, job.id, ShellOutcome::default());
+        assert_eq!(text(&editor), "\ncd");
+        // With no key left, the `<Esc>` that ends the keys answers it.
+        let job = shell_job(&mut editor, ":normal :!true<C-v><CR><CR>");
+        assert!(matches!(job.mode, ShellMode::Terminal { prompt: false }));
+        finish(&mut editor, job.id, ShellOutcome::default());
+        assert!(editor.normal_runs.is_empty());
+    }
+
+    #[test]
+    fn the_prompt_ignores_queued_keys_that_scroll_back_through_messages() {
+        // Checked against interactive Vim 9.1: `k` does nothing there, and `x` answers it.
+        let (mut editor, _) = editor_with("ab\ncd", 80, 24);
+        let job = shell_job(&mut editor, ":2normal :!true<C-v><CR>kx<CR>");
+        assert!(matches!(job.mode, ShellMode::Terminal { prompt: false }));
+        finish(&mut editor, job.id, ShellOutcome::default());
+        assert_eq!(text(&editor), "ab\nd", "x ran on line 2");
+        // `j` does not scroll back: it is left for the next command.
+        let (mut editor, _) = editor_with("ab\ncd", 80, 24);
+        let job = shell_job(&mut editor, ":normal :!true<C-v><CR>jx<CR>");
+        finish(&mut editor, job.id, ShellOutcome::default());
+        assert_eq!(text(&editor), "ab\nd");
+        // After them, with no key left, the prompt waits for a typed one.
+        keys(&mut editor, ":nnoremap X :!true<lt>CR>gu<CR>");
+        let job = shell_job(&mut editor, "X");
+        assert!(matches!(job.mode, ShellMode::Terminal { prompt: true }));
+    }
+
+    #[test]
+    fn the_keys_of_a_mapping_answer_the_prompt() {
+        let (mut editor, _) = editor_with("ab\ncd", 80, 24);
+        keys(&mut editor, ":nnoremap X :!true<lt>CR><lt>CR>x<CR>");
+        let job = shell_job(&mut editor, "X");
+        assert!(matches!(job.mode, ShellMode::Terminal { prompt: false }));
+        finish(&mut editor, job.id, ShellOutcome::default());
+        assert_eq!(text(&editor), "b\ncd");
+        let typed = shell_job(&mut editor, ":!true<CR>");
+        assert!(matches!(typed.mode, ShellMode::Terminal { prompt: true }));
+    }
+
+    #[test]
+    fn filters_run_inside_global_one_line_at_a_time_in_one_undo_step() {
+        let (mut editor, _) = editor_with("a\nb\nc", 80, 24);
+        let first = shell_job(&mut editor, ":g/[ab]/.!tr a-z A-Z<CR>");
+        assert_eq!(input(&first), Some("a\n"));
+        // As in Vim, where "shell returned 1" is not an error message, `:g` goes on.
+        let second = next_job(finish(&mut editor, first.id, output("A\n", 1))).expect("next");
+        assert_eq!(input(&second), Some("b\n"));
+        assert!(next_job(finish(&mut editor, second.id, output("B\n", 0))).is_none());
+        assert_eq!(text(&editor), "A\nB\nc");
+        assert!(editor.global.is_none());
+        assert_eq!(message_text(&editor), "shell returned 1");
+        keys(&mut editor, "u");
+        assert_eq!(text(&editor), "a\nb\nc", "one undo step");
+    }
+
+    #[test]
+    fn a_filter_inside_normal_is_in_the_undo_step_of_its_other_changes() {
+        let (mut editor, _) = editor_with("abc", 80, 24);
+        let job = shell_job(&mut editor, ":normal x:.!tr a-z A-Z<C-v><CR><CR>");
+        assert_eq!(input(&job), Some("bc\n"));
+        finish(&mut editor, job.id, output("BC\n", 0));
+        assert_eq!(text(&editor), "BC");
+        keys(&mut editor, "u");
+        assert_eq!(text(&editor), "abc");
+    }
+
+    #[test]
+    fn a_key_typed_at_a_prompt_inside_global_answers_the_next_ones() {
+        // Checked against interactive Vim 9.1: the key is put back, the next prompts read it,
+        // and it runs after `:g`.
+        let (mut editor, _) = editor_with("a\nb\nc", 80, 24);
+        let first = shell_job(&mut editor, ":g/^/!echo<CR>");
+        assert!(matches!(first.mode, ShellMode::Terminal { prompt: true }));
+        let effects = finish(&mut editor, first.id, with_key(KeyInput::char('?')));
+        let second = next_job(effects).expect("the command on line 2");
+        assert!(matches!(second.mode, ShellMode::Terminal { prompt: false }));
+        let effects = finish(&mut editor, second.id, ShellOutcome::default());
+        let third = next_job(effects).expect("the command on line 3");
+        assert!(matches!(third.mode, ShellMode::Terminal { prompt: false }));
+        finish(&mut editor, third.id, ShellOutcome::default());
+        assert!(editor.global.is_none());
+        assert_eq!(
+            editor.mode,
+            Mode::CommandLine,
+            "? started a search after :g"
         );
+        keys(&mut editor, "a<CR>");
+        assert_eq!(editor.window.cursor().line, LineIdx::new(0));
+    }
+
+    #[test]
+    fn ctrl_c_ends_global_at_the_prompt_and_normal_while_its_filter_runs() {
+        let (mut editor, _) = editor_with("a\nb\nc", 80, 24);
+        let first = shell_job(&mut editor, ":g/^/!echo<CR>");
+        let effects = finish(&mut editor, first.id, with_key(KeyInput::ctrl('c')));
+        assert!(next_job(effects).is_none());
+        assert!(editor.global.is_none());
+        assert_eq!(message_text(&editor), "Interrupted");
+        // Inside `:normal` the prompt reads its keys, so `CTRL-C` is typed while one runs.
+        let first = shell_job(&mut editor, ":%normal :.!tr a-z A-Z<C-v><CR><CR>");
+        let effects = finish(&mut editor, first.id, output("A\n", 0));
+        let second = next_job(effects).expect("the keys on line 2");
+        assert!(keys(&mut editor, "<C-c>").contains(&Effect::CancelShell { id: second.id }));
+        let effects = finish(&mut editor, second.id, output("B\n", 0));
+        assert!(next_job(effects).is_none());
+        assert!(editor.normal_runs.is_empty());
+        assert_eq!(text(&editor), "A\nb\nc", "line 3 was not visited");
+        assert_eq!(message_text(&editor), "Interrupted");
+    }
+
+    #[test]
+    fn nl_and_ctrl_c_typed_at_the_prompt_are_not_used() {
+        let (mut editor, _) = editor_with("a\nb", 80, 24);
+        for key in [
+            KeyInput::ctrl('j'),
+            KeyInput::char('\n'),
+            KeyInput::ctrl('c'),
+        ] {
+            let job = shell_job(&mut editor, ":!true<CR>");
+            finish(&mut editor, job.id, with_key(key));
+            assert_eq!(editor.window.cursor().line, LineIdx::new(0), "{key:?}");
+            assert_eq!(editor.mode, Mode::Normal);
+        }
     }
 
     #[test]

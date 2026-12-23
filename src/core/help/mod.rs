@@ -49,6 +49,10 @@ const PAGES: &[(&str, &str)] = &[
     ("syntax.md", include_str!("../../../runtime/doc/syntax.md")),
     ("browse.md", include_str!("../../../runtime/doc/browse.md")),
     (
+        "quickfix.md",
+        include_str!("../../../runtime/doc/quickfix.md"),
+    ),
+    (
         "options.md",
         include_str!("../../../runtime/doc/options.md"),
     ),

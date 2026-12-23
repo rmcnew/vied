@@ -111,6 +111,15 @@ impl Typeahead {
         self.stuffed.is_empty() && self.typed.is_empty()
     }
 
+    /// The key that comes next, unless a paste does or nothing is queued.
+    pub(super) fn peek_key(&self) -> Option<KeyInput> {
+        match (self.stuffed.front(), self.typed.front()) {
+            (Some(stuffed), _) => Some(stuffed.key),
+            (None, Some(Typed::Key(key))) => Some(*key),
+            (None, _) => None,
+        }
+    }
+
     /// The number of keys queued by macros, repeats, and mappings.
     pub(super) fn stuffed_len(&self) -> usize {
         self.stuffed.len()
@@ -312,7 +321,8 @@ impl Editor {
     /// to those queued with `remap`, and the end of the keys decides a mapping that waits for
     /// more. When they run out, `<Esc>` ends a command that waits for more: Insert mode, the
     /// command line, a pending operator, or a question. Returns the keys not run because a
-    /// command waits for the clipboard, to run once the text arrives, or because vied exits.
+    /// command waits (for the clipboard, a file, or a job), to run once the wait is over, or
+    /// because vied exits.
     pub(super) fn run_queued_now(&mut self, queued: VecDeque<Stuffed>) -> VecDeque<Stuffed> {
         let depth = self.typeahead.depth;
         let outer = std::mem::take(&mut self.typeahead);
@@ -320,7 +330,7 @@ impl Editor {
         self.normal_depth += 1;
         let typed = std::mem::replace(&mut self.key_typed, false);
         let mut escapes = 0;
-        while self.exit.is_none() && self.clipboard_wait.is_none() {
+        while self.exit.is_none() && !self.normal_blocked() {
             self.failed = false;
             let key = match self.next_input(true) {
                 Input::Stuffed(key, depth) => {

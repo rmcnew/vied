@@ -31,6 +31,10 @@ impl Editor {
             self.tree_key(key);
             return;
         }
+        if self.list_takes_key(key) {
+            self.list_key(key);
+            return;
+        }
         let context = ParseContext {
             visual: self.visual_kind(),
             recording: self.recording.is_some(),

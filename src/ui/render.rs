@@ -775,6 +775,13 @@ fn draw_window(
         {
             line_spans.push((start, len, look.theme.group(group)));
         }
+        for (start, end, group) in editor
+            .list_line_styles(shown.window.buffer(), line.get())
+            .into_iter()
+            .flatten()
+        {
+            line_spans.push((start, end.min(len), look.theme.group(group)));
+        }
         let mut syntax = LineSpans {
             spans: &line_spans,
             index: 0,

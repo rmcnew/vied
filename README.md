@@ -12,7 +12,9 @@ documents all of them. It saves files safely, notices when another program chang
 journals every edit for crash recovery. It highlights twenty languages with tree-sitter, in
 dark, light, or 16-color themes, has a configurable status line, line numbers, a sign column,
 and the mouse, and adds a file tree (`:Tree`, `<Leader>e`) and a fuzzy finder for files,
-buffers, recent files, text, commands, and help (`:Pick`, `<Leader>f`). The rest of the
+buffers, recent files, text, commands, and help (`:Pick`, `<Leader>f`). It has Vim's quickfix
+and location lists, filled by `:grep` and `:make`, which run in the background while you edit
+and read compiler output with regex error formats (`:Job` lists and stops them). The rest of the
 planned features are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
@@ -119,6 +121,11 @@ than four times `[files] max_file_size_mib` is reported instead of read.
   from a fixed set of components in the configuration, not with `statusline`.
 - Long messages and listings open a view at the bottom of the screen that scrolls both ways,
   instead of the hit-enter and more prompts.
+- `:grep` and `:make` run in the background and show their output in the quickfix window as it
+  comes. When they end, vied goes to the first entry only if no key was typed meanwhile. Their
+  output is read with Perl-syntax error formats set in the configuration, not with
+  `errorformat`, and the formats read only the first 64 KiB of each line. `:cdo` stops at a
+  file that cannot be read instead of running its command in an empty buffer.
 - vied has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree, and
   `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker. A
   mapping of the same keys replaces them.

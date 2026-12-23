@@ -224,6 +224,13 @@ boolean (default off), global
 Makes [`:s`](#:substitute) replace every match in a line, as with the `g` flag; the `g` flag
 then replaces only the first.
 
+### grepprg {#'grepprg'} {#'gp'}
+string (default `rg --vimgrep --smart-case`), global
+
+The program [`:grep`](#) runs, through ['shell'](#); `$*` stands for the arguments, which
+otherwise go at the end. With the default, vied runs `grep -rnIH` where `rg` is not installed.
+The configuration can set it in `[grep] program` ([config-grep](#)).
+
 ### helpheight {#'helpheight'} {#'hh'}
 number (default `20`), global
 
@@ -319,6 +326,13 @@ character is a printable one that takes one column. The groups they are drawn wi
 | `precedes:c` | at the left edge, when 'wrap' is off and the line starts before it |
 
 `conceal:c` is accepted and not used.
+
+### makeprg {#'makeprg'} {#'mp'}
+string (default `make`), global
+
+The program [`:make`](#) runs, through ['shell'](#); `$*` stands for the arguments, which
+otherwise go at the end. The configuration can set it in `[make] program`
+([config-make](#)).
 
 ### matchpairs {#'matchpairs'} {#'mps'}
 string list (default `(:),{:},[:]`), local to buffer

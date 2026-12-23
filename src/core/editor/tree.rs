@@ -710,9 +710,24 @@ impl Editor {
     /// Makes the window that a file opened from the tree or the picker goes to, as `how`
     /// says, the current one: a new split window or tab page, or the current window. The
     /// tree's window never shows a file; one opened from it goes to the window used before
-    /// it, or to a new window to its right. Returns `false` if no window could be made.
+    /// it, or to a new window to its right. Nor does a quickfix, location list, or job
+    /// window: one opened from it goes where an entry would (Vim's
+    /// `qf_jump_to_usable_window()`), the nearest window before it that shows a file, or a
+    /// new window above it, which is then the window the file opens in. Returns `false` if
+    /// no window could be made.
     pub(super) fn window_for_opening(&mut self, how: OpenIn) -> bool {
-        if self.in_tree_buffer() {
+        let mut how = how;
+        if self.in_list_window() {
+            match self.usable_window_before() {
+                Some(id) => {
+                    self.enter_window(id);
+                }
+                None if !self.split_window_at(Direction::Column, None, None, Some(false)) => {
+                    return false;
+                }
+                None => how = OpenIn::Window,
+            }
+        } else if self.in_tree_buffer() {
             let tree_window = self.window_id();
             let target = self
                 .tab

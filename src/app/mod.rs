@@ -291,6 +291,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         mappings: config.mappings,
         shell_output_limit: usize::try_from(config.shell_output_limit).unwrap_or(usize::MAX),
         presentation: config.presentation,
+        quickfix: config.quickfix,
         color_depth: color_depth(&env),
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
@@ -611,6 +612,7 @@ async fn run_editor(
     let (search_worker, search_task) = search::SearchWorker::spawn(service_tx.clone());
     let (syntax_worker, syntax_task) = syntax::SyntaxWorker::spawn(service_tx.clone());
     let jobs = jobs::JobRunner::new(registry.clone(), service_tx.clone());
+    let background_jobs = jobs::BackgroundJobs::new(registry.clone(), service_tx.clone());
     let picker_service = match picker::spawn(
         Arc::new(registry.clone()),
         tokio::runtime::Handle::current(),
@@ -651,7 +653,8 @@ async fn run_editor(
     let mut dispatcher = Dispatcher::new(file_tx)
         .with_search(search_worker)
         .with_syntax(syntax_worker)
-        .with_jobs(jobs);
+        .with_jobs(jobs)
+        .with_background_jobs(background_jobs);
     if let Some(sender) = clipboard_tx {
         dispatcher = dispatcher.with_clipboard(sender);
     }
@@ -676,6 +679,8 @@ async fn run_editor(
     }
     // A clean exit removes this session's recovery data; any other keeps it for recovery.
     dispatcher.stop_persist(status == ExitStatus::SUCCESS);
+    // The jobs kill their processes and wait for them; their answers go nowhere now.
+    let job_tasks = dispatcher.stop_jobs();
     // Closing the request channel ends the clipboard thread, which is not waited for: a
     // clipboard call can block on a display server, and the process exits anyway.
     drop(dispatcher);
@@ -699,6 +704,12 @@ async fn run_editor(
         }
     }
     screen.stop().await;
+    if tokio::time::timeout(TASK_SHUTDOWN, futures::future::join_all(job_tasks))
+        .await
+        .is_err()
+    {
+        tracing::warn!("the jobs did not stop in time");
+    }
     stop_task("file service", file_service).await;
     stop_task("signals", signals).await;
     // Dropping the dispatcher dropped the worker's slot, which ends it.

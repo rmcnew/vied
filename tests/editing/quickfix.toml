@@ -1,0 +1,392 @@
+# Quickfix and location lists (plan M4.1; :help quickfix, :help location-list). Each case
+# sets its list with setqflist() or setloclist() before the keys, with entries in its own
+# file; the list starts at its first entry, and nothing has jumped yet.
+
+[[case]]
+name = "cnext_goes_to_the_next_entry"
+help = ":cnext"
+before = "|one\ntwo\n  three\nfour"
+quickfix = [{ line = 1, col = 1, text = "a" }, { line = 3, col = 4, text = "b" }]
+keys = ":cnext<CR>"
+after = "one\ntwo\n  t|hree\nfour"
+qfidx = 2
+
+[[case]]
+name = "cnext_skips_entries_that_are_not_valid"
+help = "quickfix-valid"
+before = "|one\ntwo\nthree\nfour"
+quickfix = [
+    { line = 1, text = "a" },
+    { line = 0, text = "only text", valid = false },
+    { line = 4, col = 2, text = "b" },
+]
+keys = ":cnext<CR>"
+after = "one\ntwo\nthree\nf|our"
+qfidx = 3
+
+[[case]]
+name = "cnext_with_a_count_past_the_end_stops_at_the_last_entry"
+help = ":cnext"
+before = "|one\ntwo\nthree\nfour"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }, { line = 3, text = "c" }]
+keys = ":5cnext<CR>"
+after = "one\ntwo\n|three\nfour"
+qfidx = 3
+
+[[case]]
+name = "cnext_after_the_last_entry_fails_and_stays"
+help = "E553"
+before = "one\n|two\nthree"
+quickfix = [{ line = 1, text = "a" }]
+keys = ":cnext<CR>"
+after = "one\n|two\nthree"
+qfidx = 1
+
+[[case]]
+name = "cnext_count_after_the_name"
+help = ":cnext"
+before = "|one\ntwo\nthree\nfour"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }, { line = 4, text = "c" }]
+keys = ":cnext 2<CR>"
+after = "one\ntwo\nthree\n|four"
+qfidx = 3
+
+[[case]]
+name = "cprevious_and_cNext_go_back"
+help = ":cprevious"
+before = "|one\ntwo\nthree\nfour"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }, { line = 4, text = "c" }]
+keys = ":clast<CR>:cprevious<CR>:cNext<CR>"
+after = "|one\ntwo\nthree\nfour"
+qfidx = 1
+
+[[case]]
+name = "cc_goes_to_an_entry_clamped_to_the_list"
+help = ":cc"
+before = "|one\ntwo\nthree\nfour"
+quickfix = [{ line = 2, text = "a" }, { line = 3, text = "b" }]
+keys = ":cc 9<CR>"
+after = "one\ntwo\n|three\nfour"
+qfidx = 2
+
+[[case]]
+name = "cc_with_a_range_and_dollar"
+help = ":cc"
+before = "|one\ntwo\nthree\nfour"
+quickfix = [{ line = 2, text = "a" }, { line = 3, text = "b" }, { line = 4, text = "c" }]
+keys = ":$cc<CR>:2cc<CR>"
+after = "one\ntwo\n|three\nfour"
+qfidx = 2
+
+[[case]]
+name = "zero_cc_is_an_invalid_range"
+help = "E16"
+before = "|one\ntwo"
+quickfix = [{ line = 2, text = "a" }]
+keys = ":0cc<CR>"
+after = "|one\ntwo"
+qfidx = 1
+
+[[case]]
+name = "cc_without_a_number_goes_to_the_current_entry"
+help = ":cc"
+before = "|one\n  two"
+quickfix = [{ line = 2, text = "a" }]
+keys = ":cc<CR>"
+after = "one\n  |two"
+qfidx = 1
+
+[[case]]
+name = "cc_goes_to_an_entry_that_is_not_valid_and_the_line_stays"
+help = ":cc"
+before = "one\n  t|wo"
+quickfix = [{ line = 1, text = "a" }, { line = 0, text = "only text", valid = false }]
+keys = ":cc 2<CR>"
+after = "one\n  |two"
+qfidx = 2
+
+[[case]]
+name = "cfirst_and_crewind_take_a_number"
+help = ":cfirst"
+before = "|one\ntwo\nthree"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }, { line = 3, text = "c" }]
+keys = ":clast<CR>:crewind 2<CR>"
+after = "one\n|two\nthree"
+qfidx = 2
+
+[[case]]
+name = "an_entry_without_a_column_goes_to_the_first_non_blank"
+help = "quickfix"
+before = "|one\n    two"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }]
+keys = ":cnext<CR>"
+after = "one\n    |two"
+
+[[case]]
+name = "an_entry_past_the_last_line_goes_to_the_last_line"
+help = "quickfix"
+before = "|one\ntwo"
+quickfix = [{ line = 1, text = "a" }, { line = 9, col = 2, text = "b" }]
+keys = ":cnext<CR>"
+after = "one\nt|wo"
+
+[[case]]
+name = "an_entry_past_the_end_of_its_line_is_clamped"
+help = "quickfix"
+before = "|one\ntwo"
+quickfix = [{ line = 1, text = "a" }, { line = 2, col = 40, text = "b" }]
+keys = ":cnext<CR>"
+after = "one\ntw|o"
+
+[[case]]
+name = "cnext_sets_the_previous_context_mark"
+help = "''"
+before = "o|ne\ntwo\nthree"
+quickfix = [{ line = 1, text = "a" }, { line = 3, text = "b" }]
+keys = ":cnext<CR>``"
+after = "o|ne\ntwo\nthree"
+
+[[case]]
+name = "cnfile_with_one_file_has_no_next_file"
+help = ":cnfile"
+before = "|one\ntwo"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }]
+keys = ":cnfile<CR>"
+after = "|one\ntwo"
+qfidx = 1
+
+[[case]]
+name = "copen_opens_a_window_ten_lines_high_below"
+help = ":copen"
+before = "|one\ntwo"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }]
+keys = ":copen<CR><C-w>p"
+after = "|one\ntwo"
+layout = "col(1, 2)"
+window = 1
+sizes = ["80x11", "80x10"]
+
+[[case]]
+name = "copen_opens_below_the_last_window"
+help = ":copen"
+before = "|one\ntwo"
+quickfix = [{ line = 1, text = "a" }]
+keys = ":vsplit<CR>:copen<CR><C-w>p"
+after = "|one\ntwo"
+layout = "row(1, col(2, 3))"
+window = 1
+
+[[case]]
+name = "copen_takes_a_height"
+help = ":copen"
+before = "|one\ntwo"
+quickfix = [{ line = 1, text = "a" }]
+keys = ":copen 5<CR><C-w>p"
+after = "|one\ntwo"
+sizes = ["80x16", "80x5"]
+
+[[case]]
+name = "enter_in_the_quickfix_window_goes_to_the_entry"
+help = "quickfix-window"
+before = "|one\ntwo\nthree"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }, { line = 3, col = 3, text = "c" }]
+keys = ":copen<CR>jj<CR>"
+after = "one\ntwo\nth|ree"
+layout = "col(1, 2)"
+window = 1
+qfidx = 3
+
+[[case]]
+name = "cclose_closes_the_quickfix_window"
+help = ":cclose"
+before = "|one\ntwo"
+quickfix = [{ line = 1, text = "a" }]
+keys = ":copen<CR>:cclose<CR>"
+after = "|one\ntwo"
+layout = "1"
+
+[[case]]
+name = "cwindow_opens_only_with_valid_entries"
+help = ":cwindow"
+before = "|one\ntwo"
+quickfix = [{ line = 0, text = "only text", valid = false }]
+keys = ":cwindow<CR>"
+after = "|one\ntwo"
+layout = "1"
+
+[[case]]
+name = "cwindow_opens_the_window_with_valid_entries"
+help = ":cwindow"
+before = "|one\ntwo"
+quickfix = [{ line = 2, text = "a" }]
+keys = ":cwindow<CR><C-w>p"
+after = "|one\ntwo"
+layout = "col(1, 2)"
+
+[[case]]
+name = "cdo_runs_the_command_at_each_valid_entry"
+help = ":cdo"
+before = "|a x\nb x\nc x\nd x"
+quickfix = [
+    { line = 1, text = "1" },
+    { line = 0, text = "only text", valid = false },
+    { line = 3, text = "3" },
+    { line = 4, text = "4" },
+]
+keys = ":cdo s/x/y/<CR>"
+after = "a y\nb x\nc y\n|d y"
+qfidx = 4
+
+[[case]]
+name = "cdo_with_a_range_counts_valid_entries"
+help = ":cdo"
+before = "|a x\nb x\nc x\nd x"
+quickfix = [
+    { line = 1, text = "1" },
+    { line = 0, text = "only text", valid = false },
+    { line = 3, text = "3" },
+    { line = 4, text = "4" },
+]
+keys = ":2,3cdo s/x/y/<CR>"
+after = "a x\nb x\nc y\n|d y"
+qfidx = 4
+
+[[case]]
+name = "cfdo_runs_the_command_once_per_file"
+help = ":cfdo"
+before = "|a x\nb x\nc x"
+quickfix = [{ line = 2, text = "1" }, { line = 3, text = "2" }]
+keys = ":cfdo s/x/y/<CR>"
+after = "a x\n|b y\nc x"
+qfidx = 1
+
+[[case]]
+name = "cdo_goes_on_after_a_failing_command"
+help = ":cdo"
+before = "|a x\nb\nc x"
+quickfix = [{ line = 1, text = "1" }, { line = 2, text = "2" }, { line = 3, text = "3" }]
+keys = ":cdo s/x/y/<CR>"
+after = "a y\nb\n|c y"
+qfidx = 3
+
+[[case]]
+name = "cdo_goes_on_from_the_entry_its_command_went_to"
+help = ":cdo"
+# Vim's ex_listdo() runs :cnext after each command, from the entry that is current then, and
+# stops after as many commands as the list had valid entries.
+before = "|one\ntwo\nthree"
+quickfix = [{ line = 1, text = "1" }, { line = 2, text = "2" }, { line = 3, text = "3" }]
+keys = ":cdo s/$/!/ | cfirst<CR>"
+after = "|one!\ntwo!!\nthree"
+qfidx = 1
+
+[[case]]
+name = "cdo_inside_cdo_goes_through_the_list_then_the_outer_one_stops"
+help = ":cdo"
+before = "|one\ntwo\nthree"
+quickfix = [{ line = 1, text = "1" }, { line = 3, text = "3" }]
+keys = ":cdo cdo s/$/!/<CR>"
+after = "one!\ntwo\n|three!"
+message = "E553: No more items"
+qfidx = 2
+
+[[case]]
+name = "cdo_runs_inside_global"
+help = ":cdo"
+before = "|a x\nb\nc x"
+quickfix = [{ line = 1, text = "1" }, { line = 3, text = "3" }]
+keys = ":g/x/cdo s/x/y/<CR>"
+after = "a y\nb\n|c y"
+qfidx = 2
+
+[[case]]
+name = "cdo_inside_normal_runs_before_the_keys_after_it"
+help = ":cdo"
+before = "|a x\nb\nc x"
+quickfix = [{ line = 1, text = "1" }, { line = 3, text = "3" }]
+keys = ":normal :cdo s/x/yy/<C-v><CR>gg$<CR>"
+after = "a y|y\nb\nc yy"
+qfidx = 2
+
+[[case]]
+name = "cdo_without_valid_entries_does_nothing"
+help = ":cdo"
+before = "one\n|two"
+quickfix = [{ line = 0, text = "only text", valid = false }]
+keys = ":cdo s/$/!/<CR>"
+after = "one\n|two"
+message = "\"/test/file.txt\" 2L, 7B"
+qfidx = 1
+
+[[case]]
+name = "ldo_without_a_location_list_does_nothing"
+help = ":ldo"
+before = "one\n|two"
+keys = ":ldo s/$/!/<CR>"
+after = "one\n|two"
+message = "\"/test/file.txt\" 2L, 7B"
+
+[[case]]
+name = "lnext_goes_through_the_location_list"
+help = ":lnext"
+before = "|one\ntwo\nthree"
+loclist = [{ line = 1, text = "a" }, { line = 3, col = 2, text = "b" }]
+keys = ":lnext<CR>"
+after = "one\ntwo\nt|hree"
+llidx = 2
+
+[[case]]
+name = "lnext_without_a_location_list_fails"
+help = "E776"
+before = "one\n|two"
+quickfix = [{ line = 1, text = "a" }, { line = 2, text = "b" }]
+keys = ":lnext<CR>"
+after = "one\n|two"
+qfidx = 1
+
+[[case]]
+name = "a_split_window_gets_a_copy_of_the_location_list"
+help = "location-list"
+before = "|one\ntwo\nthree"
+loclist = [{ line = 1, text = "a" }, { line = 2, text = "b" }, { line = 3, text = "c" }]
+keys = ":lnext<CR>:split<CR>:lnext<CR><C-w>j"
+after = "one\n|two\nthree"
+window = 2
+llidx = 2
+
+[[case]]
+name = "enter_in_the_location_list_window_goes_to_the_owner"
+help = "location-list-window"
+before = "|one\ntwo\nthree"
+loclist = [{ line = 1, text = "a" }, { line = 3, text = "b" }]
+keys = ":lopen<CR>j<CR>"
+after = "one\ntwo\n|three"
+layout = "col(1, 2)"
+window = 1
+llidx = 2
+
+[[case]]
+name = "a_location_list_window_stays_when_its_window_closes"
+help = "location-list-window"
+# The list window alone: <CR> opens a window above it, which takes the list (Vim's
+# qf_open_new_file_win()).
+before = "|one\ntwo\nthree"
+loclist = [{ line = 2, col = 2, text = "a" }, { line = 3, text = "b" }]
+keys = ":lopen<CR><C-w>k:close<CR>j<CR>"
+after = "one\ntwo\n|three"
+layout = "col(1, 2)"
+window = 1
+llidx = 2
+
+[[case]]
+name = "an_orphaned_location_list_opens_entries_where_the_file_is_shown"
+help = "location-list-window"
+# The window that shows the file has a location list of its own, which it keeps (Vim's
+# qf_goto_win_with_ll_file()).
+before = "|one\ntwo\nthree"
+loclist = [{ line = 2, col = 2, text = "a" }, { line = 3, text = "b" }]
+keys = ":split<CR>:lopen<CR><C-w>k:close<CR><C-w>tj<CR>"
+after = "one\ntwo\n|three"
+layout = "col(1, 2)"
+window = 2
+llidx = 1

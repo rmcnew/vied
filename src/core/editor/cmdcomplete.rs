@@ -313,6 +313,22 @@ impl Editor {
             CommandId::Buffer | CommandId::Bdelete | CommandId::Bwipeout => self.buffer_names(word),
             CommandId::Config => fixed(&["edit", "reload"]),
             CommandId::Tree => fixed(&["toggle", "reveal"]),
+            CommandId::Job => {
+                // The action, then for `stop` the running jobs and for `view` every job.
+                let before = self.command_line.get(..start).unwrap_or("");
+                let mut words = before.split_whitespace().skip(1);
+                match (words.next(), words.next()) {
+                    (None, _) => fixed(&["list", "stop", "view"]),
+                    (Some(action @ ("stop" | "view")), None) => self
+                        .jobs
+                        .iter()
+                        .filter(|job| action == "view" || job.running())
+                        .map(|job| job.id.to_string())
+                        .filter(|id| id.starts_with(word))
+                        .collect(),
+                    _ => return false,
+                }
+            }
             CommandId::Pick => {
                 let names: Vec<&str> = PickerSource::ALL.iter().map(|s| s.name()).collect();
                 fixed(&names)
@@ -752,6 +768,40 @@ mod tests {
         assert_eq!(ed.command_line(), "put \"");
         let _ = keys(&mut ed, "<C-u>e %<Tab>");
         assert_eq!(ed.command_line(), "e alpha.txt");
+    }
+
+    #[test]
+    fn tab_completes_job_actions_and_numbers() {
+        // Review finding L-1: `<Tab>` after `:Job ` was inserted.
+        let mut ed = editor_with_files(files_config(), &["a.txt"]);
+        let _ = keys(&mut ed, ":grep one<CR>:lgrep two<CR>");
+        let ids = ed.running_jobs();
+        let [done, running] = ids.as_slice() else {
+            panic!("two jobs run: {ids:?}");
+        };
+        let _ = ed.handle(Event::Service(ServiceMessage::JobDone {
+            id: *done,
+            result: Ok(crate::core::event::JobEnd::default()),
+        }));
+        let _ = keys(&mut ed, ":Job <Tab>");
+        assert_eq!(ed.command_line(), "Job list");
+        assert_eq!(
+            menu(&ed).map(|m| m.0),
+            Some(vec!["list".into(), "stop".into(), "view".into()])
+        );
+        let _ = keys(&mut ed, "<C-u>Job s<Tab>");
+        assert_eq!(ed.command_line(), "Job stop");
+        // Only a running job can be stopped; any job kept can be viewed.
+        let _ = keys(&mut ed, "<C-u>Job stop <Tab>");
+        assert_eq!(ed.command_line(), format!("Job stop {running}"));
+        let _ = keys(&mut ed, "<C-u>Job view <Tab>");
+        assert_eq!(ed.command_line(), format!("Job view {done}"));
+        assert_eq!(
+            menu(&ed).map(|m| m.0),
+            Some(vec![done.to_string(), running.to_string()])
+        );
+        let _ = keys(&mut ed, &format!("<C-u>Job view {done} <Tab>"));
+        assert_eq!(ed.command_line(), format!("Job view {done} \t"));
     }
 
     #[test]

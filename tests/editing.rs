@@ -24,11 +24,24 @@
 //! message = "3 fewer lines"              # the expected message (vied only)
 //! marker = "#"                           # another cursor marker, for text with `|` (optional)
 //! vim = false                            # vied only: Vim cannot run the case (optional)
+//! quickfix = [{ line = 2, col = 3, text = "x" }]  # a quickfix list in the file (optional)
+//! loclist = [{ line = 2, type = "E", text = "y" }] # the window's location list (optional)
+//! qfidx = 2                              # the expected current quickfix entry (optional)
+//! llidx = 1                              # the expected current location list entry
 //! ```
+//!
+//! A list entry has `line`, and optionally `col`, `end_line`, `end_col`, `type` (`E`, `W`,
+//! `I`, `N`), and `text`, all in the case's file, as `setqflist()` takes them; `valid = false`
+//! makes an entry that is only text.
 //!
 //! `before` and `after` hold the buffer's lines joined by line breaks; one final line break is
 //! ignored, so multi-line strings can end on their own line. Cases that end outside Normal
 //! mode are not run in Vim, because the runner leaves Insert mode at the end of the keys.
+//!
+//! Captured shell commands (filters, `:r !`, and `:w !`) run with `sh -c`, as Vim runs them,
+//! so cases use only commands that every system has, such as `tr` and `sort`. A command that
+//! takes the terminal (`:!`) is not run, and Vim's Ex mode shows no "Press ENTER" prompt
+//! after one, so cases leave them out.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -43,14 +56,15 @@ use vied::core::buffer::FileMetadata;
 use vied::core::clock::ManualClock;
 use vied::core::editor::{ClipboardAccess, Editor, EditorConfig};
 use vied::core::event::{
-    ClipboardSelection, ClipboardText, Effect, Event, LoadedFile, ServiceMessage, TerminalEvent,
-    TimerId,
+    ClipboardSelection, ClipboardText, Effect, Event, LoadedFile, ServiceMessage, ShellJob,
+    ShellMode, ShellOutcome, TerminalEvent, TimerId,
 };
 use vied::core::keymap::{NotationContext, parse_keys};
 use vied::core::location::{EnvPath, Location};
 use vied::core::options::{
     OptionContext, OptionId, OptionKind, OptionScope, OptionStore, OptionValue, RawOptionValue,
 };
+use vied::core::quickfix::{Entry, EntryKind};
 use vied::core::registers::{RegisterKind, RegisterName};
 use vied::core::text::{ByteCol, LineIdx, Position, Text};
 
@@ -105,6 +119,18 @@ struct Case {
     tab: Option<String>,
     #[serde(default = "yes")]
     vim: bool,
+    /// A quickfix list set before the keys, as `setqflist()` sets one.
+    #[serde(default)]
+    quickfix: Vec<ListEntry>,
+    /// A location list of the window, set before the keys.
+    #[serde(default)]
+    loclist: Vec<ListEntry>,
+    /// The current quickfix entry after the keys, from 1 (`getqflist({'idx': 0})`).
+    #[serde(default)]
+    qfidx: Option<usize>,
+    /// The current location list entry after the keys, from 1.
+    #[serde(default)]
+    llidx: Option<usize>,
     /// The file the case came from.
     #[serde(skip)]
     file: String,
@@ -116,6 +142,61 @@ fn default_marker() -> char {
 
 fn yes() -> bool {
     true
+}
+
+/// An entry of a quickfix or location list, in the case's file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListEntry {
+    line: usize,
+    #[serde(default)]
+    col: usize,
+    #[serde(default)]
+    end_line: usize,
+    #[serde(default)]
+    end_col: usize,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default = "yes")]
+    valid: bool,
+}
+
+impl ListEntry {
+    /// The entry as vied's list holds it, in `location`.
+    fn entry(&self, location: &Location) -> Entry {
+        if !self.valid {
+            return Entry::text_only(self.text.clone());
+        }
+        Entry {
+            location: Some(location.clone()),
+            line: self.line,
+            col: self.col,
+            end_line: self.end_line,
+            end_col: self.end_col,
+            kind: EntryKind::from_type(&self.kind),
+            text: self.text.clone(),
+            valid: true,
+        }
+    }
+
+    /// The entry as `setqflist()` takes it, in the current buffer.
+    fn vim(&self) -> String {
+        if !self.valid {
+            return format!("{{'text': {}}}", vim_quote(&self.text));
+        }
+        format!(
+            "{{'bufnr': bufnr(''), 'lnum': {}, 'col': {}, 'end_lnum': {}, 'end_col': {}, \
+             'type': {}, 'text': {}}}",
+            self.line,
+            self.col,
+            self.end_line,
+            self.end_col,
+            vim_quote(&self.kind),
+            vim_quote(&self.text)
+        )
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -153,6 +234,15 @@ struct Outcome {
     registers: BTreeMap<String, (String, String)>,
     values: BTreeMap<String, String>,
     windows: Windows,
+    /// The current quickfix and location list entries, from 1.
+    lists: Lists,
+}
+
+/// The current entries of the lists; an expectation compares only what the case gives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Lists {
+    qfidx: Option<usize>,
+    llidx: Option<usize>,
 }
 
 /// The windows and tab pages; an expectation compares only what the case gives.
@@ -211,6 +301,10 @@ impl Case {
                 sizes: self.sizes.clone(),
                 tab: self.tab.clone(),
             },
+            lists: Lists {
+                qfidx: self.qfidx,
+                llidx: self.llidx,
+            },
         })
     }
 
@@ -262,6 +356,19 @@ fn differences(expected: &Outcome, actual: &Outcome, marker: char) -> Vec<String
         problems.push(format!(
             "tab: expected {:?}, actual {:?}",
             want.tab, got.tab
+        ));
+    }
+    let (want, got) = (expected.lists, actual.lists);
+    if want.qfidx.is_some() && want.qfidx != got.qfidx {
+        problems.push(format!(
+            "qfidx: expected {:?}, actual {:?}",
+            want.qfidx, got.qfidx
+        ));
+    }
+    if want.llidx.is_some() && want.llidx != got.llidx {
+        problems.push(format!(
+            "llidx: expected {:?}, actual {:?}",
+            want.llidx, got.llidx
         ));
     }
     for (name, (text, kind)) in &expected.registers {
@@ -411,7 +518,8 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
     };
     let mut editor = Editor::new(config, Arc::new(ManualClock::default()));
     let path = EnvPath::new("/test/file.txt").map_err(|err| err.to_string())?;
-    let effects = editor.open(vec![Location::local(path)]);
+    let location = Location::local(path);
+    let effects = editor.open(vec![location.clone()]);
     let Some(Effect::LoadFile { buffer, .. }) = effects.first().cloned() else {
         return Err("opening a file did not read it".to_string());
     };
@@ -437,6 +545,14 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
         result: Ok(file),
     }));
     world.serve(&mut editor, effects);
+    if !case.quickfix.is_empty() {
+        let entries = case.quickfix.iter().map(|e| e.entry(&location)).collect();
+        editor.set_quickfix_list(":setqflist()", entries);
+    }
+    if !case.loclist.is_empty() {
+        let entries = case.loclist.iter().map(|e| e.entry(&location)).collect();
+        editor.set_location_list(":setloclist()", entries);
+    }
     editor.set_cursor_position(Position::new(LineIdx::new(line), ByteCol::new(col)));
     let keys = parse_keys(&case.keys, NotationContext::default())
         .map_err(|err| format!("keys {:?}: {err}", case.keys))?;
@@ -486,6 +602,10 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
                         .collect(),
                 ),
                 tab: Some(format!("{}/{}", editor.tab_number(), editor.tab_count())),
+            },
+            lists: Lists {
+                qfidx: editor.quickfix_list().map(|l| l.index() + 1),
+                llidx: editor.location_list().map(|l| l.index() + 1),
             },
         },
         mode: format!("{:?}", editor.mode()),
@@ -578,11 +698,45 @@ impl World {
                         text,
                     })
                 }
+                Effect::RunShell(job) => Event::Service(ServiceMessage::ShellDone {
+                    id: job.id,
+                    result: run_shell(&job),
+                }),
                 _ => continue,
             };
             queue.extend(editor.handle(event));
         }
     }
+}
+
+/// Runs a captured shell command with `sh -c`, as the app runs it with 'shell'; a command
+/// that takes the terminal ends at once without running.
+fn run_shell(job: &ShellJob) -> Result<ShellOutcome, String> {
+    use std::io::Write as _;
+    let (ShellMode::Captured { input, .. }, Some(command)) = (&job.mode, &job.command) else {
+        return Ok(ShellOutcome::default());
+    };
+    let mut child = Command::new("sh")
+        .args(["-c", command])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("sh: {err}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // The cases' input is small enough for the pipe: writing it all first cannot block.
+        stdin
+            .write_all(input.as_deref().unwrap_or_default().as_bytes())
+            .map_err(|err| format!("sh: {err}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("sh: {err}"))?;
+    Ok(ShellOutcome {
+        code: output.status.code(),
+        output: String::from_utf8_lossy(&output.stdout).into_owned(),
+        ..ShellOutcome::default()
+    })
 }
 
 impl World {
@@ -743,6 +897,14 @@ fn vim_script(case: &Case, out: &Path) -> Result<String, String> {
     if !case.options.trim().is_empty() {
         let _ = writeln!(script, "set {}", case.options);
     }
+    if !case.quickfix.is_empty() {
+        let entries: Vec<String> = case.quickfix.iter().map(ListEntry::vim).collect();
+        let _ = writeln!(script, "call setqflist([{}])", entries.join(", "));
+    }
+    if !case.loclist.is_empty() {
+        let entries: Vec<String> = case.loclist.iter().map(ListEntry::vim).collect();
+        let _ = writeln!(script, "call setloclist(0, [{}])", entries.join(", "));
+    }
     let _ = writeln!(script, "call cursor({}, {})", line + 1, col + 1);
     let _ = writeln!(
         script,
@@ -769,7 +931,8 @@ fn vim_script(case: &Case, out: &Path) -> Result<String, String> {
          'regs': {{{}}}, 'values': {{{}}}, 'layout': VLayout(winlayout()), \
          'window': winnr(), 'sizes': map(range(1, winnr('$')), \
          'winwidth(v:val) . \"x\" . winheight(v:val)'), \
-         'tab': tabpagenr() . '/' . tabpagenr('$')}})], {})",
+         'tab': tabpagenr() . '/' . tabpagenr('$'), \
+         'qfidx': getqflist({{'idx': 0}}).idx, 'llidx': getloclist(0, {{'idx': 0}}).idx}})], {})",
         registers.join(", "),
         values.join(", "),
         vim_quote(&out.to_string_lossy())
@@ -798,6 +961,8 @@ struct VimOutput {
     window: usize,
     sizes: Vec<String>,
     tab: String,
+    qfidx: usize,
+    llidx: usize,
 }
 
 fn run_vim(case: &Case, dir: &Path, index: usize) -> Result<Outcome, String> {
@@ -868,6 +1033,11 @@ fn run_vim(case: &Case, dir: &Path, index: usize) -> Result<Outcome, String> {
             window: Some(output.window),
             sizes: Some(output.sizes),
             tab: Some(output.tab),
+        },
+        // Vim gives 0 where there is no list.
+        lists: Lists {
+            qfidx: (output.qfidx > 0).then_some(output.qfidx),
+            llidx: (output.llidx > 0).then_some(output.llidx),
         },
     })
 }

@@ -594,7 +594,8 @@ impl Editor {
             Ok(written) => written,
             Err(failure) => {
                 self.write_failed(&name, &failure);
-                // `:wa` stops at the first failure, and does not quit.
+                // `:wa` stops at the first failure, and does not quit. A `:cdo` whose command
+                // wrote goes on, as it does after any failing command.
                 self.write_queue = None;
                 return;
             }
@@ -705,8 +706,9 @@ impl Editor {
     /// command partly typed and no keys queued. Otherwise keys typed for something else could
     /// answer it (Vim checks at the same times).
     fn ready_for_check(&self) -> bool {
-        // `:s///c`, the pager, and a running shell command all stay in Normal mode, but
-        // a prompt or a reload then would answer their keys or change the text under them.
+        // `:s///c`, the pager, a running shell command, and commands that wait (`:g`,
+        // `:normal`, `:cdo`, the rest of a line) all stay in Normal mode, but a prompt or a
+        // reload then would answer their keys or change the text under them.
         self.mode == Mode::Normal
             && self.insert.is_none()
             && self.prompt.is_none()
@@ -714,6 +716,7 @@ impl Editor {
             && self.output.is_none()
             && !self.shell_running()
             && self.clipboard_wait.is_none()
+            && !self.in_frame()
             && self.pending_keys().is_empty()
             && !self.waits_for_mapping()
             && !self.typeahead.has_stuffed()
@@ -967,10 +970,16 @@ impl Editor {
     /// rather than reading it again (or refusing with E37 when it has changes). Returns
     /// `true` if the window shows the file now.
     pub(super) fn open_location(&mut self, location: Location) -> bool {
+        self.open_location_with(location, false)
+    }
+
+    /// Opens a file as [`Editor::open_location`] does; with `force`, as `:e!`, abandoning the
+    /// changes of the buffer left (`:cc!`).
+    pub(super) fn open_location_with(&mut self, location: Location, force: bool) -> bool {
         if self.current_buffer().and_then(Buffer::location) == Some(&location) {
             return true;
         }
-        self.edit_target(false, Some(location.clone()), None, None);
+        self.edit_target(force, Some(location.clone()), None, None);
         self.current_buffer().and_then(Buffer::location) == Some(&location)
     }
 
@@ -1058,7 +1067,7 @@ impl Editor {
 /// Joins a relative name to a directory, dropping `.` components and repeated slashes, so that
 /// one file has one name. `..` is kept: after a symbolic link it leads to the parent of the
 /// link's target, which only the file system knows.
-fn join_lexically(base: &[u8], name: &[u8]) -> Vec<u8> {
+pub(super) fn join_lexically(base: &[u8], name: &[u8]) -> Vec<u8> {
     let mut path = Vec::with_capacity(base.len() + name.len() + 1);
     for component in base
         .split(|&b| b == b'/')

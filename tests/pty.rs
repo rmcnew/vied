@@ -117,6 +117,16 @@ impl Vied {
         args: &[&str],
         test_hooks: bool,
     ) -> Result<Self, Box<dyn Error>> {
+        Self::start_with_path(home, args, test_hooks, None)
+    }
+
+    /// Starts vied as [`Vied::start`] does, with `path` as its `PATH` if given.
+    fn start_with_path(
+        home: tempfile::TempDir,
+        args: &[&str],
+        test_hooks: bool,
+        path: Option<std::ffi::OsString>,
+    ) -> Result<Self, Box<dyn Error>> {
         let pty = native_pty_system().openpty(PtySize {
             rows: ROWS,
             cols: COLS,
@@ -134,6 +144,9 @@ impl Vied {
         cmd.env("XDG_RUNTIME_DIR", home.path().join("runtime"));
         cmd.env("TERM", "xterm-256color");
         cmd.env_remove("VIED_LOG");
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
         if test_hooks {
             cmd.env("VIED_TEST_HOOKS", "1");
         }
@@ -580,6 +593,25 @@ fn a_shell_command_gets_the_terminal_and_the_keys_typed_for_it() -> Result<(), B
 }
 
 #[test]
+fn the_prompt_after_a_shell_command_ignores_keys_that_scroll_back() -> Result<(), Box<dyn Error>> {
+    // As Vim's hit-enter prompt does (`:help hit-enter`): `k` does nothing, and the prompt
+    // waits for another key.
+    let home = home_with_file("f.txt", "one\ntwo\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("two")?;
+    vied.type_keys(":set shell=/bin/sh\rG:!true\r")?;
+    vied.wait_for_output("Press ENTER or type command to continue", 1)?;
+    vied.type_keys("k")?;
+    vied.type_keys("\r")?;
+    vied.wait_for_reclaim(1)?;
+    vied.type_keys(":s/^/X/\r")?;
+    vied.wait_for("Xtwo")?;
+    vied.type_keys(":q!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
 fn a_signal_ends_vied_while_a_command_has_the_terminal() -> Result<(), Box<dyn Error>> {
     // Finding H-3: SIGTERM and SIGHUP were not read until the command ended and a key was
     // typed at the prompt.
@@ -650,6 +682,51 @@ fn a_filter_replaces_lines_with_the_output_of_a_real_command() -> Result<(), Box
         ["a", "b", "c"]
     );
     vied.type_keys(":q!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
+fn grep_runs_in_the_background_and_goes_to_what_it_found() -> Result<(), Box<dyn Error>> {
+    // `rg` where it is installed, else the `grep -rnIH` fallback: both name line 2.
+    let home = home_with_file("f.txt", "one\nzebra\nthree\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("f.txt")?;
+    vied.type_keys(":set shell=/bin/sh\r:grep zebra f.txt\r")?;
+    vied.wait_for("(1 of 1): zebra")?;
+    vied.wait_for("f.txt|2")?;
+    vied.type_keys(":Job list\r")?;
+    vied.wait_for("exited 0")?;
+    // Enter closes the listing, which covered the quickfix window's status line.
+    vied.type_keys("\r")?;
+    vied.wait_for("[Quickfix List] :grep zebra f.txt")?;
+    vied.type_keys(":qa!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
+fn grep_falls_back_to_grep_where_rg_is_not_installed() -> Result<(), Box<dyn Error>> {
+    // CI without `rg` failed: `grep -rn` leaves the file name out when it searches one file,
+    // so the `grep` format found no entries. A `PATH` with `grep` and no `rg` runs the
+    // fallback wherever the tests run.
+    let home = home_with_file("f.txt", "one\nzebra\nthree\n")?;
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin)?;
+    let grep = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("grep"))
+        .find(|path| path.is_file())
+        .ok_or("grep is not installed")?;
+    std::os::unix::fs::symlink(grep, bin.join("grep"))?;
+    let mut vied = Vied::start_with_path(home, &["f.txt"], false, Some(bin.into_os_string()))?;
+    vied.wait_for("f.txt")?;
+    vied.type_keys(":set shell=/bin/sh\r:grep zebra f.txt\r")?;
+    vied.wait_for("(1 of 1): zebra")?;
+    vied.wait_for("f.txt|2| zebra")?;
+    // The output is grep's, without the column that `rg --vimgrep` gives.
+    vied.type_keys(":Job view\r")?;
+    vied.wait_for("f.txt:2:zebra")?;
+    vied.type_keys(":qa!\r")?;
     assert_eq!(vied.wait_exit()?, 0);
     Ok(())
 }

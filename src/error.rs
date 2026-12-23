@@ -75,6 +75,12 @@ pub enum Error {
     /// A theme was not found or is invalid.
     #[error(transparent)]
     Theme(#[from] crate::core::theme::ThemeError),
+    /// A quickfix command could not do what it was asked.
+    #[error(transparent)]
+    Quickfix(#[from] crate::core::quickfix::QuickfixError),
+    /// An error format is invalid or unknown.
+    #[error(transparent)]
+    ErrorFormat(#[from] crate::core::quickfix::format::FormatError),
 }
 
 #[cfg(test)]

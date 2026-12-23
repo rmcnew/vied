@@ -259,9 +259,12 @@ impl Editor {
         };
         let window = self.window.clone();
         let current = self.window_id();
-        // Closing the window leaves its buffer to the new tab page's copy.
+        // Closing the window leaves its buffer to the new tab page's copy, and its location
+        // list, with the jobs that fill it, to the window it becomes.
         self.close_window(current, Leave::Hide);
         self.new_tab(index);
+        let moved = self.window_id();
+        self.adopt_location_list(current, moved);
         self.window = window;
         self.entered_window();
         self.layout();

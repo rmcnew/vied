@@ -730,11 +730,24 @@ impl Editor {
         size: Option<usize>,
         edge: Option<bool>,
     ) -> bool {
+        self.split_window_at(direction, size, edge, None)
+    }
+
+    /// Splits the current window as [`Editor::split_window`] does; `after` puts the new
+    /// window below or to the right (`true`), or above or to the left, whatever
+    /// 'splitbelow' and 'splitright' say.
+    pub(super) fn split_window_at(
+        &mut self,
+        direction: Direction,
+        size: Option<usize>,
+        edge: Option<bool>,
+        after: Option<bool>,
+    ) -> bool {
         let id = self.new_window_id();
-        let after = match direction {
+        let after = after.unwrap_or_else(|| match direction {
             Direction::Column => self.flag_option(OptionId::SplitBelow),
             Direction::Row => self.flag_option(OptionId::SplitRight),
-        };
+        });
         let sizes = self.size_options();
         let request = SplitRequest {
             direction,
@@ -764,6 +777,7 @@ impl Editor {
         let mut copy = self.window.clone();
         copy.store_pcmark(self.pcmark);
         self.tab.windows.insert(id, copy);
+        self.copy_location_list(self.tab.current, id);
         self.enter_window_given(id, size.map(|size| (direction, size)));
         self.layout();
         true
@@ -884,9 +898,14 @@ impl Editor {
 
     /// What happens to a buffer that a window stopped showing: nothing while another window
     /// shows it; otherwise it stays loaded and hidden, or is unloaded (a buffer without a
-    /// file is removed).
+    /// file is removed). A list buffer, or the buffer of a job that `:Job` keeps, always
+    /// stays, as Vim's quickfix buffer does ('bufhidden' is "hide"), so that a job's output is
+    /// never lost.
     pub(super) fn abandon_buffer(&mut self, buffer: BufferId, leave: Leave) {
-        if self.windows_showing(buffer) > 0 || leave == Leave::Hide {
+        if self.windows_showing(buffer) > 0
+            || leave == Leave::Hide
+            || self.keeps_list_buffer(buffer)
+        {
             return;
         }
         let Some(buf) = self.buffers.get_mut(buffer) else {

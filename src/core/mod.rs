@@ -18,6 +18,7 @@ pub mod marks;
 pub mod options;
 pub mod picker;
 pub mod presentation;
+pub mod quickfix;
 pub mod registers;
 pub mod search;
 pub mod state;

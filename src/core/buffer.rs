@@ -62,6 +62,11 @@ pub enum BufferKind {
     Help,
     /// The file tree of a tab page (design §14.1): unlisted, and not modifiable.
     Tree,
+    /// A quickfix or location list (design §15, `:help quickfix-window`): unlisted, and not
+    /// modifiable.
+    Quickfix,
+    /// The output of a background job (`:grep`, `:make`): unlisted, and not modifiable.
+    Job,
 }
 
 /// A character encoding of a file (design §5.6).
@@ -331,7 +336,7 @@ pub struct Buffer {
     last_cursor: Option<Position>,
     /// For a help buffer, the index of its page in the help and the page's name.
     help: Option<(usize, String)>,
-    /// For a file tree, the name it shows.
+    /// For a file tree, a list, or a job's output, the name it shows.
     tree_name: Option<String>,
     /// The syntax tree and highlights.
     syntax: BufferSyntax,
@@ -401,19 +406,41 @@ impl Buffer {
     /// with 'modifiable' off and 'readonly' on. Called again, it replaces the text; there is
     /// no undo history to keep.
     pub(crate) fn set_tree(&mut self, name: &str, text: Text) {
-        self.kind = BufferKind::Tree;
+        self.set_listing(BufferKind::Tree, name, text);
+        let _ = self
+            .options
+            .set(OptionId::ReadOnly, OptionValue::Bool(true));
+    }
+
+    /// Makes the buffer show text that vied makes, of kind `kind` (a file tree, a list, or a
+    /// job's output), named `name`: unlisted, without a file, and with 'modifiable' off.
+    /// Called again, it replaces the text; there is no undo history to keep.
+    pub(crate) fn set_listing(&mut self, kind: BufferKind, name: &str, text: Text) {
+        self.kind = kind;
         self.tree_name = Some(name.to_string());
         self.text = text;
         self.revision = self.revision.next();
         self.syntax.reset();
         self.listed = false;
         self.load = LoadState::NoFile;
-        for (id, value) in [
-            (OptionId::Modifiable, OptionValue::Bool(false)),
-            (OptionId::ReadOnly, OptionValue::Bool(true)),
-        ] {
-            let _ = self.options.set(id, value);
+        let _ = self
+            .options
+            .set(OptionId::Modifiable, OptionValue::Bool(false));
+    }
+
+    /// Adds `text` at the end of a buffer that [`Buffer::set_listing`] made, without undo
+    /// history: the output of a job as it comes.
+    pub(crate) fn append_listing(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
         }
+        self.text.push_str(text);
+        self.revision = self.revision.next();
+    }
+
+    /// Renames a buffer that [`Buffer::set_listing`] made.
+    pub(crate) fn set_listing_name(&mut self, name: &str) {
+        self.tree_name = Some(name.to_string());
     }
 
     /// Returns the index of the help page a help buffer shows.
