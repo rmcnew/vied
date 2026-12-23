@@ -188,7 +188,10 @@ and `Question` (the command line); `Visual`; `Search` and `IncSearch`; `MatchPar
 and, as in Neovim, `DiagnosticError`, `DiagnosticWarn`, `DiagnosticInfo`, and `DiagnosticHint`
 (the signs of diagnostics, [lsp-diagnostics](#)) and `DiagnosticUnderlineError`,
 `DiagnosticUnderlineWarn`, `DiagnosticUnderlineInfo`, and `DiagnosticUnderlineHint` (the text
-they are about). For text: `Comment`,
+they are about); `DiffAdd`, `DiffChange`, `DiffDelete` (filler lines), `DiffText`, and
+`Folded` ([diff-mode](#)); and, for Git ([git](#)), `GitSignAdd`, `GitSignChange`, and
+`GitSignDelete` (the change signs, linked to `Added`, `Changed`, and `Removed`), `GitBlame`
+(linked to `NonText`), and `ConflictMarker` (linked to `Error`). For text: `Comment`,
 `Constant`, `String`, `Character`, `Number`, `Boolean`, `Float`, `Identifier`, `Function`,
 `Statement`, `Conditional`, `Repeat`, `Label`, `Operator`, `Keyword`, `Exception`,
 `PreProc`, `Include`, `Define`, `Macro`, `Type`, `StorageClass`, `Structure`, `Typedef`,

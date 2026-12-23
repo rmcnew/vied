@@ -131,6 +131,13 @@ struct Case {
     /// The current location list entry after the keys, from 1.
     #[serde(default)]
     llidx: Option<usize>,
+    /// The text of a second file, compared with the case's file in diff mode before the
+    /// keys: `:vert diffsplit` of it, then back to the case's window (`:help diff`).
+    #[serde(default)]
+    other: Option<String>,
+    /// The text of the second file's buffer after the keys.
+    #[serde(default)]
+    other_after: Option<String>,
     /// The file the case came from.
     #[serde(skip)]
     file: String,
@@ -237,6 +244,8 @@ struct Outcome {
     windows: Windows,
     /// The current quickfix and location list entries, from 1.
     lists: Lists,
+    /// The text of the diff mode's second buffer.
+    other: Option<String>,
 }
 
 /// The current entries of the lists; an expectation compares only what the case gives.
@@ -306,6 +315,10 @@ impl Case {
                 qfidx: self.qfidx,
                 llidx: self.llidx,
             },
+            other: self
+                .other_after
+                .as_ref()
+                .map(|t| t.strip_suffix('\n').unwrap_or(t).to_string()),
         })
     }
 
@@ -370,6 +383,12 @@ fn differences(expected: &Outcome, actual: &Outcome, marker: char) -> Vec<String
         problems.push(format!(
             "llidx: expected {:?}, actual {:?}",
             want.llidx, got.llidx
+        ));
+    }
+    if expected.other.is_some() && expected.other != actual.other {
+        problems.push(format!(
+            "other buffer\n    expected: {:?}\n    actual:   {:?}",
+            expected.other, actual.other
         ));
     }
     for (name, (text, kind)) in &expected.registers {
@@ -533,6 +552,12 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
         },
     };
     let mut world = World::default();
+    if let Some(other) = &case.other {
+        let other = other.strip_suffix('\n').unwrap_or(other);
+        world
+            .files
+            .insert(OTHER_FILE.to_string(), other.to_string());
+    }
     // The file service classifies a file before it answers with its text.
     if let Some(location) = editor.buffer(buffer).and_then(|b| b.location().cloned()) {
         let _ = editor.handle(Event::Service(ServiceMessage::FileClassified {
@@ -553,6 +578,13 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
     if !case.loclist.is_empty() {
         let entries = case.loclist.iter().map(|e| e.entry(&location)).collect();
         editor.set_location_list(":setloclist()", entries);
+    }
+    if case.other.is_some() {
+        let setup = format!(":vert diffsplit {OTHER_FILE}<CR><C-w>p");
+        for key in parse_keys(&setup, NotationContext::default()).map_err(|e| e.to_string())? {
+            let effects = editor.handle(Event::Terminal(TerminalEvent::Key(key)));
+            world.serve(&mut editor, effects);
+        }
     }
     editor.set_cursor_position(Position::new(LineIdx::new(line), ByteCol::new(col)));
     let keys = parse_keys(&case.keys, NotationContext::default())
@@ -608,10 +640,26 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
                 qfidx: editor.quickfix_list().map(|l| l.index() + 1),
                 llidx: editor.location_list().map(|l| l.index() + 1),
             },
+            other: case.other.as_ref().map(|_| other_text(&editor)),
         },
         mode: format!("{:?}", editor.mode()),
         message: editor.message().map(|m| m.text().to_string()),
     })
+}
+
+/// The file a case's `other` text is in, in vied.
+const OTHER_FILE: &str = "/test/other.txt";
+
+/// The text of the buffer of [`OTHER_FILE`].
+fn other_text(editor: &Editor) -> String {
+    editor
+        .buffers()
+        .find(|b| {
+            b.location()
+                .is_some_and(|l| l.path.as_bytes() == OTHER_FILE.as_bytes())
+        })
+        .map(|b| b.text().contents())
+        .unwrap_or_default()
 }
 
 /// An option's value as Vim's `&name`, `&l:name`, or `&g:name` gives it.
@@ -659,6 +707,8 @@ fn vied_option_value(editor: &Editor, name: &str) -> Result<String, String> {
 struct World {
     clipboard: BTreeMap<u8, String>,
     timers: std::collections::BTreeSet<TimerId>,
+    /// The files that can be read, by path, with their text.
+    files: BTreeMap<String, String>,
 }
 
 impl World {
@@ -703,6 +753,36 @@ impl World {
                     id: job.id,
                     result: run_shell(&job),
                 }),
+                Effect::LoadFile {
+                    buffer, location, ..
+                } => {
+                    let path = String::from_utf8_lossy(location.path.as_bytes()).into_owned();
+                    let Some(text) = self.files.get(&path) else {
+                        continue;
+                    };
+                    queue.extend(
+                        editor.handle(Event::Service(ServiceMessage::FileClassified {
+                            buffer,
+                            location,
+                            skip_listed: false,
+                        })),
+                    );
+                    Event::Service(ServiceMessage::FileLoaded {
+                        buffer,
+                        result: Ok(LoadedFile {
+                            bytes: u64::try_from(text.len()).unwrap_or(0),
+                            text: Text::from(text.as_str()),
+                            metadata: FileMetadata {
+                                end_of_line: true,
+                                ..FileMetadata::default()
+                            },
+                        }),
+                    })
+                }
+                // Comparisons run at once, as the diff worker would run them.
+                Effect::Diff(job) => Event::Service(ServiceMessage::DiffDone(Box::new(
+                    vied::core::diff::run_job(&job),
+                ))),
                 _ => continue,
             };
             queue.extend(editor.handle(event));
@@ -906,6 +986,14 @@ fn vim_script(case: &Case, out: &Path) -> Result<String, String> {
         let entries: Vec<String> = case.loclist.iter().map(ListEntry::vim).collect();
         let _ = writeln!(script, "call setloclist(0, [{}])", entries.join(", "));
     }
+    let other = other_path(out);
+    if case.other.is_some() {
+        let _ = writeln!(
+            script,
+            "exe 'vert diffsplit ' . fnameescape({})\nwincmd p",
+            vim_quote(&other.to_string_lossy())
+        );
+    }
     let _ = writeln!(script, "call cursor({}, {})", line + 1, col + 1);
     let _ = writeln!(
         script,
@@ -933,13 +1021,20 @@ fn vim_script(case: &Case, out: &Path) -> Result<String, String> {
          'window': winnr(), 'sizes': map(range(1, winnr('$')), \
          'winwidth(v:val) . \"x\" . winheight(v:val)'), \
          'tab': tabpagenr() . '/' . tabpagenr('$'), \
-         'qfidx': getqflist({{'idx': 0}}).idx, 'llidx': getloclist(0, {{'idx': 0}}).idx}})], {})",
+         'qfidx': getqflist({{'idx': 0}}).idx, 'llidx': getloclist(0, {{'idx': 0}}).idx, \
+         'other': getbufline(bufnr({}), 1, '$')}})], {})",
         registers.join(", "),
         values.join(", "),
+        vim_quote(&other.to_string_lossy()),
         vim_quote(&out.to_string_lossy())
     );
     script.push_str("qa!\n");
     Ok(script)
+}
+
+/// The second file of a diff case in Vim, beside the output file `out`.
+fn other_path(out: &Path) -> PathBuf {
+    out.with_extension("other.txt")
 }
 
 /// Turns Vim's `winlayout()` into the form vied's `Layout::describe` gives:
@@ -964,6 +1059,7 @@ struct VimOutput {
     tab: String,
     qfidx: usize,
     llidx: usize,
+    other: Vec<String>,
 }
 
 fn run_vim(case: &Case, dir: &Path, index: usize) -> Result<Outcome, String> {
@@ -972,6 +1068,10 @@ fn run_vim(case: &Case, dir: &Path, index: usize) -> Result<Outcome, String> {
     let text_path = dir.join(format!("case{index}.txt"));
     let (text, _) = case.split_marker(&case.before)?;
     std::fs::write(&text_path, format!("{text}\n")).map_err(|e| e.to_string())?;
+    if let Some(other) = &case.other {
+        let other = other.strip_suffix('\n').unwrap_or(other);
+        std::fs::write(other_path(&out_path), format!("{other}\n")).map_err(|e| e.to_string())?;
+    }
     std::fs::write(&script_path, vim_script(case, &out_path)?).map_err(|e| e.to_string())?;
     let mut child = Command::new("vim")
         .args(["-Nu", "NONE", "-i", "NONE", "-n", "-es"])
@@ -1040,6 +1140,7 @@ fn run_vim(case: &Case, dir: &Path, index: usize) -> Result<Outcome, String> {
             qfidx: (output.qfidx > 0).then_some(output.qfidx),
             llidx: (output.llidx > 0).then_some(output.llidx),
         },
+        other: case.other.as_ref().map(|_| output.other.join("\n")),
     })
 }
 

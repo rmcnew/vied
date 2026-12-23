@@ -43,6 +43,13 @@ DiagnosticUnderlineError = { underline = true }
 DiagnosticUnderlineWarn = { underline = true }
 DiagnosticUnderlineInfo = { underline = true }
 DiagnosticUnderlineHint = { underline = true }
+DiffAdd = { bg = "DarkBlue" }
+DiffChange = { bg = "DarkMagenta" }
+DiffDelete = { fg = "Blue", bg = "DarkCyan", bold = true }
+DiffText = { bg = "DarkRed", bold = true }
+Folded = { fg = "DarkCyan", bg = "Gray" }
+GitBlame = { fg = "DarkBlue" }
+ConflictMarker = { fg = "White", bg = "DarkRed", bold = true }
 
 # Syntax, with Vim's colors for 8-color terminals.
 Comment = { fg = "DarkBlue" }

@@ -482,7 +482,9 @@ pub fn apply(
         | Motion::Search { .. }
         | Motion::SearchNext { .. }
         | Motion::SearchWord { .. }
-        | Motion::Declaration { .. } => Err(MotionError::NotTextMotion),
+        | Motion::Declaration { .. }
+        | Motion::DiffChange { .. }
+        | Motion::GitHunk { .. } => Err(MotionError::NotTextMotion),
     }
 }
 

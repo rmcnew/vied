@@ -87,6 +87,15 @@ pub enum Error {
     /// An error format is invalid or unknown.
     #[error(transparent)]
     ErrorFormat(#[from] crate::core::quickfix::format::FormatError),
+    /// Buffers could not be compared.
+    #[error(transparent)]
+    Diff(#[from] crate::core::diff::DiffError),
+    /// An item of 'diffopt' is not accepted.
+    #[error(transparent)]
+    DiffOpt(#[from] crate::core::diff::DiffOptError),
+    /// `git` gave no answer, or one vied cannot read.
+    #[error(transparent)]
+    Git(#[from] crate::core::git::GitError),
 }
 
 #[cfg(test)]

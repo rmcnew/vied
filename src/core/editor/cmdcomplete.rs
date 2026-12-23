@@ -310,7 +310,11 @@ impl Editor {
                 self.complete_option(start, word, backward);
                 return true;
             }
-            CommandId::Buffer | CommandId::Bdelete | CommandId::Bwipeout => self.buffer_names(word),
+            CommandId::Buffer
+            | CommandId::Bdelete
+            | CommandId::Bwipeout
+            | CommandId::DiffGet
+            | CommandId::DiffPut => self.buffer_names(word),
             CommandId::Config => fixed(&["edit", "reload"]),
             CommandId::Tree => fixed(&["toggle", "reveal"]),
             CommandId::Lsp => {
@@ -331,6 +335,15 @@ impl Editor {
                         names.dedup();
                         names
                     }
+                    Some(_) => return false,
+                }
+            }
+            CommandId::Git => {
+                let before = self.command_line.get(..start).unwrap_or("");
+                let mut words = before.split_whitespace().skip(1);
+                match words.next() {
+                    None => fixed(&["hunk", "blame", "diff"]),
+                    Some("hunk") if words.next().is_none() => fixed(&["preview", "reset"]),
                     Some(_) => return false,
                 }
             }

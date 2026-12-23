@@ -6,7 +6,7 @@
 //! |--------|-------|----------|
 //! | [`core`] | core | Pure, synchronous editor logic: text, editing engine, ex commands, options |
 //! | [`ui`] | ui | Terminal lifecycle, input decoding, rendering |
-//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`], [`picker`], [`lsp`] | services | Environments, file loading, configuration, the system clipboard, crash recovery, the fuzzy finder's matching, language servers |
+//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`], [`picker`], [`lsp`], [`git`] | services | Environments, file loading, configuration, the system clipboard, crash recovery, the fuzzy finder's matching, language servers, the `git` program |
 //! | [`app`] | app | Startup, the event loop, effect dispatch, shutdown |
 //!
 //! The core performs no I/O and never waits; the UI never talks to services; services never
@@ -25,9 +25,10 @@
 //! | `encoding_rs` | UTF-16 and other encodings of files (design §5.6) |
 //! | `fancy-regex` | Perl-compatible patterns for search, `:s`, `:g`, and `:sort` (design §7.4), and the error formats that read the output of `:grep` and `:make` (design §15) |
 //! | `futures` | Boxed futures and streams for the `Environment` trait |
+//! | `imara-diff` | Line and character diffs for diff mode and Git's change signs (design §13, D22): the histogram and Myers algorithms |
 //! | `ignore` | `.gitignore` rules in the file tree, the picker's walk of local files (design §14), and the directories and glob patterns of language servers' file watches |
 //! | `lsp-types` | The types of the Language Server Protocol, which vied's own JSON-RPC transport carries (design §11.2, D19) |
-//! | `notify` | Watching open local files for changes made by other programs, and the files language servers register to be told about |
+//! | `notify` | Watching open local files for changes made by other programs, the files language servers register to be told about, and the index and `HEAD` of Git repositories |
 //! | `nucleo` | Fuzzy matching for the picker, on a small thread pool of its own (design D21) |
 //! | `ratatui` | Terminal UI |
 //! | `ropey` | The rope that stores buffer text |
@@ -49,6 +50,7 @@ pub mod core;
 pub mod env;
 mod error;
 pub mod files;
+pub mod git;
 pub mod lsp;
 pub mod persist;
 pub mod picker;

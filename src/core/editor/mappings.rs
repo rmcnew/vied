@@ -40,15 +40,20 @@ const MAP_ARGUMENTS: &[&str] = &[
     "<unique>",
 ];
 
-/// vied's default Normal-mode mappings, each `<Leader>` and a key (design Appendix A).
-const DEFAULT_MAPPINGS: &[(char, NamedAction)] = &[
-    ('e', NamedAction::TreeToggle),
-    ('E', NamedAction::TreeReveal),
-    ('f', NamedAction::PickerFiles),
-    ('b', NamedAction::PickerBuffers),
-    ('r', NamedAction::PickerRecent),
-    ('/', NamedAction::PickerGrep),
-    (':', NamedAction::PickerCommands),
+/// vied's default Normal-mode mappings, each `<Leader>` and the keys after it (design
+/// Appendix A).
+const DEFAULT_MAPPINGS: &[(&str, NamedAction)] = &[
+    ("e", NamedAction::TreeToggle),
+    ("E", NamedAction::TreeReveal),
+    ("f", NamedAction::PickerFiles),
+    ("b", NamedAction::PickerBuffers),
+    ("r", NamedAction::PickerRecent),
+    ("/", NamedAction::PickerGrep),
+    (":", NamedAction::PickerCommands),
+    ("hp", NamedAction::GitHunkPreview),
+    ("hr", NamedAction::GitHunkReset),
+    ("hb", NamedAction::GitBlame),
+    ("hd", NamedAction::GitDiff),
 ];
 
 /// What the typeahead gives next, after mappings.
@@ -389,6 +394,10 @@ impl Editor {
             NamedAction::DiagnosticNext => self.diagnostic_jump(true),
             NamedAction::DiagnosticPrevious => self.diagnostic_jump(false),
             NamedAction::DiagnosticShow => self.diagnostic_detail(),
+            NamedAction::GitHunkPreview => self.ex_git("hunk preview"),
+            NamedAction::GitHunkReset => self.ex_git("hunk reset"),
+            NamedAction::GitBlame => self.ex_git("blame"),
+            NamedAction::GitDiff => self.ex_git("diff"),
         }
     }
 
@@ -397,9 +406,9 @@ impl Editor {
     pub(super) fn define_default_mappings(&mut self) {
         self.keymaps.remove_origin(MapOrigin::Default);
         let normal = ModeSet::of(MapMode::Normal);
-        for &(key, action) in DEFAULT_MAPPINGS {
-            let lhs: Vec<KeyInput> = [self.leader, KeyInput::char(key)]
-                .into_iter()
+        for &(keys, action) in DEFAULT_MAPPINGS {
+            let lhs: Vec<KeyInput> = std::iter::once(self.leader)
+                .chain(keys.chars().map(KeyInput::char))
                 .map(KeyInput::canonical)
                 .collect();
             let taken = self
@@ -721,6 +730,10 @@ mod tests {
             printed(&mut editor, "map"),
             [
                 "   Q             dd",
+                "n  \\hd         * <Action:git.diff>",
+                "n  \\hb         * <Action:git.blame>",
+                "n  \\hr         * <Action:git.hunk_reset>",
+                "n  \\hp         * <Action:git.hunk_preview>",
                 "n  \\:          * <Action:picker.commands>",
                 "n  \\/          * <Action:picker.grep>",
                 "n  \\r          * <Action:picker.recent>",
@@ -845,6 +858,10 @@ mod tests {
             printed(&mut editor, "nmap"),
             [
                 "n  <Space>l    * ~",
+                "n  <Space>hd   * <Action:git.diff>",
+                "n  <Space>hb   * <Action:git.blame>",
+                "n  <Space>hr   * <Action:git.hunk_reset>",
+                "n  <Space>hp   * <Action:git.hunk_preview>",
                 "n  <Space>:    * <Action:picker.commands>",
                 "n  <Space>/    * <Action:picker.grep>",
                 "n  <Space>r    * <Action:picker.recent>",

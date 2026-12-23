@@ -76,9 +76,10 @@ on purpose, and the Vim features it does not have.
   `<Tab>`, `<CR>`, or `<Esc>` when that key has no mapping of its own; in Vim it applies to
   `<C-i>`, `<C-m>`, or `<C-[>` alone ([map-keys-fails](#)).
 - ['maxmapdepth'](#) may be 0, which stops every mapping that would be expanded.
-- vied has default mappings of its own, `<Leader>e` and `<Leader>E` for the file tree and
-  `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker
-  ([<Leader>](#)); Vim has none with `<Leader>`.
+- vied has default mappings of its own, `<Leader>e` and `<Leader>E` for the file tree,
+  `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker, and
+  `<Leader>hp`, `<Leader>hr`, `<Leader>hb`, and `<Leader>hd` for Git ([<Leader>](#)); Vim has
+  none with `<Leader>`.
 
 ## Windows {#diff-windows}
 
@@ -190,6 +191,11 @@ on purpose, and the Vim features it does not have.
 - With a server that formats ranges, `gq` and `=` format with it where 'formatprg' and
   'equalprg' are empty.
 - Language servers start only in a trusted project ([project-trust](#)).
+
+## Diff mode {#diff-vimdiff}
+
+- See [diff-diffmode](#): the histogram algorithm by default, `vied -d` with two to four
+  files, and collapsed regions that are not folds.
 
 ## Help {#diff-help}
 

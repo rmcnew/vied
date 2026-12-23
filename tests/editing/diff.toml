@@ -1,0 +1,220 @@
+# Diff mode (plan M6.2; :help diff). Each case's file is compared with `other`: Vim and vied
+# both run `:vert diffsplit` of it and go back to the case's window before the keys.
+# 'diffopt' is vied's default in both, with `algorithm:histogram`.
+
+[[case]]
+name = "bracket_c_goes_to_the_next_change"
+help = "]c"
+before = "|1\n2\nx\n4\n5\n6\n7\n8\n9\n10\ny\n12"
+other = "1\n2\nX\n4\n5\n6\n7\n8\n9\n10\nY\n12"
+keys = "]c"
+after = "1\n2\n|x\n4\n5\n6\n7\n8\n9\n10\ny\n12"
+
+[[case]]
+name = "bracket_c_with_a_count_skips_changes"
+help = "]c"
+before = "|1\n2\nx\n4\n5\n6\n7\n8\n9\n10\ny\n12"
+other = "1\n2\nX\n4\n5\n6\n7\n8\n9\n10\nY\n12"
+keys = "2]c"
+after = "1\n2\nx\n4\n5\n6\n7\n8\n9\n10\n|y\n12"
+
+[[case]]
+name = "bracket_c_fails_after_the_last_change"
+help = "]c"
+before = "1\n2\nx\n4\n5\n6\n7\n8\n9\n10\ny\n1|2"
+other = "1\n2\nX\n4\n5\n6\n7\n8\n9\n10\nY\n12"
+keys = "]cix<Esc>"
+after = "1\n2\nx\n4\n5\n6\n7\n8\n9\n10\ny\n1|x2"
+
+[[case]]
+name = "open_bracket_c_goes_to_the_previous_change"
+help = "[c"
+before = "1\n2\nx\n4\n5\n6\n7\n8\n9\n10\ny\n1|2"
+other = "1\n2\nX\n4\n5\n6\n7\n8\n9\n10\nY\n12"
+keys = "[c"
+after = "1\n2\nx\n4\n5\n6\n7\n8\n9\n10\n|y\n12"
+
+[[case]]
+name = "open_bracket_c_with_a_count_stops_at_the_first_change"
+help = "[c"
+before = "1\n2\nx\n4\n5\n6\n7\n8\n9\n10\ny\n1|2"
+other = "1\n2\nX\n4\n5\n6\n7\n8\n9\n10\nY\n12"
+keys = "5[c"
+after = "1\n2\n|x\n4\n5\n6\n7\n8\n9\n10\ny\n12"
+
+[[case]]
+name = "bracket_c_goes_to_the_line_after_lines_only_the_other_buffer_has"
+help = "]c"
+before = "|a\nb\nc"
+other = "a\nb\nnew\nc"
+keys = "]c"
+after = "a\nb\n|c"
+
+[[case]]
+name = "d_bracket_c_deletes_to_the_change"
+help = "]c"
+before = "|1\n2\nx\n4"
+other = "1\n2\nX\n4"
+keys = "d]c"
+after = "|x\n4"
+
+[[case]]
+name = "do_gets_the_changed_line"
+help = "do"
+before = "a\n|b\nc"
+other = "a\nB\nc"
+keys = "do"
+after = "a\n|B\nc"
+other_after = "a\nB\nc"
+
+[[case]]
+name = "dp_puts_the_changed_line"
+help = "dp"
+before = "a\n|b\nc"
+other = "a\nB\nc"
+keys = "dp"
+after = "a\n|b\nc"
+other_after = "a\nb\nc"
+
+[[case]]
+name = "do_after_lines_only_the_other_buffer_has_gets_them"
+help = "do"
+before = "a\n|c"
+other = "a\nx\ny\nc"
+keys = "do"
+after = "a\nx\ny\n|c"
+
+[[case]]
+name = "do_on_a_line_only_this_buffer_has_deletes_it"
+help = "do"
+before = "a\n|x\nb"
+other = "a\nb"
+keys = "do"
+after = "a\n|b"
+
+[[case]]
+name = "dp_after_lines_only_the_other_buffer_has_deletes_them"
+help = "dp"
+before = "a\n|c"
+other = "a\nx\nc"
+keys = "dp"
+after = "a\n|c"
+other_after = "a\nc"
+
+[[case]]
+name = "do_on_the_last_line_gets_lines_after_it"
+help = ":diffget"
+before = "a\n|b"
+other = "a\nb\nc"
+keys = "do"
+after = "a\n|b\nc"
+
+[[case]]
+name = "do_on_an_unchanged_line_does_nothing"
+help = "do"
+before = "|a\nb\nc\nd"
+other = "a\nb\nc\nD"
+keys = "do"
+after = "|a\nb\nc\nd"
+
+[[case]]
+name = "do_undoes_in_one_step"
+help = "do"
+before = "a\n|b\nc"
+other = "A\nB\nC"
+keys = "dou"
+after = "a\n|b\nc"
+
+[[case]]
+name = "diffget_with_a_range_takes_part_of_a_change"
+help = ":diffget"
+before = "|1\n2\n3\n4"
+other = "1\nA\nB\nC"
+keys = ":2,3diffget<CR>"
+after = "|1\nA\nB\n4"
+
+[[case]]
+name = "diffput_with_a_range_puts_part_of_a_change"
+help = ":diffput"
+before = "|1\nA\nB\nC"
+other = "1\n2\n3\n4"
+keys = ":3diffput<CR>"
+after = "|1\nA\nB\nC"
+other_after = "1\n2\nB\n4"
+
+[[case]]
+name = "diffget_of_the_whole_buffer_takes_every_change"
+help = ":diffget"
+before = "|a\nb\nc\nd\ne"
+other = "A\nb\nC\nd\nE\nf"
+keys = ":%diffget<CR>"
+after = "|A\nb\nC\nd\nE\nf"
+
+[[case]]
+name = "diffget_names_the_other_buffer"
+help = ":diffget"
+before = "a\n|b\nc"
+other = "a\nB\nc"
+keys = ":diffget 2<CR>"
+after = "a\n|B\nc"
+
+[[case]]
+name = "do_with_the_current_buffers_number_does_nothing"
+help = "do"
+before = "a\n|b\nc"
+other = "a\nB\nc"
+keys = "1do"
+after = "a\n|b\nc"
+
+[[case]]
+name = "do_with_a_count_names_a_buffer"
+help = "do"
+before = "a\n|b\nc"
+other = "a\nB\nc"
+keys = "3do"
+after = "a\n|b\nc"
+message = "E102: Can't find buffer \"3\""
+
+[[case]]
+name = "j_steps_over_collapsed_lines"
+help = "fold-diff"
+before = "|1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20"
+other = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\neighteen\n19\n20"
+keys = "j"
+after = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n|12\n13\n14\n15\n16\n17\n18\n19\n20"
+
+[[case]]
+name = "k_reaches_collapsed_lines_at_their_first_line"
+help = "fold-diff"
+before = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n|12\n13\n14\n15\n16\n17\n18\n19\n20"
+other = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\neighteen\n19\n20"
+keys = "k"
+after = "|1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20"
+
+[[case]]
+name = "zr_expands_collapsed_lines_for_j"
+help = "zR"
+before = "|1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20"
+other = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\neighteen\n19\n20"
+keys = "zRj"
+after = "1\n|2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20"
+
+[[case]]
+name = "diffoff_ends_diff_mode"
+help = ":diffoff"
+before = "|a"
+other = "b"
+keys = ":diffoff<CR>"
+after = "|a"
+values = { diff = "0", scrollbind = "0", cursorbind = "0", wrap = "1" }
+
+[[case]]
+name = "diffsplit_sets_the_options_of_diff_mode"
+help = ":diffsplit"
+before = "|a"
+other = "b"
+keys = ""
+after = "|a"
+values = { diff = "1", scrollbind = "1", cursorbind = "1", wrap = "0" }
+layout = "row(1, 2)"
+window = 2

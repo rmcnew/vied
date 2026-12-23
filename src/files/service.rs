@@ -91,6 +91,11 @@ pub enum FileRequest {
         /// Where to start.
         dir: EnvPath,
     },
+    /// Read the approved copy of a project configuration (`:Trust`'s differences).
+    ReadApprovedConfig {
+        /// The hash the copy is named by.
+        hash: String,
+    },
     /// Read a theme file (`:colorscheme`).
     LoadTheme {
         /// The theme's name.
@@ -136,6 +141,9 @@ pub struct ServiceConfig {
     pub write: WriteConfig,
     /// The persistence skip list (D38, G26).
     pub skip: SkipList,
+    /// Where approved copies of project configurations are kept (the state directory's
+    /// `trust/`), if anywhere.
+    pub trust_dir: Option<EnvPath>,
 }
 
 impl Default for ServiceConfig {
@@ -147,6 +155,7 @@ impl Default for ServiceConfig {
                 ..WriteConfig::default()
             },
             skip: SkipList::default(),
+            trust_dir: None,
         }
     }
 }
@@ -382,6 +391,13 @@ async fn serve(
                 None => None,
             };
             Some(ServiceMessage::ProjectConfigFound(found.map(Box::new)))
+        }
+        FileRequest::ReadApprovedConfig { hash } => {
+            let result = match (envs.resolve(EnvId::Local), &config.trust_dir) {
+                (Some(env), Some(dir)) => crate::config::read_approved_copy(&env, dir, &hash).await,
+                _ => Err("approved copies are not kept in this session".to_string()),
+            };
+            Some(ServiceMessage::ApprovedConfigRead { hash, result })
         }
         FileRequest::LoadTheme { name, path } => {
             let result = match envs.resolve(EnvId::Local) {

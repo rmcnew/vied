@@ -203,6 +203,16 @@ groups! {
     DiagnosticUnderlineWarn => "DiagnosticUnderlineWarn": "Text with a warning.",
     DiagnosticUnderlineInfo => "DiagnosticUnderlineInfo": "Text with information.",
     DiagnosticUnderlineHint => "DiagnosticUnderlineHint": "Text with a hint.",
+    DiffAdd => "DiffAdd": "Diff mode: a line only this buffer has.",
+    DiffChange => "DiffChange": "Diff mode: a changed line.",
+    DiffDelete => "DiffDelete": "Diff mode: filler lines, where other buffers have lines.",
+    DiffText => "DiffText": "Diff mode: the changed text within a changed line.",
+    Folded => "Folded": "Diff mode: the summary line of collapsed unchanged lines.",
+    GitSignAdd => "GitSignAdd": "The sign of lines added since the index.",
+    GitSignChange => "GitSignChange": "The sign of lines changed since the index.",
+    GitSignDelete => "GitSignDelete": "The sign of lines deleted since the index.",
+    GitBlame => "GitBlame": "The blame shown after the cursor line.",
+    ConflictMarker => "ConflictMarker": "Merge conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`).",
 }
 
 /// The groups Vim links others to by default (`:help group-name`), and the groups vied links
@@ -247,6 +257,11 @@ const DEFAULT_LINKS: &[(&str, &str)] = &[
     ("diagnosticunderlinewarn", "Underlined"),
     ("diagnosticunderlineinfo", "Underlined"),
     ("diagnosticunderlinehint", "Underlined"),
+    ("gitsignadd", "Added"),
+    ("gitsignchange", "Changed"),
+    ("gitsigndelete", "Removed"),
+    ("gitblame", "NonText"),
+    ("conflictmarker", "Error"),
     // tree-sitter captures.
     ("@comment", "Comment"),
     ("@string", "String"),
@@ -730,6 +745,16 @@ mod tests {
                     Group::LineNr,
                     Group::Pmenu,
                     Group::ErrorMsg,
+                    Group::DiffAdd,
+                    Group::DiffChange,
+                    Group::DiffDelete,
+                    Group::DiffText,
+                    Group::Folded,
+                    Group::GitSignAdd,
+                    Group::GitSignChange,
+                    Group::GitSignDelete,
+                    Group::GitBlame,
+                    Group::ConflictMarker,
                 ] {
                     assert!(!theme.group(group).is_plain(), "{name}: {group:?}");
                 }

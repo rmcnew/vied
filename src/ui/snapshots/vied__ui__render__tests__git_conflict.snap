@@ -1,0 +1,26 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+fn main() {  Ada Lovelace, 2026-12-23 · Add the parser      
+<<<<<<< HEAD                                                
+    one();                                                  
+=======                                                     
+    two();                                                  
+>>>>>>> topic                                               
+}                                                           
+ NORMAL /test/a.txt main ↑1 ↓2 U         1,1            All 
+"/test/a.txt" 7L, 70B                                       
+cursor: 0,0
+.............aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa......
+bbbbbbbbbbbb................................................
+............................................................
+bbbbbbb.....................................................
+............................................................
+bbbbbbbbbbbbb...............................................
+............................................................
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+............................................................
+a: fg Blue bg Reset NONE
+b: fg White bg Red BOLD
+c: fg Reset bg Reset BOLD | REVERSED

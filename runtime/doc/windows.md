@@ -12,8 +12,9 @@ file name, and flags (`[+]` for changes, `[Help]`, `[RO]` for a file vied may no
 `[New]` for a file not written yet, and `[unprotected]` while edits would be lost by a
 crash, see [recovery](#)); and at the right: ['filetype'](#), the file's encoding and line
 ending (`utf-8[unix]`), and the cursor's line and column with where the window is in the
-buffer (`12,5-9  Top`), as Vim's ruler shows them. A window too narrow for all of it leaves
-out the encoding, then the file type, then the mode.
+buffer (`12,5-9  Top`), as Vim's ruler shows them. In a Git repository, the branch and the
+file's status follow the flags ([statusline-git](#)). A window too narrow for all of it leaves
+out the encoding, then the file type, then the Git status, then the mode.
 
 The `[statusline]` table of the configuration file chooses the components and their order:
 
@@ -26,9 +27,12 @@ right = ["filetype", "position"]
 The components are `mode`, `env` (the environment of a file that is not local), `file`,
 `flags`, `filetype`, `encoding`, `position`, `diagnostics` {#statusline-diagnostics} (the
 buffer's diagnostics from language servers, counted by severity: `E2 W1`, see
-[lsp-diagnostics](#)), and `lsp` {#statusline-lsp} (in the current window, what a language
-server reports it is doing). The last two are at the right by default, before `filetype`, and
-show nothing without a language server. A name vied does not know is an error, and that side
+[lsp-diagnostics](#)), `lsp` {#statusline-lsp} (in the current window, what a language
+server reports it is doing), and `git` {#statusline-git} (the branch with the commits it is
+ahead and behind, and the file's status letter: `main ↑1 M`; `Git off: untrusted` in a
+project that is not trusted; see [git-status](#)). `diagnostics` and `lsp` are at the right by
+default, before `filetype`, and show nothing without a language server; `git` is at the left,
+after `flags`, and shows nothing outside a repository. A name vied does not know is an error, and that side
 keeps its default.
 
 ## Splitting {#opening-window}

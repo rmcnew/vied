@@ -222,6 +222,7 @@ impl Editor {
         operator: Option<Operator>,
     ) -> Option<MotionOutcome> {
         let cursor = self.window.cursor();
+        let (motion, count) = self.over_collapsed(motion, count)?;
         match motion {
             Motion::ScreenTop | Motion::ScreenMiddle | Motion::ScreenBottom => {
                 let which = match motion {
@@ -242,6 +243,8 @@ impl Editor {
                 })
             }
             Motion::Mark { name, linewise } => self.mark_motion(name, linewise),
+            Motion::DiffChange { forward } => self.diff_change_motion(forward, count),
+            Motion::GitHunk { forward } => self.git_hunk_motion(forward, count),
             _ if motion.is_search() => self.search_motion(motion, count),
             _ => {
                 if let Motion::Find { kind, ch } = motion {
@@ -254,6 +257,35 @@ impl Editor {
                 motion::apply(&context, cursor, motion, count).ok()
             }
         }
+    }
+
+    /// `j`, `k`, `+`, and `-` count a region that diff mode collapsed as one line and reach
+    /// it at its first line (as Vim's `cursor_down()` counts a closed fold): the motion
+    /// with the count of buffer lines that does that. Returns `None` if the cursor cannot
+    /// move.
+    fn over_collapsed(
+        &self,
+        motion: Motion,
+        count: Option<Count>,
+    ) -> Option<(Motion, Option<Count>)> {
+        let down = match motion {
+            Motion::Down | Motion::NextLine => true,
+            Motion::Up | Motion::PrevLine => false,
+            _ => return Some((motion, count)),
+        };
+        let line = self.window.cursor().line.get();
+        let n = count.map_or(1, Count::get);
+        let Some(target) = self.fold_line_step(line, n, down) else {
+            return Some((motion, count));
+        };
+        let steps = Count::new(target.abs_diff(line))?;
+        let motion = match (motion, target > line) {
+            (Motion::Down | Motion::Up, true) => Motion::Down,
+            (Motion::Down | Motion::Up, false) => Motion::Up,
+            (_, true) => Motion::NextLine,
+            (_, false) => Motion::PrevLine,
+        };
+        Some((motion, Some(steps)))
     }
 
     /// A linewise outcome on `line`: its first non-blank with 'startofline', else the
@@ -572,6 +604,9 @@ impl Editor {
             Action::TabNext => self.tab_key(true, count),
             Action::TabPrevious => self.tab_key(false, count),
             Action::Window(command) => self.window_command(command, count),
+            Action::DiffGet => self.diff_get_put_key(false, count),
+            Action::DiffPut => self.diff_get_put_key(true, count),
+            Action::Fold(command) => self.fold_command(command),
         }
     }
 

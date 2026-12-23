@@ -1,0 +1,28 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+‾ one  Ada Lovelace, 2026-12-23 · Add the parser            
+~ TWO                                                       
+  three                                                     
++ four                                                      
+_ five                                                      
+  ~                                                         
+  ~                                                         
+ NORMAL /test/a.txt main ↑1 ↓2 M         1,1            All 
+"/test/a.txt" 5L, 23B                                       
+cursor: 2,0
+aa.....bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb............
+bb..........................................................
+cc..........................................................
+dd..........................................................
+aa..........................................................
+ccb.........................................................
+ccb.........................................................
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+............................................................
+a: fg Red bg Reset NONE
+b: fg Blue bg Reset NONE
+c: fg Cyan bg Reset NONE
+d: fg Green bg Reset NONE
+e: fg Reset bg Reset BOLD | REVERSED

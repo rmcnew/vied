@@ -1,0 +1,19 @@
+use std::io;
+
+fn parse(input: &str) -> Option<u32> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
+fn main() -> io::Result<()> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    match parse(&line) {
+        Some(n) => println!("{n}"),
+        None => println!("nothing"),
+    }
+    Ok(())
+}

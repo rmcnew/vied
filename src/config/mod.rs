@@ -18,7 +18,7 @@ mod presentation;
 mod project;
 mod quickfix;
 
-pub use project::{commands as project_commands, find_project};
+pub use project::{commands as project_commands, find_project, read_approved_copy};
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -28,6 +28,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::core::editor::DEFAULT_OUTPUT_LIMIT;
+use crate::core::git::GitSettings;
 use crate::core::keymap::{
     KeyInput, MAX_LHS, MapDefinition, MapOrigin, MapRhs, ModeSet, NamedAction, NotationContext,
     parse_keys,
@@ -144,6 +145,8 @@ pub struct Config {
     /// The language servers (`[language_servers.<name>]`, `language_servers` in
     /// `[languages.<name>]`).
     pub lsp: LspConfig,
+    /// Git's settings (`[git]`); its `index_limit` is [`Config::max_file_size`].
+    pub git: GitSettings,
 }
 
 impl Default for Config {
@@ -164,6 +167,7 @@ impl Default for Config {
             presentation: PresentationConfig::default(),
             quickfix: QuickfixConfig::default(),
             lsp: LspConfig::default(),
+            git: GitSettings::default(),
         }
     }
 }
@@ -398,10 +402,25 @@ struct ShellOnly {
     shell: Option<ShellSection>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitSection {
+    enabled: Option<bool>,
+    signs: Option<bool>,
+    blame: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitOnly {
+    #[serde(default)]
+    git: Option<GitSection>,
+}
+
 /// The sections and keys this version understands.
 const KNOWN_KEYS: &[&str] = &[
     "editor",
     "files",
+    "git",
     "grep",
     "keymap",
     "language_servers",
@@ -681,6 +700,27 @@ pub(super) fn parse_unmerged(text: &str, file: &str) -> (Config, Vec<ConfigError
             Err(e) => {
                 let span = e.span().unwrap_or(0..0);
                 errors.push(invalid(span, "search".into(), e.message().to_string()));
+            }
+        }
+    }
+
+    if top.contains_key("git") {
+        match toml::from_str::<GitOnly>(text) {
+            Ok(GitOnly { git: Some(section) }) => {
+                if let Some(enabled) = section.enabled {
+                    config.git.enabled = enabled;
+                }
+                if let Some(signs) = section.signs {
+                    config.git.signs = signs;
+                }
+                if let Some(blame) = section.blame {
+                    config.git.blame = blame;
+                }
+            }
+            Ok(GitOnly { git: None }) => {}
+            Err(e) => {
+                let span = e.span().unwrap_or(0..0);
+                errors.push(invalid(span, "git".into(), e.message().to_string()));
             }
         }
     }

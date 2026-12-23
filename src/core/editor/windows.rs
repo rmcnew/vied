@@ -39,6 +39,8 @@ pub(super) struct TabPage {
     pub(super) cwd: Option<EnvPath>,
     /// The buffer of the tab page's file tree, once it has one.
     pub(super) tree: Option<BufferId>,
+    /// The tab page's diff mode (`:help diff`: each tab page has its own).
+    pub(super) diff: super::diff::DiffGroup,
 }
 
 impl TabPage {
@@ -50,6 +52,7 @@ impl TabPage {
             windows: BTreeMap::new(),
             cwd: None,
             tree: None,
+            diff: super::diff::DiffGroup::default(),
         }
     }
 }

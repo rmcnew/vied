@@ -6,10 +6,16 @@ made, and the journal is flushed to disk after one second without edits
 file is a snapshot of its text plus that journal.
 
 If vied is killed, crashes, or loses its terminal, the next `vied FILE` finds the recovery data
-and asks whether to recover it, delete it, or open the file without recovering. The question
-says whether every edit was kept and warns if the file changed since. If another vied is
-editing the file, it offers to open it read-only, edit it anyway, or quit. Choosing "open
-without recovering" keeps the data until the buffer's first change replaces it.
+and asks whether to recover it, delete it, open the file without recovering, or show the
+differences. The question says whether every edit was kept and warns if the file changed
+since. If another vied is editing the file, it offers to open it read-only, edit it anyway, or
+quit. Choosing "open without recovering" keeps the data until the buffer's first change
+replaces it.
+
+{#recovery-diff} "Show differences" opens the recovered text in a read-only buffer named
+`[recovered] {file}`, in a window on the left, and compares it with the file in
+[diff mode](#diff-mode): [`do`](#) takes a change from the recovered text. As with "open
+without recovering", the recovery data stays until the buffer's first change replaces it.
 
 `vied -r` lists the recovery data and exits. `vied -r FILE` recovers without asking.
 

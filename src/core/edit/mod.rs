@@ -255,6 +255,16 @@ pub enum Motion {
         /// `gD`: in the whole file rather than the current function.
         global: bool,
     },
+    /// `]c` and `[c`: the start of the next or previous change in diff mode (`:help ]c`).
+    DiffChange {
+        /// `]c`.
+        forward: bool,
+    },
+    /// `]h` and `[h`: the start of the next or previous Git hunk (design §12.2).
+    GitHunk {
+        /// `]h`.
+        forward: bool,
+    },
 }
 
 impl Motion {
@@ -284,6 +294,8 @@ impl Motion {
                 | Motion::SearchNext { .. }
                 | Motion::SearchWord { .. }
                 | Motion::Declaration { .. }
+                | Motion::DiffChange { .. }
+                | Motion::GitHunk { .. }
         )
     }
 
@@ -596,6 +608,28 @@ pub enum Action {
     TabPrevious,
     /// `CTRL-W` and a key (`:help CTRL-W`).
     Window(WindowCommand),
+    /// `do`: `:diffget` the change at the cursor; a count is the buffer number (`:help do`).
+    DiffGet,
+    /// `dp`: `:diffput` the change at the cursor; a count is the buffer number (`:help dp`).
+    DiffPut,
+    /// A fold command on diff mode's collapsed regions (`:help fold-commands`).
+    Fold(FoldCommand),
+}
+
+/// A command on the regions diff mode collapses (design §13): Vim's fold commands, for the
+/// one level of folds diff mode has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FoldCommand {
+    /// `zo`, `zO`, `zv`: expand the region at the cursor.
+    Open,
+    /// `zc`, `zC`: collapse the region at the cursor.
+    Close,
+    /// `za`, `zA`: expand the region at the cursor if it is collapsed, else collapse it.
+    Toggle,
+    /// `zR`: expand every region.
+    OpenAll,
+    /// `zM`: collapse every region.
+    CloseAll,
 }
 
 /// A side of a window or of the screen.

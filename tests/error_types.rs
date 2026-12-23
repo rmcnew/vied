@@ -23,6 +23,8 @@ const NESTED: &[(&str, &str)] = &[
     ("PatternError", "core::ex::ExError::Pattern"),
     ("ReplacementError", "core::ex::ExError::Replacement"),
     ("TagStackError", "core::ex::ExError::TagStack"),
+    ("GitParseError", "core::git::GitError::Parse"),
+    ("DiffOptReason", "core::diff::DiffOptError's reason"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -3,6 +3,7 @@
 pub mod args;
 pub mod clock;
 pub mod crash;
+pub mod diff;
 pub mod dispatch;
 pub mod event_loop;
 pub mod jobs;
@@ -198,6 +199,7 @@ async fn stop_task(name: &str, handle: JoinHandle<()>) {
 /// valid UTF-8.
 pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     let commands = args.commands().map_err(AppError::from)?;
+    args.check_diff().map_err(AppError::from)?;
     let arrangement = args.arrangement();
     let env = ProcessEnv;
     let dirs = paths::resolve(&env).map_err(AppError::from)?;
@@ -297,6 +299,10 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         presentation: config.presentation,
         quickfix: config.quickfix,
         lsp: config.lsp,
+        git: crate::core::git::GitSettings {
+            index_limit: config.max_file_size,
+            ..config.git
+        },
         color_depth: color_depth(&env),
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
@@ -311,6 +317,10 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
             },
         },
         skip,
+        // Where the state file keeps approved project configurations; none with `--clean`.
+        trust_dir: (!args.clean)
+            .then(|| EnvPath::from_local(&dirs.state.join("trust")).ok())
+            .flatten(),
     };
     let persist_config = PersistConfig {
         recovery_dir: private_path(&dirs.recovery_dir()).await,
@@ -339,6 +349,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         locations,
         commands,
         arrangement,
+        diff: args.diff,
     };
     let status = run_editor(
         &mut terminal,
@@ -555,6 +566,8 @@ struct Startup {
     locations: Vec<Location>,
     commands: Vec<String>,
     arrangement: Option<(crate::core::editor::Arrangement, Option<usize>)>,
+    /// Start in diff mode (`-d`).
+    diff: bool,
 }
 
 async fn run_editor(
@@ -568,6 +581,7 @@ async fn run_editor(
         locations,
         commands,
         arrangement,
+        diff,
     } = startup;
     let Services {
         envs: registry,
@@ -616,6 +630,9 @@ async fn run_editor(
     if let Some((arrangement, count)) = arrangement {
         startup.extend(editor.arrange(arrangement, count));
     }
+    if diff {
+        startup.extend(editor.diff_windows_of_tab());
+    }
     startup.extend(editor.run_startup_commands(commands));
 
     let state_load = state
@@ -636,6 +653,13 @@ async fn run_editor(
     );
     let (search_worker, search_task) = search::SearchWorker::spawn(service_tx.clone());
     let (syntax_worker, syntax_task) = syntax::SyntaxWorker::spawn(service_tx.clone());
+    let (diff_worker, diff_task) = diff::DiffWorker::spawn(service_tx.clone());
+    let (git_service, git_task) = crate::git::GitService::start(
+        Arc::new(registry.clone()),
+        service_tx.clone(),
+        crate::git::GitConfig::default(),
+        cancel.child_token(),
+    );
     let jobs = jobs::JobRunner::new(registry.clone(), service_tx.clone());
     let background_jobs = jobs::BackgroundJobs::new(registry.clone(), service_tx.clone());
     let picker_service = match picker::spawn(
@@ -678,6 +702,8 @@ async fn run_editor(
     let mut dispatcher = Dispatcher::new(file_tx)
         .with_search(search_worker)
         .with_syntax(syntax_worker)
+        .with_diff(diff_worker)
+        .with_git(git_service)
         .with_jobs(jobs)
         .with_background_jobs(background_jobs)
         .with_lsp(lsp_service);
@@ -754,6 +780,8 @@ async fn run_editor(
     // Dropping the dispatcher dropped the worker's slot, which ends it.
     stop_task("search worker", search_task).await;
     stop_task("syntax worker", syntax_task).await;
+    stop_task("diff worker", diff_task).await;
+    stop_task("git service", git_task).await;
     if let Some(task) = state_load {
         stop_task("state load", task).await;
     }

@@ -136,6 +136,13 @@ string (default `/* %s */`), local to buffer
 A comment, with `%s` where the text goes. Setting ['filetype'](#) sets it to the language's
 comment (see [config-languages](#)).
 
+### cursorbind {#'cursorbind'} {#'crb'} {#'nocursorbind'} {#'nocrb'}
+boolean (default off), local to window
+
+When the cursor moves in a window that has it set, the cursor of every other window of the
+tab page that has it set moves to the same line and column; in diff mode, to the
+corresponding line (see [diff-mode](#)).
+
 ### cursorline {#'cursorline'} {#'cul'} {#'nocursorline'} {#'nocul'}
 boolean (default off), local to window
 
@@ -148,10 +155,40 @@ boolean (default off), local to window
 Shows the most serious diagnostic of each line after its text, in the color of its sign,
 where there is room (see [lsp-diagnostics](#)). Not in Vim.
 
+### diff {#'diff'} {#'nodiff'}
+boolean (default off), local to window
+
+The window is in diff mode: its buffer is compared with the buffers of the other windows of
+the tab page that have it set (see [diff-mode](#)). `:diffthis` and `:diffoff` set and clear
+it, with ['scrollbind'](#), ['cursorbind'](#), and ['wrap'](#).
+
 ### diffopt {#'diffopt'} {#'dip'}
 string list (default `internal,filler,closeoff,algorithm:histogram`), global
 
-Reserved: options for diff mode, as in Vim.
+Options for diff mode (see [diff-mode](#)), any of:
+
+| Item | Effect |
+|------|--------|
+| `filler` | Filler lines keep corresponding lines side by side |
+| `context:{n}` | Unchanged lines kept around a change; more are collapsed (default 6) |
+| `iblank` | Ignore changes in which every line is blank |
+| `icase` | Ignore changes in case |
+| `iwhite` | Ignore changes in the amount of white space, and white space at line ends |
+| `iwhiteall` | Ignore all white space |
+| `iwhiteeol` | Ignore white space at the end of lines |
+| `horizontal` | `:diffsplit` splits horizontally (the default) |
+| `vertical` | `:diffsplit` splits vertically |
+| `closeoff` | Closing the last window but one in diff mode ends diff mode in the other |
+| `hiddenoff` | A buffer that becomes hidden leaves diff mode |
+| `followwrap` | Diff mode leaves ['wrap'](#) as it is |
+| `internal` | Use the internal diff, the only one vied has |
+| `indent-heuristic` | Place a change where the indentation suggests it belongs |
+| `algorithm:{name}` | `histogram` or `myers` |
+| `inline:{kind}` | `char` (each changed run of characters), `simple` (from the first change in a line to the last), or `none` |
+
+The default uses the histogram algorithm, where Vim's uses Myers; without `inline:`, changes
+within lines are shown as with `inline:char`. vied refuses Vim's `patience` and `minimal`
+algorithms, `linematch:`, `foldcolumn:`, and `inline:word`.
 
 ### display {#'display'} {#'dy'}
 string list (default empty), global
@@ -418,6 +455,13 @@ number (default `0`), local to window
 
 How many lines [`CTRL-D`](#) and [`CTRL-U`](#) scroll; 0 means half the window. A count
 given to `CTRL-D` or `CTRL-U` sets it.
+
+### scrollbind {#'scrollbind'} {#'scb'} {#'noscrollbind'} {#'noscb'}
+boolean (default off), local to window
+
+When a window that has it set scrolls up or down, every other window of the tab page that
+has it set scrolls by as many lines; in diff mode, the windows show corresponding lines (see
+[diff-mode](#)). vied binds only vertical scrolling, as with Vim's 'scrollopt' `ver`.
 
 ### scrolloff {#'scrolloff'} {#'so'}
 number (default `5`), global or local to window

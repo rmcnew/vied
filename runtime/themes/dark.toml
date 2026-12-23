@@ -61,6 +61,13 @@ DiagnosticUnderlineError = { underline = true }
 DiagnosticUnderlineWarn = { underline = true }
 DiagnosticUnderlineInfo = { underline = true }
 DiagnosticUnderlineHint = { underline = true }
+DiffAdd = { bg = "#23362a" }
+DiffChange = { bg = "#262f40" }
+DiffDelete = { fg = "#5a3436", bg = "#2e2224" }
+DiffText = { bg = "#3a4a66", bold = true }
+Folded = { fg = "fg_dim", bg = "bg_alt" }
+GitBlame = { fg = "muted", italic = true }
+ConflictMarker = { fg = "#ffffff", bg = "#a33a3a", bold = true }
 
 # Syntax.
 Comment = { fg = "comment", italic = true }
