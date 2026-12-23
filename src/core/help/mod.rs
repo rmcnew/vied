@@ -52,6 +52,7 @@ const PAGES: &[(&str, &str)] = &[
         "quickfix.md",
         include_str!("../../../runtime/doc/quickfix.md"),
     ),
+    ("lsp.md", include_str!("../../../runtime/doc/lsp.md")),
     (
         "options.md",
         include_str!("../../../runtime/doc/options.md"),

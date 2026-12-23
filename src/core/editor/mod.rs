@@ -26,6 +26,10 @@ mod insert;
 mod jobs;
 mod linecmd;
 mod listing;
+mod lsp;
+mod lsp_complete;
+mod lsp_edit;
+mod lsp_features;
 mod mappings;
 mod mouse;
 mod normal;
@@ -41,11 +45,14 @@ mod shell;
 mod substitute;
 mod syntax;
 mod tree;
+mod trust;
 mod view;
 mod visual;
 mod wincmd;
 mod windows;
 
+#[cfg(test)]
+mod lsp_tests;
 #[cfg(test)]
 mod tests;
 
@@ -87,6 +94,7 @@ pub use cmdcomplete::CommandLineMenu;
 pub use display::{CursorShape, Gutter, ListChars, SIGN_WIDTH};
 pub use files::{Prompt, PromptChoice};
 pub use insert::CompletionMenu;
+pub use lsp_features::{POPUP_ROWS, Popup};
 pub use mouse::MouseTarget;
 pub use output::{MESSAGE_HISTORY, Output};
 pub use repeat::{MAX_MACRO_DEPTH, MAX_TYPEAHEAD, decode_keys, encode_keys};
@@ -241,6 +249,8 @@ pub struct EditorConfig {
     pub color_depth: ColorDepth,
     /// The error formats and output limits of `:grep` and `:make` (`[grep]`, `[make]`).
     pub quickfix: QuickfixConfig,
+    /// The language servers (`[language_servers.<name>]`).
+    pub lsp: crate::core::lsp::config::LspConfig,
 }
 
 impl Default for EditorConfig {
@@ -267,6 +277,7 @@ impl Default for EditorConfig {
             presentation: PresentationConfig::default(),
             color_depth: ColorDepth::default(),
             quickfix: QuickfixConfig::default(),
+            lsp: crate::core::lsp::config::LspConfig::default(),
         }
     }
 }
@@ -464,8 +475,32 @@ pub struct Editor {
     picker: Option<crate::core::picker::PickerState>,
     /// The id the last picker got.
     next_picker: u64,
-    /// Where the cursor goes in a buffer picked from live grep, once its file is read.
-    picked_position: Option<(BufferId, Position)>,
+    /// Where the cursor goes in a buffer picked from live grep or gone to by a language
+    /// server, once its file is read, with what its column counts.
+    picked_position: Option<(BufferId, Position, crate::core::quickfix::ColumnUnits)>,
+    /// The language servers, their documents, diagnostics, and requests (design §11).
+    lsp: lsp::LspState,
+    /// Project trust and the project configuration (design §17.1).
+    trust: trust::TrustState,
+    /// The popup next to the cursor: hover, signature help, a diagnostic, documentation.
+    popup: Option<Popup>,
+    /// Workspace edits waiting for their files to be read.
+    lsp_pending_edits: Vec<lsp_edit::PendingEdit>,
+    /// The code actions the picker offers, with their server.
+    lsp_code_actions: Option<(
+        crate::core::lsp::protocol::ServerKey,
+        Vec<lsp_types::CodeActionOrCommand>,
+    )>,
+    /// The completion request in flight, if any.
+    lsp_completion_wait: Option<lsp_complete::CompletionWait>,
+    /// The serial of the latest completion request.
+    lsp_completion_serial: u64,
+    /// The workspace symbols `:Pick symbols` asks for.
+    lsp_symbol_search: Option<lsp_features::SymbolSearch>,
+    /// The LSP keys, which apply in buffers with a running server (design G16).
+    lsp_keymaps: Keymaps,
+    /// A write waiting for formatting to finish (`format_on_save`, design G12).
+    format_write: Option<lsp_edit::FormatWrite>,
     /// The quickfix lists (`:help quickfix-error-lists`).
     quickfix: ListStack,
     /// The location lists, by the window each belongs to (`:help location-list`).
@@ -617,6 +652,16 @@ impl Editor {
             picker: None,
             next_picker: 0,
             picked_position: None,
+            lsp: lsp::LspState::new(config.lsp.clone()),
+            trust: trust::TrustState::default(),
+            popup: None,
+            lsp_pending_edits: Vec::new(),
+            lsp_code_actions: None,
+            lsp_completion_wait: None,
+            lsp_completion_serial: 0,
+            lsp_symbol_search: None,
+            lsp_keymaps: lsp::default_lsp_keymaps(),
+            format_write: None,
             quickfix: ListStack::default(),
             location_lists: HashMap::new(),
             list_buffers: HashMap::new(),
@@ -814,6 +859,7 @@ impl Editor {
             Event::Terminal(TerminalEvent::FocusLost) => {}
             Event::Terminal(TerminalEvent::Mouse(input)) => self.handle_mouse(input),
             Event::Timer(TYPEAHEAD_TIMER) => self.run_typeahead(),
+            Event::Timer(lsp::LSP_SYNC_TIMER) => self.lsp_sync_timer(),
             Event::Timer(CLIPBOARD_TIMER) => self.clipboard_timed_out(),
             Event::Timer(mappings::MAPPING_TIMER) => self.mapping_timed_out(),
             Event::Timer(_) => {}
@@ -830,6 +876,8 @@ impl Editor {
             self.tidy_lists();
             self.run_wanted_check();
             self.fit_gutters();
+            self.collect_lsp();
+            self.next_trust_question();
         }
         self.collect_journal();
         self.collect_syntax();
@@ -1313,6 +1361,9 @@ impl Editor {
             }
             return;
         }
+        if self.popup.is_some() && self.popup_key(key) {
+            return;
+        }
         if self.output.is_some() && self.output_key(key) {
             return;
         }
@@ -1415,6 +1466,7 @@ impl Editor {
                     Ok(file) => self.file_loaded(buffer, file),
                     Err(failure) => self.load_failed(buffer, &failure),
                 }
+                self.lsp_edit_buffer_read(buffer);
                 if let Some((_, commands)) = self.startup_commands.take_if(|(b, _)| *b == buffer) {
                     self.run_commands(commands);
                 }
@@ -1437,7 +1489,11 @@ impl Editor {
                 if frames {
                     self.failed = false;
                 }
+                let saved = result.is_ok();
                 self.file_written(buffer, revision, &location, result);
+                if saved {
+                    self.lsp_saved(buffer);
+                }
                 if frames {
                     self.resume_commands();
                     self.after_commands_resumed();
@@ -1484,7 +1540,14 @@ impl Editor {
                 }
             }
             ServiceMessage::Resumed => self.resumed(),
-            ServiceMessage::StateLoaded { state, notice } => self.state_loaded(&state, notice),
+            ServiceMessage::StateLoaded { state, notice } => {
+                self.state_loaded(&state, notice);
+                self.trust_state_loaded(&state.trust);
+            }
+            ServiceMessage::Lsp(event) => self.lsp_event(*event),
+            ServiceMessage::ProjectConfigFound(found) => {
+                self.project_config_found(found.map(|f| *f))
+            }
             ServiceMessage::ConfigLoaded(update) => self.config_loaded(*update),
             ServiceMessage::Parsed(result) => self.syntax_parsed(*result),
             ServiceMessage::Highlighted(result) => self.syntax_highlighted(*result),
@@ -1698,7 +1761,7 @@ impl Editor {
         } else {
             // Nothing was read: the place waiting for the text is forgotten, so that a later
             // read does not move the cursor there.
-            self.picked_position.take_if(|(b, _)| *b == buffer);
+            self.picked_position.take_if(|(b, _, _)| *b == buffer);
             self.forget_entry_position(buffer);
         }
     }
@@ -2000,6 +2063,7 @@ impl Editor {
             }
         }
         self.syntax_edited(buffer, change);
+        self.lsp_changed(buffer, change);
         self.window.jumps_mut().map(buffer, change);
         self.window.tags_mut().map(buffer, change);
         self.map_other_windows(buffer, change);

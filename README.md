@@ -14,8 +14,12 @@ dark, light, or 16-color themes, has a configurable status line, line numbers, a
 and the mouse, and adds a file tree (`:Tree`, `<Leader>e`) and a fuzzy finder for files,
 buffers, recent files, text, commands, and help (`:Pick`, `<Leader>f`). It has Vim's quickfix
 and location lists, filled by `:grep` and `:make`, which run in the background while you edit
-and read compiler output with regex error formats (`:Job` lists and stops them). The rest of the
-planned features are described in the
+and read compiler output with regex error formats (`:Job` lists and stops them). It is a
+Language Server Protocol client: in a project you trust (`:Trust`), the servers of a file's
+language (rust-analyzer, clangd, gopls, and others) report diagnostics and give hover
+information, go-to definition, references, symbols, completion, rename, code actions, and
+formatting, with Neovim's default keys; a trusted project's `.vied/config.toml` applies over
+your configuration. The rest of the planned features are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
@@ -129,6 +133,10 @@ than four times `[files] max_file_size_mib` is reported instead of read.
 - vied has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree, and
   `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker. A
   mapping of the same keys replaces them.
+- In a buffer with a running language server, `K`, `gd`, `gD`, `]d`, `[d`, `<C-w>d`, the
+  `gr` keys (`grn`, `grr`, `gra`, `gri`, `grt`), `gO`, and `<C-s>` in Insert mode work as in
+  Neovim; elsewhere `K`, `gd`, and `gD` keep Vim's meaning. vied asks before a project's
+  language servers start or its `.vied/config.toml` applies.
 
 `:help vied-differences` has the complete list.
 

@@ -26,6 +26,9 @@ futures = { version = "0.3.34", default-features = false, features = ["std"] }
 # Directory walks for the file picker and `.gitignore` rules for the file tree and the picker
 # (plan M3.7, M3.8, batch B4).
 ignore = "0.4.35"
+# Language Server Protocol types (design §11.2, D19, batch B5). vied's own JSON-RPC transport
+# (`crate::lsp`) carries them, with limits on every message (design G28).
+lsp-types = "0.97.0"
 # Watching open local files for changes made by others (design §5.6).
 notify = "9.0.0"
 # Fuzzy matching for the picker, on its own small `rayon` pool (design D21, batch B4).

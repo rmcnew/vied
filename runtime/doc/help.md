@@ -75,6 +75,7 @@ Each page is a Markdown file in vied's source, under `runtime/doc/`. Tags are sh
 | [syntax.md](#syntax) | File types, syntax highlighting, themes, and matching brackets |
 | [browse.md](#browse) | The file tree and the picker |
 | [quickfix.md](#quickfix) | The quickfix and location lists, `:grep`, `:make`, and jobs |
+| [lsp.md](#lsp) | Language servers, project trust, and the project configuration |
 | [options.md](#options) | Options and `:set` |
 | [various.md](#various) | Other commands |
 | [differences.md](#vied-differences) | Where vied differs from Vim |

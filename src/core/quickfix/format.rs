@@ -428,6 +428,7 @@ fn parse_with(pattern: &Pattern, line: &str) -> Option<ParsedEntry> {
             kind: group(&captures, "type").map_or(EntryKind::None, EntryKind::from_type),
             text: group(&captures, "message").unwrap_or_default().to_string(),
             valid: file.is_some(),
+            ..Entry::default()
         },
         file,
     })

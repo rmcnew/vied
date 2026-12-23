@@ -83,6 +83,13 @@ pub enum FileRequest {
     LoadConfig {
         /// The configuration file, in the local environment.
         path: EnvPath,
+        /// The approved project configuration, applied over it.
+        project: Option<Box<crate::core::trust::ProjectConfigFile>>,
+    },
+    /// Look for `.vied/config.toml` at or above a directory (design §17.1).
+    FindProjectConfig {
+        /// Where to start.
+        dir: EnvPath,
     },
     /// Read a theme file (`:colorscheme`).
     LoadTheme {
@@ -349,9 +356,11 @@ async fn serve(
             };
             Some(ServiceMessage::DirectoryListed { id, entries })
         }
-        FileRequest::LoadConfig { path } => {
+        FileRequest::LoadConfig { path, project } => {
             let (config, errors) = match envs.resolve(EnvId::Local) {
-                Some(env) => crate::config::load(&env, &path).await,
+                Some(env) => {
+                    crate::config::load_with_project(&env, &path, project.as_deref()).await
+                }
                 None => (crate::config::Config::default(), Vec::new()),
             };
             for error in &errors {
@@ -363,8 +372,16 @@ async fn serve(
                 mappings: config.mappings,
                 presentation: config.presentation,
                 quickfix: config.quickfix,
+                lsp: config.lsp,
                 errors: errors.iter().map(ToString::to_string).collect(),
             })))
+        }
+        FileRequest::FindProjectConfig { dir } => {
+            let found = match envs.resolve(EnvId::Local) {
+                Some(env) => crate::config::find_project(&env, &dir).await,
+                None => None,
+            };
+            Some(ServiceMessage::ProjectConfigFound(found.map(Box::new)))
         }
         FileRequest::LoadTheme { name, path } => {
             let result = match envs.resolve(EnvId::Local) {

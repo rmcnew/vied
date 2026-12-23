@@ -332,6 +332,7 @@ impl Editor {
             command_history: self.histories.command.saved(),
             search_history: self.histories.search.saved(),
             recent_files: self.recent_files.clone(),
+            trust: self.trust_records(),
         }
     }
 

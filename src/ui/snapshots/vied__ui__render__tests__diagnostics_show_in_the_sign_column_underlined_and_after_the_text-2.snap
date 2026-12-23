@@ -1,0 +1,14 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+  fn main() {                                     
+W     let x = 1;  ■ unused variable: `x` [rustc]  
+  ┌─────────────────────────────────────┐         
+  │warning: unused variable: `x` [rustc]│         
+  └─────────────────────────────────────┘         
+  ~                                               
+  ~                                               
+ NORMAL /p/a.rs      W1  rust  2,1            All 
+"/p/a.rs" 3L, 28B                                 
+cursor: 2,1

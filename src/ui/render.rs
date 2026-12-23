@@ -199,7 +199,16 @@ pub fn draw(frame: &mut Frame<'_>, editor: &Editor) {
     };
     if let Some(cursor) = view.cursor {
         let text_rows = text_bottom.saturating_sub(area.y);
-        draw_completion(frame.buffer_mut(), area, text_rows, editor, cursor, &look);
+        let menu = draw_completion(frame.buffer_mut(), area, text_rows, editor, cursor, &look);
+        draw_popup(
+            frame.buffer_mut(),
+            area,
+            text_rows,
+            editor,
+            cursor,
+            menu,
+            &look,
+        );
     }
     let cursor = super::picker::draw_picker(frame.buffer_mut(), area, editor, &look).or(cursor);
     let cursor = match editor.output() {
@@ -549,6 +558,8 @@ impl WindowLook<'_> {
 struct CellMarks {
     /// A group shown instead of syntax: `SpecialKey`, `Whitespace`, `NonText`.
     special: Option<Group>,
+    /// The underline of a diagnostic the cell is in.
+    diagnostic: Option<Group>,
     search: Option<HighlightLayer>,
     paren: bool,
     selected: bool,
@@ -565,6 +576,9 @@ impl WindowLook<'_> {
         if let Some(group) = marks.special {
             layers.set(HighlightLayer::Syntax, theme.group(group));
         }
+        if let Some(group) = marks.diagnostic {
+            layers.set(HighlightLayer::Diagnostics, theme.group(group));
+        }
         if let Some(layer) = marks.search {
             let group = match layer {
                 HighlightLayer::IncSearch => Group::IncSearch,
@@ -580,6 +594,34 @@ impl WindowLook<'_> {
         }
         tui(layers.resolve())
     }
+}
+
+/// Draws a line's most serious diagnostic after its text, two columns past `x` on row `y`
+/// ('diagnostictext'), where there is room.
+fn draw_diagnostic_text(
+    buf: &mut Buffer,
+    editor: &Editor,
+    buffer: crate::core::buffer::BufferId,
+    line: LineIdx,
+    (rect, x, y): (Rect, usize, u16),
+    look: &Look<'_>,
+) {
+    let Some((text, group)) = editor.diagnostic_text(buffer, line) else {
+        return;
+    };
+    let start = x + 2;
+    let width = usize::from(rect.width);
+    if start >= width || y >= rect.bottom() {
+        return;
+    }
+    let shown = sanitize_to_width(&format!("■ {text}"), width - start);
+    put_str(
+        buf,
+        rect.x + u16::try_from(start).unwrap_or(0),
+        y,
+        &shown,
+        look.style(group),
+    );
 }
 
 /// Draws the gutter of a line's first row: its signs and its number.
@@ -695,6 +737,7 @@ fn draw_window(
             .then(|| editor.match_paren(line, last_shown))
             .flatten(),
     };
+    let diagnostic_text = options.flag(OptionId::DiagnosticText, context);
     let sign_style = look.style(Group::SignColumn);
     let number_style = look.style(Group::LineNr);
     let cursor_number_style = if cursor_line.is_some() {
@@ -726,6 +769,7 @@ fn draw_window(
     };
     // Reused for every line, so that drawing allocates once per window.
     let mut line_spans: Vec<(usize, usize, theme::Style)> = Vec::new();
+    let mut diagnostic_spans: Vec<(usize, usize, Group)> = Vec::new();
     let mut sign_index = 0;
 
     while y < rect.bottom() {
@@ -740,6 +784,9 @@ fn draw_window(
                 .get(sign_index)
                 .filter(|(l, _)| *l == line)
                 .map(|(_, s)| s.as_str());
+            let line_sign_style = editor
+                .diagnostic_sign_group(window.buffer(), line)
+                .map_or(sign_style, |group| look.style(group));
             draw_gutter(
                 buf,
                 gutter_rect,
@@ -747,10 +794,11 @@ fn draw_window(
                 &gutter,
                 (line, cursor.line),
                 sign,
-                (sign_style, number_style, cursor_number_style),
+                (line_sign_style, number_style, cursor_number_style),
             );
         }
         line_spans.clear();
+        editor.diagnostic_spans(window.buffer(), line, len, &mut diagnostic_spans);
         // Syntax highlighting stops 'synmaxcol' bytes into the line, as in Vim.
         let highlighted = match window_look.synmaxcol {
             0 => len,
@@ -887,6 +935,11 @@ fn draw_window(
                         (None, CellContent::Visible(_)) => Some(Group::SpecialKey),
                         _ => None,
                     },
+                    diagnostic: diagnostic_spans
+                        .iter()
+                        .filter(|(start, end, _)| (*start..*end).contains(&cell.byte.get()))
+                        .map(|(_, _, group)| *group)
+                        .min_by_key(|g| *g as u8),
                     search: matches.layer(line, cell.byte),
                     paren: paren_at(line, cell.byte),
                     selected: selected(line, &cell, at),
@@ -994,6 +1047,9 @@ fn draw_window(
             if len == 0 && eol_selected && eol_char.is_none() {
                 draw_eol(buf, 0, y);
             }
+            if diagnostic_text && fully_drawn {
+                draw_diagnostic_text(buf, editor, window.buffer(), line, (rect, x, y), look);
+            }
         } else {
             let left = window.left_col().get();
             for cell in LineCells::new(slice, tabstop) {
@@ -1015,6 +1071,11 @@ fn draw_window(
                         (None, CellContent::Visible(_)) => Some(Group::SpecialKey),
                         _ => None,
                     },
+                    diagnostic: diagnostic_spans
+                        .iter()
+                        .filter(|(start, end, _)| (*start..*end).contains(&cell.byte.get()))
+                        .map(|(_, _, group)| *group)
+                        .min_by_key(|g| *g as u8),
                     search: matches.layer(line, cell.byte),
                     paren: paren_at(line, cell.byte),
                     selected: selected(line, &cell, at),
@@ -1103,6 +1164,16 @@ fn draw_window(
                 if eol_selected || eol_char.is_some() {
                     draw_eol(buf, eol - left, y);
                 }
+            }
+            if diagnostic_text && eol >= left {
+                draw_diagnostic_text(
+                    buf,
+                    editor,
+                    window.buffer(),
+                    line,
+                    (rect, eol - left, y),
+                    look,
+                );
             }
             if let Some(chars) = &window_look.list {
                 // 'listchars' precedes and extends mark a line that goes on past an edge.
@@ -1217,6 +1288,17 @@ fn status_component(
             Some(format!("{encoding}[{}]", option(OptionId::FileFormat)))
         }
         StatusComponent::Position => Some(position(editor, shown, view, width)),
+        StatusComponent::Diagnostics => {
+            let counts = editor.diagnostics(window.buffer())?.counts();
+            let parts: Vec<String> = ["E", "W", "I", "H"]
+                .iter()
+                .zip(counts)
+                .filter(|(_, n)| *n > 0)
+                .map(|(letter, n)| format!("{letter}{n}"))
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(" "))
+        }
+        StatusComponent::Lsp => editor.lsp_status().filter(|_| shown.current),
     }
 }
 
@@ -1647,12 +1729,10 @@ fn draw_completion(
     editor: &Editor,
     cursor: ScreenPos,
     look: &Look<'_>,
-) {
-    let Some(menu) = editor.completion_menu() else {
-        return;
-    };
+) -> Option<Rect> {
+    let menu = editor.completion_menu()?;
     if menu.items.is_empty() || text_rows == 0 {
-        return;
+        return None;
     }
     let count = menu.items.len();
     let below_room = usize::from((area.y + text_rows).saturating_sub(cursor.y + 1));
@@ -1664,7 +1744,7 @@ fn draw_completion(
         (cursor.y + 1, count.min(below_room))
     };
     if rows == 0 {
-        return;
+        return None;
     }
     let width = menu_width(menu.items, area.width);
     // The column of the completed word, moved left if the popup would not fit.
@@ -1699,6 +1779,175 @@ fn draw_completion(
         menu.selected,
         look,
     );
+    Some(Rect::new(x, y, width, u16::try_from(rows).unwrap_or(0)))
+}
+
+/// The widest a popup's text may be.
+const POPUP_WIDTH: usize = 80;
+
+/// Draws the popup (hover, signature help, a diagnostic, documentation): a bordered box
+/// below the cursor, or above it where there is more room, or beside the completion popup
+/// when that is open. Its text is sanitized, as all text from other programs is.
+fn draw_popup(
+    buf: &mut Buffer,
+    area: Rect,
+    text_rows: u16,
+    editor: &Editor,
+    cursor: ScreenPos,
+    menu: Option<Rect>,
+    look: &Look<'_>,
+) {
+    use crate::core::editor::POPUP_ROWS;
+    let Some(popup) = editor.popup() else {
+        return;
+    };
+    if text_rows < 3 || area.width < 6 {
+        return;
+    }
+    let max_width = POPUP_WIDTH.min(usize::from(area.width).saturating_sub(2));
+    // Sanitized once, to the widest the box may be.
+    let shown: Vec<String> = popup
+        .lines
+        .iter()
+        .skip(popup.top)
+        .take(POPUP_ROWS)
+        .map(|l| sanitize_to_width(l, max_width.max(1)))
+        .collect();
+    let more = popup.lines.len() > popup.top + shown.len();
+    let width = shown
+        .iter()
+        .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
+        .max()
+        .unwrap_or(0)
+        .clamp(1, max_width.max(1));
+    let box_width = u16::try_from(width + 2)
+        .unwrap_or(area.width)
+        .min(area.width);
+    let rows = u16::try_from(shown.len()).unwrap_or(0);
+    // The box starts at the popup's place in the buffer when that is on the cursor's line
+    // before it, as signature help stays at the call's '(' while its arguments are typed.
+    let anchored = {
+        let cursor_pos = editor.window().cursor();
+        let tabstop = usize::try_from(
+            editor
+                .options()
+                .number(OptionId::TabStop, editor.option_context()),
+        )
+        .unwrap_or(8);
+        let back = (popup.anchor.line == cursor_pos.line && popup.anchor.col <= cursor_pos.col)
+            .then(|| {
+                editor
+                    .current_buffer()
+                    .and_then(|b| b.text().line(cursor_pos.line))
+                    .map(|l| {
+                        display_col_of(l, cursor_pos.col, tabstop)
+                            .get()
+                            .saturating_sub(display_col_of(l, popup.anchor.col, tabstop).get())
+                    })
+            })
+            .flatten()
+            .unwrap_or(0);
+        ScreenPos {
+            x: cursor
+                .x
+                .saturating_sub(u16::try_from(back).unwrap_or(u16::MAX)),
+            y: cursor.y,
+        }
+    };
+    let Some((x, y, rows)) = popup_place(area, text_rows, anchored, menu, box_width, rows) else {
+        return;
+    };
+    let border = look.style(Group::FloatBorder);
+    let text = look.style(Group::Pmenu);
+    let inner = usize::from(box_width.saturating_sub(2));
+    let rule = "─".repeat(inner);
+    put_str(buf, x, y, &format!("┌{rule}┐"), border);
+    for (i, line) in shown.iter().take(usize::from(rows)).enumerate() {
+        let row = y + 1 + u16::try_from(i).unwrap_or(0);
+        put_str(buf, x, row, "│", border);
+        let content = fit_to_width(line, inner);
+        let pad = inner.saturating_sub(unicode_width::UnicodeWidthStr::width(content));
+        put_str(
+            buf,
+            x + 1,
+            row,
+            &format!("{content}{}", " ".repeat(pad)),
+            text,
+        );
+        put_str(
+            buf,
+            x + 1 + u16::try_from(inner).unwrap_or(0),
+            row,
+            "│",
+            border,
+        );
+    }
+    let foot = if more || usize::from(rows) < shown.len() {
+        let mark = "─more─";
+        let fill = inner.saturating_sub(mark.chars().count());
+        format!("└{}{mark}┘", "─".repeat(fill))
+    } else {
+        format!("└{rule}┘")
+    };
+    put_str(buf, x, y + rows + 1, &foot, border);
+}
+
+/// Where a popup box `box_width` wide with `rows` rows of text goes, as its left column, top
+/// row, and the rows that fit: beside the completion menu, at its top, when that is open,
+/// else (or when it fits on neither side of the menu) below `at`, or above it where there
+/// is more room, keeping clear of the menu. `None` if no row fits.
+fn popup_place(
+    area: Rect,
+    text_rows: u16,
+    at: ScreenPos,
+    menu: Option<Rect>,
+    box_width: u16,
+    rows: u16,
+) -> Option<(u16, u16, u16)> {
+    let top = area.y;
+    let bottom = area.y + text_rows;
+    let below = bottom.saturating_sub(at.y + 1);
+    let above = at.y.saturating_sub(top);
+    let fit = |x: u16| x.min(area.right().saturating_sub(box_width)).max(area.x);
+    let beside = menu.and_then(|menu| {
+        let right = menu.right() + 1;
+        let x = if right + box_width <= area.right() {
+            right
+        } else {
+            menu.x.checked_sub(box_width + 1).filter(|&x| x >= area.x)?
+        };
+        Some((x, menu.y, rows.min(bottom.saturating_sub(menu.y + 2))))
+    });
+    let (x, y, rows) = match (beside, menu) {
+        (Some(place), _) => place,
+        // On the other side of the cursor from the menu.
+        (None, Some(menu)) if menu.y > at.y => {
+            let rows = rows.min(above.saturating_sub(2));
+            (fit(at.x), at.y.saturating_sub(rows + 2), rows)
+        }
+        (None, Some(_)) => (fit(at.x), at.y + 1, rows.min(below.saturating_sub(2))),
+        (None, None) if rows + 2 <= below || below >= above => {
+            (fit(at.x), at.y + 1, rows.min(below.saturating_sub(2)))
+        }
+        (None, None) => {
+            let rows = rows.min(above.saturating_sub(2));
+            (fit(at.x), at.y.saturating_sub(rows + 2), rows)
+        }
+    };
+    (rows > 0).then_some((x, y, rows))
+}
+
+/// The start of `text`, already sanitized, that fits `width` columns.
+fn fit_to_width(text: &str, width: usize) -> &str {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > width {
+            return text.get(..i).unwrap_or(text);
+        }
+        used += w;
+    }
+    text
 }
 
 #[cfg(test)]
@@ -2604,6 +2853,122 @@ mod tests {
         insta::assert_snapshot!(styled_screen(&editor));
     }
 
+    /// Attaches the buffer of `/p/a.rs` to a language server, as the LSP service would, and
+    /// publishes a warning on the second line.
+    fn with_diagnostic(editor: &mut Editor) {
+        use crate::core::lsp::protocol::{FoundRoot, LspEvent, ServerKey, StartedServer};
+        let buffer = editor.window().buffer();
+        let location = editor
+            .buffer(buffer)
+            .and_then(|b| b.location().cloned())
+            .expect("a file");
+        let send = |editor: &mut Editor, message| {
+            let _ = editor.handle(Event::Service(message));
+        };
+        send(
+            editor,
+            ServiceMessage::FileClassified {
+                buffer,
+                location,
+                skip_listed: false,
+            },
+        );
+        send(
+            editor,
+            ServiceMessage::StateLoaded {
+                state: Box::new(crate::core::state::SavedState {
+                    trust: vec![crate::core::trust::SavedTrust {
+                        env: "local".into(),
+                        root: "file:///p".into(),
+                        decision: crate::core::trust::TrustDecision::Trusted,
+                        config_hash: None,
+                        time: 1,
+                    }],
+                    ..Default::default()
+                }),
+                notice: None,
+            },
+        );
+        let key = ServerKey {
+            env: crate::core::location::EnvId::Local,
+            name: "rust-analyzer".into(),
+            root: EnvPath::new("/p").expect("absolute"),
+        };
+        let lsp = |event| ServiceMessage::Lsp(Box::new(event));
+        send(
+            editor,
+            lsp(LspEvent::RootsFound {
+                buffer,
+                roots: vec![FoundRoot {
+                    server: "rust-analyzer".into(),
+                    root: key.root.clone(),
+                    installed: true,
+                }],
+            }),
+        );
+        let capabilities = serde_json::from_value(serde_json::json!({
+            "positionEncoding": "utf-8",
+            "textDocumentSync": 2,
+        }))
+        .expect("capabilities");
+        send(
+            editor,
+            lsp(LspEvent::Started(Box::new(StartedServer {
+                key: key.clone(),
+                capabilities: Box::new(capabilities),
+                encoding: crate::core::lsp::position::PositionEncoding::Utf8,
+                info: None,
+                pid: None,
+            }))),
+        );
+        let params = serde_json::from_value(serde_json::json!({
+            "uri": "file:///p/a.rs",
+            "diagnostics": [{
+                "range": { "start": { "line": 1, "character": 8 }, "end": { "line": 1, "character": 9 } },
+                "severity": 2,
+                "source": "rustc",
+                "message": "unused variable: `x`",
+            }],
+        }))
+        .expect("params");
+        send(
+            editor,
+            lsp(LspEvent::Notification {
+                key,
+                notification: crate::core::lsp::protocol::ServerNotification::PublishDiagnostics(
+                    params,
+                ),
+            }),
+        );
+    }
+
+    #[test]
+    fn diagnostics_show_in_the_sign_column_underlined_and_after_the_text() {
+        // Plan M5.4: signs, underlines, end-of-line text ('diagnostictext'), the detail popup.
+        let mut editor = editor(
+            "fn main() {\n    let x = 1;\n}",
+            "/p/a.rs",
+            50,
+            9,
+            &[(OptionId::DiagnosticText, OptionValue::Bool(true))],
+        );
+        with_diagnostic(&mut editor);
+        insta::assert_snapshot!(styled_screen(&editor));
+        // The `x` the diagnostic is about is underlined; the text around it is not.
+        let mut terminal = Terminal::new(TestBackend::new(50, 9)).expect("test backend");
+        let frame = terminal.draw(|frame| draw(frame, &editor)).expect("draw");
+        let underlined = |x: u16| {
+            frame
+                .buffer
+                .cell((x, 1))
+                .is_some_and(|c| c.modifier.contains(ratatui::style::Modifier::UNDERLINED))
+        };
+        assert!(underlined(10), "the `x`");
+        assert!(!underlined(9) && !underlined(11));
+        keys(&mut editor, "j<C-w>d");
+        insta::assert_snapshot!(screen(&editor));
+    }
+
     #[test]
     fn the_completion_popup_lists_matches_under_the_word() {
         let mut editor = editor("foobar foobaz fooqux", "/c.txt", 30, 8, &[]);
@@ -2725,6 +3090,59 @@ mod tests {
         assert_eq!(frame.buffer.cell((0, 4)).map(|c| c.fg), Some(Color::Green));
         keys(&mut editor, "y");
         insta::assert_snapshot!("substitute_confirm_second_match", styled_screen(&editor));
+    }
+
+    #[test]
+    fn a_popup_goes_beside_the_completion_menu_or_else_clear_of_it() {
+        let area = Rect::new(0, 0, 40, 20);
+        let at = ScreenPos { x: 4, y: 5 };
+        // The menu below the cursor, with room on its right.
+        let menu = Rect::new(2, 6, 10, 5);
+        assert_eq!(
+            popup_place(area, 20, at, Some(menu), 12, 3),
+            Some((13, 6, 3))
+        );
+        // A box as wide as the screen fits on neither side: it goes above the cursor, away
+        // from the menu below.
+        let (x, y, rows) = popup_place(area, 20, at, Some(menu), 40, 3).expect("a place");
+        assert_eq!((x, y + rows + 2), (0, 5), "it ends at the cursor's row");
+        assert!(y + rows + 1 < menu.y, "clear of the menu");
+        // With the menu above the cursor, below it.
+        let above = Rect::new(2, 1, 10, 4);
+        let (_, y, _) = popup_place(area, 20, at, Some(above), 40, 3).expect("a place");
+        assert_eq!(y, at.y + 1);
+        // No room on the side away from the menu: nothing is drawn over it.
+        let top = ScreenPos { x: 4, y: 0 };
+        let under = Rect::new(2, 1, 10, 5);
+        assert_eq!(popup_place(area, 20, top, Some(under), 40, 3), None);
+    }
+
+    #[test]
+    fn a_popup_without_a_menu_opens_below_or_where_there_is_more_room() {
+        let area = Rect::new(0, 0, 40, 20);
+        assert_eq!(
+            popup_place(area, 20, ScreenPos { x: 3, y: 2 }, None, 10, 4),
+            Some((3, 3, 4))
+        );
+        let (_, y, rows) =
+            popup_place(area, 20, ScreenPos { x: 3, y: 18 }, None, 10, 4).expect("a place");
+        assert_eq!(y + rows + 2, 18, "above, ending at the cursor's row");
+        assert_eq!(
+            popup_place(area, 20, ScreenPos { x: 38, y: 2 }, None, 10, 1),
+            Some((30, 3, 1)),
+            "kept on the screen"
+        );
+    }
+
+    #[test]
+    fn text_already_sanitized_is_cut_to_whole_characters_that_fit() {
+        assert_eq!(fit_to_width("abc", 2), "ab");
+        assert_eq!(
+            fit_to_width("a日b", 2),
+            "a",
+            "a wide character does not half fit"
+        );
+        assert_eq!(fit_to_width("ab", 5), "ab");
     }
 
     #[test]

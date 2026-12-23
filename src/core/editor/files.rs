@@ -159,6 +159,22 @@ pub(super) enum PromptPurpose {
         /// It is a directory, deleted with everything in it.
         directory: bool,
     },
+    /// Whether to trust a project (design §17.1): not now, trust, or don't trust.
+    Trust {
+        /// The project's environment.
+        env: crate::core::location::EnvId,
+        /// Its root.
+        root: crate::core::location::EnvPath,
+    },
+    /// A language server's question (`window/showMessageRequest`).
+    LspMessage {
+        /// The server.
+        key: crate::core::lsp::protocol::ServerKey,
+        /// Its id for the request.
+        id: crate::core::lsp::protocol::ServerRequestId,
+        /// The answers it offered.
+        actions: Vec<lsp_types::MessageActionItem>,
+    },
 }
 
 impl Editor {
@@ -214,6 +230,10 @@ impl Editor {
                 location,
                 directory,
             } => self.tree_delete_answered(location, directory, picked),
+            PromptPurpose::Trust { env, root } => self.trust_answered(env, root, picked),
+            PromptPurpose::LspMessage { key, id, actions } => {
+                self.lsp_message_answered(key, id, actions, picked);
+            }
         }
     }
 
@@ -321,6 +341,10 @@ impl Editor {
             self.error("vied: a file is being written; try again");
             return;
         }
+        if self.writing() {
+            self.error("vied: a buffer is being formatted before it is written; try again");
+            return;
+        }
         let WriteSpec {
             buffer,
             force,
@@ -405,6 +429,11 @@ impl Editor {
             ));
             return;
         };
+        // Formatting changes the buffer, so it comes only once nothing above refuses the
+        // write; the write comes back here when the formatting is over.
+        if self.format_before_write(spec) {
+            return;
+        }
         let renaming = !had_name || rename;
         if (renaming || !own_file)
             && let Some(other) = self.buffer_named(&target, buffer)
@@ -559,7 +588,7 @@ impl Editor {
             rename: false,
             encoding: None,
         });
-        if self.pending_write.is_none() {
+        if !self.writing() {
             // The write could not start; the rest is not written either.
             self.write_queue = None;
         }

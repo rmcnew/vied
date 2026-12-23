@@ -24,8 +24,12 @@ right = ["filetype", "position"]
 ```
 
 The components are `mode`, `env` (the environment of a file that is not local), `file`,
-`flags`, `filetype`, `encoding`, and `position`. A name vied does not know is an error, and
-that side keeps its default.
+`flags`, `filetype`, `encoding`, `position`, `diagnostics` {#statusline-diagnostics} (the
+buffer's diagnostics from language servers, counted by severity: `E2 W1`, see
+[lsp-diagnostics](#)), and `lsp` {#statusline-lsp} (in the current window, what a language
+server reports it is doing). The last two are at the right by default, before `filetype`, and
+show nothing without a language server. A name vied does not know is an error, and that side
+keeps its default.
 
 ## Splitting {#opening-window}
 

@@ -178,6 +178,7 @@ impl ListEntry {
             kind: EntryKind::from_type(&self.kind),
             text: self.text.clone(),
             valid: true,
+            ..Entry::default()
         }
     }
 

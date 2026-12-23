@@ -33,6 +33,80 @@ use crate::files::FileRequest;
 use crate::persist::{PersistRequest, RecoveryRegistry};
 use crate::picker::PickerRequest;
 
+/// Keeps a copy of an approved project configuration in the state directory's `trust/`,
+/// named by its hash, private to the user (design §17.1), for the `:Trust` configuration
+/// diff that comes with diff mode (plan A7). A symbolic link, or anything but a file of the
+/// user's, in its place is left alone and reported.
+fn keep_approved_copy(
+    store: &crate::persist::StateStore,
+    approved: &crate::core::trust::ProjectConfigFile,
+) -> std::io::Result<()> {
+    use rustix::fs::{Mode, OFlags};
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+    let state_file = store.path();
+    let dir = state_file
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the state file has no directory"))?
+        .join("trust");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    // The hash is hex digits only, so the name is safe.
+    if !approved.hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(std::io::Error::other("the hash is not hex"));
+    }
+    // Not following a link, nor waiting for a reader of a FIFO; truncated only once it is
+    // known to be the user's own file.
+    let fd = rustix::fs::open(
+        dir.join(format!("{}.toml", approved.hash)),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let mut file = std::fs::File::from(fd);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err(std::io::Error::other(
+            "the approved copy's place holds something else",
+        ));
+    }
+    file.set_len(0)?;
+    file.write_all(approved.text.as_bytes())
+}
+
+/// What the core learns when an LSP command cannot be queued (design §4.7): a document
+/// change makes the document go whole with its next change, a request fails as busy, and a
+/// start fails; the others are dropped.
+fn lsp_busy(
+    command: crate::core::lsp::protocol::LspCommand,
+) -> Option<crate::core::lsp::protocol::LspEvent> {
+    use crate::core::lsp::protocol::{LspCommand, LspEvent};
+    match command {
+        LspCommand::Notify { key, notification } => Some(LspEvent::Overflow {
+            key,
+            uri: notification.uri().cloned(),
+        }),
+        LspCommand::Request { key, id, .. } => Some(LspEvent::Response {
+            key,
+            id,
+            result: Err("the language server service is busy".into()),
+        }),
+        LspCommand::Start { key, .. } => Some(LspEvent::StartFailed {
+            key,
+            error: "the language server service is busy".into(),
+        }),
+        LspCommand::FindRoots { buffer, .. } => Some(LspEvent::RootsFound {
+            buffer,
+            roots: Vec::new(),
+        }),
+        LspCommand::Cancel { .. }
+        | LspCommand::Reply { .. }
+        | LspCommand::Stop { .. }
+        | LspCommand::ReadLog { .. } => None,
+    }
+}
+
 /// A one-slot channel where each new value replaces the previous one: a worker always sees the
 /// newest request, and older ones are dropped unprocessed.
 ///
@@ -90,6 +164,13 @@ pub struct Dispatcher {
     background: Option<super::jobs::BackgroundJobs>,
     /// The picker service.
     picker: Option<std_mpsc::SyncSender<PickerRequest>>,
+    /// The LSP service.
+    lsp: Option<crate::lsp::LspService>,
+    /// The state file, for writes before exit (trust decisions).
+    state: Option<crate::persist::StateStore>,
+    /// The latest write of the state file. Each write waits for the one before, so that
+    /// they reach the file in the order they were made.
+    state_write: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Dispatcher {
@@ -111,6 +192,9 @@ impl Dispatcher {
             jobs: None,
             background: None,
             picker: None,
+            lsp: None,
+            state: None,
+            state_write: None,
         }
     }
 
@@ -263,6 +347,28 @@ impl Dispatcher {
         }
         self.backlog.push_back(request);
         let _ = self.flush_backlog();
+    }
+
+    /// Waits for the state file's writes to finish, so that the last write at exit comes
+    /// after them.
+    pub async fn finish_state_writes(&mut self) {
+        if let Some(write) = self.state_write.take() {
+            let _ = write.await;
+        }
+    }
+
+    /// Writes the state file with `store` when the core asks to.
+    #[must_use]
+    pub fn with_state(mut self, store: crate::persist::StateStore) -> Self {
+        self.state = Some(store);
+        self
+    }
+
+    /// Sends LSP commands to the LSP service.
+    #[must_use]
+    pub fn with_lsp(mut self, lsp: crate::lsp::LspService) -> Self {
+        self.lsp = Some(lsp);
+        self
     }
 
     /// Sends picker requests to the picker service.
@@ -458,11 +564,11 @@ impl Dispatcher {
                 }
                 None
             }
-            Effect::LoadConfig { path } => {
+            Effect::LoadConfig { path, project } => {
                 // The user asked for it (`:Config reload`): say that it did not happen.
                 if self
                     .files
-                    .try_send(FileRequest::LoadConfig { path })
+                    .try_send(FileRequest::LoadConfig { path, project })
                     .is_err()
                 {
                     tracing::warn!("could not queue reading the configuration");
@@ -681,6 +787,59 @@ impl Dispatcher {
                 feedback.push(Event::Service(ServiceMessage::Resumed));
                 None
             }
+            Effect::FindProjectConfig { dir } => {
+                if self
+                    .files
+                    .try_send(FileRequest::FindProjectConfig { dir })
+                    .is_err()
+                {
+                    tracing::warn!("could not queue looking for the project configuration");
+                }
+                None
+            }
+            Effect::SaveState {
+                state,
+                limit,
+                approved,
+            } => {
+                if let Some(store) = self.state.clone() {
+                    // Written in the background, after the writes before; the write at exit
+                    // waits for them and merges again.
+                    let before = self.state_write.take();
+                    self.state_write = Some(tokio::spawn(async move {
+                        if let Some(before) = before {
+                            let _ = before.await;
+                        }
+                        let write = tokio::task::spawn_blocking(move || {
+                            if let Err(error) = store.save(&state, limit) {
+                                tracing::warn!(%error, "the state file was not written");
+                            }
+                            if let Some(approved) = approved
+                                && let Err(error) = keep_approved_copy(&store, &approved)
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    "the approved project configuration was not kept"
+                                );
+                            }
+                        });
+                        let _ = write.await;
+                    }));
+                }
+                None
+            }
+            Effect::Lsp(command) => {
+                let refused = match &self.lsp {
+                    Some(lsp) => lsp.send(*command).err(),
+                    None => Some(command),
+                };
+                if let Some(command) = refused
+                    && let Some(event) = lsp_busy(*command)
+                {
+                    feedback.push(Event::Service(ServiceMessage::Lsp(Box::new(event))));
+                }
+                None
+            }
             Effect::Exit(status) => Some(status),
         }
     }
@@ -703,6 +862,108 @@ impl Dispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_approved_project_configuration_is_kept_privately_by_its_hash()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir()?;
+        let store = crate::persist::StateStore::new(dir.path());
+        let approved = crate::core::trust::ProjectConfigFile {
+            root: EnvPath::new("/p")?,
+            path: EnvPath::new("/p/.vied/config.toml")?,
+            text: "[editor]\ntabstop = 4\n".into(),
+            hash: "abc123".into(),
+            commands: Vec::new(),
+        };
+        keep_approved_copy(&store, &approved)?;
+        let copy = dir.path().join("trust/abc123.toml");
+        assert_eq!(std::fs::read_to_string(&copy)?, approved.text);
+        assert_eq!(
+            std::fs::metadata(&copy)?.permissions().mode() & 0o777,
+            0o600
+        );
+        let bad = crate::core::trust::ProjectConfigFile {
+            hash: "../x".into(),
+            ..approved
+        };
+        assert!(keep_approved_copy(&store, &bad).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_approved_copy_is_not_written_through_a_symbolic_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::persist::StateStore::new(dir.path());
+        std::fs::create_dir(dir.path().join("trust"))?;
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, "kept")?;
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join("trust/abc.toml"))?;
+        let approved = crate::core::trust::ProjectConfigFile {
+            root: EnvPath::new("/p")?,
+            path: EnvPath::new("/p/.vied/config.toml")?,
+            text: "[editor]\n".into(),
+            hash: "abc".into(),
+            commands: Vec::new(),
+        };
+        assert!(keep_approved_copy(&store, &approved).is_err());
+        assert_eq!(std::fs::read_to_string(&elsewhere)?, "kept");
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn state_writes_reach_the_file_in_the_order_they_were_made()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Decisions in one second tie, and the later write wins a tie: written out of order,
+        // an earlier decision would replace a later one.
+        let dir = tempfile::tempdir()?;
+        let store = crate::persist::StateStore::new(dir.path());
+        let (tx, _rx) = mpsc::channel(1);
+        let mut dispatcher = Dispatcher::new(tx).with_state(store.clone());
+        // Another instance holds the lock while the writes are made, so that writes not kept
+        // in order would all wait for it and race when it is let go.
+        let other = std::fs::File::create(dir.path().join(crate::persist::STATE_LOCK))?;
+        other.lock()?;
+        let decision = |i: usize| {
+            if i.is_multiple_of(2) {
+                crate::core::trust::TrustDecision::Trusted
+            } else {
+                crate::core::trust::TrustDecision::Revoked
+            }
+        };
+        let last = 41;
+        for i in 0..=last {
+            let state = crate::core::state::SavedState {
+                trust: vec![crate::core::trust::SavedTrust {
+                    env: "local".into(),
+                    root: "file:///p".into(),
+                    decision: decision(i),
+                    config_hash: None,
+                    time: 100,
+                }],
+                ..crate::core::state::SavedState::default()
+            };
+            let mut feedback = Vec::new();
+            let _ = dispatcher.dispatch(
+                Effect::SaveState {
+                    state: Box::new(state),
+                    limit: 100,
+                    approved: None,
+                },
+                &mut feedback,
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        other.unlock()?;
+        tokio::time::timeout(Duration::from_secs(30), dispatcher.finish_state_writes()).await?;
+        let loaded = store.load(100);
+        assert_eq!(
+            loaded.state.trust.first().map(|t| t.decision),
+            Some(decision(last))
+        );
+        Ok(())
+    }
     use crate::core::location::{EnvPath, Location};
     use std::time::Duration;
 
@@ -775,7 +1036,13 @@ mod tests {
             )
         };
         let path = EnvPath::new("/config.toml").expect("absolute path");
-        let _ = dispatcher.dispatch(Effect::LoadConfig { path }, &mut feedback);
+        let _ = dispatcher.dispatch(
+            Effect::LoadConfig {
+                path,
+                project: None,
+            },
+            &mut feedback,
+        );
         assert!(files_busy(&feedback), "{feedback:?}");
         feedback.clear();
         let _ = dispatcher.dispatch(Effect::CheckDirectory { location: dir() }, &mut feedback);

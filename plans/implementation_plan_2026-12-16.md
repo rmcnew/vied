@@ -218,7 +218,7 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 | B2 | M1.1 | `encoding_rs`, `blake3`, `serde_json`, `notify`, `arboard`, `nix`; dev: a benchmark crate | Approved 2026-12-17 with `rustix` in place of `nix` and `divan` as the benchmark crate; `arboard` is built without default features. Besides suspend, `nix` would have provided advisory locks (G8, M2.11), `openat` with `O_NOFOLLOW` (G22), and peer credentials (G23); `rustix` covers the first two. |
 | B3 | M2.10 | A shell-quoting crate, such as `shlex` | Not in design §24.2 (G11); a small, well-tested function is the alternative. Approved in M2.10 with `shlex`. |
 | B4 | M3.0 | `nucleo`, `ignore`, and any grammar crate beyond design §9.2's list | Grammar crates for the design §9.2 languages are approved. Approved 2026-12-22 with `nucleo` 0.5, `ignore` 0.4, and `tree-sitter-gitcommit` under the WTFPL; `tree-sitter-containerfile` covers Dockerfiles, because `tree-sitter-dockerfile` needs tree-sitter 0.20. |
-| B5 | M5.0 | `lsp-types`, `async-lsp` | |
+| B5 | M5.0 | `lsp-types`, `async-lsp` | Approved 2026-12-23 with `lsp-types` 0.97 alone: the spike found `async-lsp` without message limits or bounded queues, and vied frames JSON-RPC itself (D19). |
 | B6 | M6.1 | `imara-diff` | |
 | B7 | M7.3 | `zeroize` | Clears typed passwords and passphrases from memory (G23). |
 | — | M0 review | `rustix` (features `std`, `fs`) | Approved 2026-12-16 for `access(2)` (read-only detection). It was already in the tree through crossterm, at the same version. It also wraps `openat` with `O_NOFOLLOW` and `flock`, so B2 should check which of `nix`'s uses remain. |
@@ -270,7 +270,9 @@ build times of M3.0), G13 (queries while building the view, with a match limit a
 budget, cached per revision), and G25. Decided on 2026-12-22 for M4: D30 and G7 as proposed
 (regex error formats with continuation patterns), and G6 with `:Job view` added; `:make` and
 `:grep` show their output in a window at the bottom and go to the first entry only if no key
-was typed meanwhile (a Vim deviation, see the M4 notes).
+was typed meanwhile (a Vim deviation, see the M4 notes). Decided on 2026-12-23 for M5: D19 with
+vied's own transport over `lsp-types` (see the M5 notes), and A8, G12, G16, G20, G21, G29, and
+Q10 as proposed.
 
 ### 3.5 CI evolution
 
@@ -1634,6 +1636,61 @@ default suite and against real servers in CI.
 
 **Before starting:** batch B5 approved; D19, A8, Q10, G12, and G16 decided.
 
+**Status:** done on 2026-12-23. Notes on the implementation, recorded in the design where they
+change it:
+
+- The spike (S5) found that `async-lsp` 0.2.4 allocates whatever `Content-Length` a server
+  announces, reads header lines without a limit, queues without bounds, logs whole messages at
+  trace level, and requires `lsp-types` 0.95. B5 was approved with `lsp-types` 0.97 alone, and
+  D19 decided for vied's own JSON-RPC transport (`crate::lsp::jsonrpc`), which checks headers
+  (1 KiB a line, 32 lines) and bodies (`message_limit_mib`, default 64) before allocating
+  (design §11.2). Servers run in `crate::lsp::service`, one task owning all of them, through
+  `Environment::spawn` with tokio pipes; no adapter was needed. Position encodings, measured
+  in M5.8: rust-analyzer 1.97.1 and clangd 21 choose UTF-8, gopls v0.16.1 UTF-16.
+- Trust (M5.1): records in the state file, merged by time, revocations kept as records; a
+  record covers its root and everything under it. The question's default is "Not now" (this
+  session only); "Trust" and "Don't trust" are written at once (`Effect::SaveState`), with a
+  copy of an approved `.vied/config.toml` as `trust/<hash>.toml`. With `--clean` no decision is
+  kept. The project configuration is looked for from the working directory upwards, checked on
+  its own (errors name it), stripped of the restricted sections and options (G21), and merged
+  over the user's file. A server whose program is not on `PATH` is left out before any trust
+  question, so that a missing server never asks.
+- Lifecycle (M5.2): presets for the ten servers of design §11.1; roots by markers, then `.git`,
+  then the file's directory; restarts after 1, 2, 4, 8, and 16 s, up to five crashes in three
+  minutes; `shutdown`, `exit`, and a kill after 2 s; standard error kept for `:Lsp log` (256
+  KiB); `$/progress` in the new `lsp` status line component. The fake server
+  (`testing::FakeServer`) runs as a served process (`MemoryEnv::serve_process`), applies the
+  changes it receives to its own copies, and replies from a script.
+- Synchronization (M5.3): each attachment keeps the server's copy of the text and the
+  transactions since the last change; each transaction's edits go out last first, converted
+  against the copy. Past 1,024 edits, or after a wholesale replacement, the whole text goes;
+  servers that take only whole texts get them 200 ms after a change; a change that could not
+  be queued makes the whole text go after 200 ms. The property test of the design (the
+  server's copy always equals the buffer) runs on `core::lsp::sync` and, with the editor, on
+  typed edits, undo, redo, and `:s`, in both encodings.
+- Diagnostics (M5.4): published, and pulled (`textDocument/diagnostic`) after each change sent
+  and on `workspace/diagnostic/refresh`, the newest request winning; the two are kept apart,
+  because rust-analyzer does both. Kept in buffer positions, moved through edits, signs
+  (`E W I H`) before marks, underlines in the diagnostics layer, `]d`, `[d`, `<C-w>d`,
+  `:Lsp diagnostics`, and the `diagnostics` status line component; the theme groups are
+  Neovim's (`DiagnosticError`, `DiagnosticUnderlineError`, and the rest). The end-of-line text
+  is the window option 'diagnostictext' (off by default); counts in the file tree, optional in
+  the plan, are left for later.
+- Features (M5.5, M5.6): the LSP keys are a keymap of their own consulted first in buffers
+  with a running server (G16), and named actions; a user's mapping of the same keys wins. Popups
+  (hover, signature help, a diagnostic, completion documentation) render the help pages'
+  Markdown. `:Pick symbols` asks the server again as the query changes. Completion: `<C-x><C-o>`
+  selects the first match, a trigger character shows the popup without selecting; snippets as
+  plain text (Q10); a newer request cancels the older one.
+- Edits (M5.7): workspace edits all or nothing, with files loaded first; edits confined by the
+  service (G20), also the edits of code actions in a list; resource operations refused (G29);
+  formatting only for the revision it was asked for, `format_on_save` before the write (G12);
+  `gq` and `=` use range formatting where 'formatprg' and 'equalprg' are empty; file watching
+  for local projects (at most 4,096 directories, gitignored and hidden ones left out).
+- Real servers (M5.8): `tests/lsp_servers.rs`, ignored by default (A8), checks diagnostics,
+  hover, and go-to definition with rust-analyzer, clangd, and gopls; the `lsp-servers` CI job
+  installs them and runs it.
+
 | Phase | Title | Size | Requires |
 |-------|-------|------|----------|
 | M5.0 | Decisions and spike | S | M4 |
@@ -2343,3 +2400,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-22 | M4: location lists, `:cdo`, and `:grep`/`:make` inside `:g`, `:normal`, and `:cdo` changed to match Vim; updated the M4 notes. |
 | 2026-12-22 | M4: shell commands inside `:g` and `:normal`, the "Press ENTER" prompt, and "shell returned N" changed to match Vim; updated the M2 note on shell commands. |
 | 2026-12-23 | M4: fixed the code review findings (`code_reviews/m4-quickfix-and-jobs.md`) and recorded the changes and two agreed Vim deviations in the M4 notes. |
+| 2026-12-23 | M5 implemented. Approved B5 with `lsp-types` alone and recorded D19 (own transport), A8, G12, G16, G20, G21, G29, and Q10 as decided (§3.3, §3.4); added implementation notes and the spike's results to M5, and the `lsp-servers` CI job (§3.5). |

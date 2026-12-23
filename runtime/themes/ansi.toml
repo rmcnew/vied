@@ -35,6 +35,14 @@ PmenuMatch = { fg = "Black", bg = "DarkMagenta", bold = true }
 PmenuMatchSel = { fg = "Black", bg = "Gray", bold = true }
 Directory = { fg = "DarkBlue", bold = true }
 FloatBorder = { fg = "DarkMagenta" }
+DiagnosticError = { fg = "DarkRed" }
+DiagnosticWarn = { fg = "DarkYellow" }
+DiagnosticInfo = { fg = "DarkBlue" }
+DiagnosticHint = { fg = "DarkCyan" }
+DiagnosticUnderlineError = { underline = true }
+DiagnosticUnderlineWarn = { underline = true }
+DiagnosticUnderlineInfo = { underline = true }
+DiagnosticUnderlineHint = { underline = true }
 
 # Syntax, with Vim's colors for 8-color terminals.
 Comment = { fg = "DarkBlue" }

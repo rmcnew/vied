@@ -96,18 +96,32 @@ impl fmt::Display for EntryKind {
     }
 }
 
+/// What an entry's columns count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColumnUnits {
+    /// Bytes, as Vim's do.
+    #[default]
+    Bytes,
+    /// UTF-16 code units, as a language server counts them in a file that was not loaded
+    /// when the entry was made; turned into bytes when the cursor goes there.
+    Utf16,
+}
+
 /// One entry of a quickfix or location list (`:help getqflist()`).
 ///
-/// Lines and columns count from 1, with 0 for "none"; columns count bytes, as Vim's do.
-/// The text may come from another program; it is shown only through the UI's sanitizer.
+/// Lines and columns count from 1, with 0 for "none"; columns count bytes, as Vim's do,
+/// unless [`Entry::units`] says otherwise. The text may come from another program; it is
+/// shown only through the UI's sanitizer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Entry {
     /// The file, if the entry names one.
     pub location: Option<Location>,
     /// The line, from 1; 0 if none.
     pub line: usize,
-    /// The column in bytes, from 1; 0 if none.
+    /// The column, from 1; 0 if none.
     pub col: usize,
+    /// What [`Entry::col`] counts.
+    pub units: ColumnUnits,
     /// The last line, from 1; 0 if none.
     pub end_line: usize,
     /// The last column in bytes, from 1; 0 if none.

@@ -388,6 +388,25 @@ fn configuration_errors_are_shown_and_do_not_stop_startup() -> Result<(), Box<dy
 }
 
 #[test]
+fn a_first_run_without_a_state_file_still_asks_about_the_project() -> Result<(), Box<dyn Error>> {
+    // The state directory is new, so no state file is read; trust decisions are known all
+    // the same, and the project configuration is found and asked about.
+    let home = home_with_file("f.txt", "hello\n")?;
+    std::fs::create_dir(home.path().join(".vied"))?;
+    std::fs::write(
+        home.path().join(".vied/config.toml"),
+        "[editor]\ntabstop = 4\n",
+    )?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("Trust the project")?;
+    vied.type_keys("n")?;
+    vied.wait_for("hello")?;
+    vied.type_keys(":q\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
 fn clean_skips_the_configuration() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
     let config_dir = home.path().join("config/vied");

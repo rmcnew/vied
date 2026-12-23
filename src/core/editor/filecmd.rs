@@ -5,7 +5,7 @@
 //! file service reads it as any other file, and copies the text in when it arrives.
 
 use crate::core::buffer::{Buffer, BufferId, Encoding};
-use crate::core::event::{Effect, LoadFailure, LoadedFile};
+use crate::core::event::{LoadFailure, LoadedFile};
 use crate::core::ex::ExError;
 use crate::core::text::{ByteCol, ByteIdx, Edit, LineIdx, Position, Text};
 
@@ -337,11 +337,7 @@ impl Editor {
     /// `:Config reload`: reads the configuration file again and applies its options and
     /// mappings once it has been read.
     pub(super) fn config_reload(&mut self) {
-        let Some(path) = self.config_file.clone() else {
-            self.error("vied: the configuration file is not known");
-            return;
-        };
-        self.effects.push(Effect::LoadConfig { path });
+        self.reload_config_with_project();
     }
 
     /// `:checkt[ime]`: checks the window's file for changes made by others.

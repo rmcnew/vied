@@ -63,6 +63,12 @@ pub enum Error {
     /// A crash-recovery file is malformed.
     #[error(transparent)]
     Format(#[from] crate::persist::format::FormatError),
+    /// The connection to a language server failed.
+    #[error(transparent)]
+    Rpc(#[from] crate::lsp::jsonrpc::RpcError),
+    /// A position from a language server does not fit the text.
+    #[error(transparent)]
+    LspPosition(#[from] crate::core::lsp::position::PositionError),
     /// A window could not be split, closed, or moved.
     #[error(transparent)]
     Layout(#[from] crate::core::layout::LayoutError),

@@ -101,7 +101,8 @@ shortcoming.
 ### 2.4 Project status
 
 The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
-commands and layout), M3 (presentation and navigation), and M4 (quickfix and jobs) of the
+commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), and M5
+(language server protocol) of the
 [implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
 thin binary; the environment abstraction, file loading, and configuration; the terminal UI
 and the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the
@@ -111,8 +112,10 @@ and substitute, `:set`, key mappings, windows, tab pages, the buffer list, shell
 filters, `:help`, and command-line history kept between sessions; and tree-sitter syntax
 highlighting for twenty languages, themes, the status line and gutter, the mouse, the file
 tree, and the fuzzy finder (the picker); and quickfix and location lists, filled by `:grep`
-and `:make`, which run as background jobs and read their output with regex error formats. Of the features above beyond Vim's core, the file
-browser and the fuzzy finder are implemented; the others are planned. The core technology
+and `:make`, which run as background jobs and read their output with regex error formats;
+and a Language Server Protocol client over vied's own JSON-RPC transport, with project trust
+and project configuration. Of the features above beyond Vim's core, the file browser, the
+fuzzy finder, and LSP support are implemented; the others are planned. The core technology
 stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
 first code that needs them is written.
@@ -136,7 +139,7 @@ Consequences for agents:
 | [`clippy.toml`](clippy.toml) | Clippy configuration (allows `.unwrap()` / `.expect()` in tests while banning them in production code). |
 | [`src/`](src/) | The library ([`src/lib.rs`](src/lib.rs), one module per subsystem) and the thin binary ([`src/main.rs`](src/main.rs)). Rendering snapshots live in [`src/ui/snapshots/`](src/ui/snapshots/). |
 | [`runtime/`](runtime/) | Files built into the binary: the help pages in [`runtime/doc/`](runtime/doc/), Markdown with `{#tag}` targets, which `:help` shows, and the built-in themes in [`runtime/themes/`](runtime/themes/). |
-| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), file-change scenarios, and end-to-end tests in a pseudo-terminal. |
+| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), file-change scenarios, end-to-end tests in a pseudo-terminal, and tests against real language servers (ignored by default). |
 | [`proptest-regressions/`](proptest-regressions/) | Inputs that once failed a property test; `proptest` runs them again before new cases. Committed. |
 | [`benches/`](benches/) | Benchmarks (`divan`): the performance baseline in [`benches/baseline.rs`](benches/baseline.rs). |
 | [`.devcontainer/`](.devcontainer/) | Development container: its definition (`devcontainer.json`), image (`Containerfile`), and configuration for Podman inside it (`containers.conf`). |
@@ -155,7 +158,10 @@ The layout follows `rust-instructions.md` and design §24.1:
   `vied::app::run`, which sets up and restores the terminal.
 - `src/<module>/mod.rs`: one module per subsystem (see [§8](#8-architecture-principles)):
   `core/` (pure editor logic, including syntax highlighting in `core/syntax/`), `ui/`, `env/`,
-  `files/`, `config/`, `clipboard/`, `persist/`, `picker/`, and `app/`. Workers that run pure
+  `files/`, `config/`, `clipboard/`, `persist/`, `picker/`, `lsp/` (the LSP service: the
+  JSON-RPC transport and the language servers' processes), and `app/`. The pure side of LSP
+  (positions, document synchronization, diagnostics, server configuration, and the messages
+  between core and service) is `core/lsp/`, and project trust is `core/trust.rs`. Workers that run pure
   core code in the background, such as the syntax worker (`app/syntax.rs`), live in `app/`.
   Modules are created when first needed.
 - `src/testing/`: test fakes and shared test suites (see [§13](#13-testing)).
@@ -510,7 +516,7 @@ contract-guarded public interface. Create them as they are needed, not in advanc
   `src/core/` uses `tokio`, `ratatui`, `crossterm`, `std::fs`, `std::process`, `std::net`,
   `std::env`, `std::time::Instant`, `std::time::SystemTime`, `crate::ui`, `crate::app`, or a
   service module; if `src/ui/` uses a service module or `crate::app`; or if a service module
-  (`env`, `files`, `config`, `clipboard`, `persist`, `picker`, `testing`) uses `crate::ui`,
+  (`env`, `files`, `config`, `clipboard`, `persist`, `picker`, `lsp`, `testing`) uses `crate::ui`,
   `crate::app`, `ratatui`, or `crossterm`. The core reads time only through `core::clock::Clock`. Plain
   data that both layers need, such as `EnvId`, `EnvPath`, and `Location`, lives in the core
   (`core::location`).
@@ -811,7 +817,9 @@ AI providers. Treat every boundary as hostile.
   (`INSTA_UPDATE=no`). Call `Editor::prepare_draw` before drawing, as the event loop does, so
   that highlights and other per-frame state are current. Each built-in grammar has a snapshot
   of a sample file (`syntax_<language>`).
-- **Test fakes** (`MemoryEnv`, scripted processes, and later a fake language server and a fake
+- **Test fakes** (`MemoryEnv`, scripted processes, served processes
+  (`MemoryEnv::serve_process`, a handler connected to the process's pipes), the fake
+  language server `FakeServer`, which keeps its own copy of each document, and later a fake
   ACP agent) live in [`src/testing/`](src/testing/), compiled for the crate's own tests and
   with the non-default `test-util` feature, and hidden from the documentation. Because
   `--all-features` builds them as library code, they follow the production rules (no `unwrap`
@@ -955,6 +963,10 @@ Notes:
   output. Do not silence it.
 - The `pre-commit` hook runs the same checks; passing them locally keeps commits from being
   rejected.
+- Tests of real external programs are marked `#[ignore = "requires <program>"]` (plan A8):
+  `tests/lsp_servers.rs` runs rust-analyzer, clangd, and gopls on fixture projects with
+  `cargo test --locked --all-features --test lsp_servers -- --ignored`, in the `lsp-servers`
+  CI job and in the devcontainer, which has the servers.
 - CI also runs on macOS, installs Vim for the differential editing tests, fails if a second
   copy of `crossterm` appears, and builds in release mode, where it runs
   `cargo test --release --locked --test release_contracts`.

@@ -121,6 +121,10 @@ impl Editor {
             {
                 self.op_colon(&region, matches!(target, Target::Selection), operator);
             }
+            // A language server that formats ranges does `=` and `gq` where 'equalprg' and
+            // 'formatprg' are empty (design §11.5).
+            Operator::Indent | Operator::Format
+                if self.lsp_format_lines(region.start.line, region.end.line) => {}
             Operator::Indent => self.op_indent(&region),
             Operator::ToggleCase | Operator::Lowercase | Operator::Uppercase | Operator::Rot13 => {
                 self.op_case(&region, operator);

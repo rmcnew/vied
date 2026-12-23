@@ -13,8 +13,12 @@
 //! `[search]`, `[shell]`, `[log]`, `[languages.<name>]`, `[syntax]`, `[theme]`, and
 //! `[statusline]`.
 
+mod lsp;
 mod presentation;
+mod project;
 mod quickfix;
+
+pub use project::{commands as project_commands, find_project};
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -28,6 +32,7 @@ use crate::core::keymap::{
     KeyInput, MAX_LHS, MapDefinition, MapOrigin, MapRhs, ModeSet, NamedAction, NotationContext,
     parse_keys,
 };
+use crate::core::lsp::config::{LanguageServers, LspConfig};
 use crate::core::options::{OptionId, OptionStore, OptionValue, RawOptionValue};
 use crate::core::presentation::{PresentationConfig, ThemeFile};
 use crate::core::quickfix::format::QuickfixConfig;
@@ -136,6 +141,9 @@ pub struct Config {
     pub presentation: PresentationConfig,
     /// The error formats and output limits of `:grep` and `:make` (`[grep]`, `[make]`).
     pub quickfix: QuickfixConfig,
+    /// The language servers (`[language_servers.<name>]`, `language_servers` in
+    /// `[languages.<name>]`).
+    pub lsp: LspConfig,
 }
 
 impl Default for Config {
@@ -155,6 +163,7 @@ impl Default for Config {
             shell_output_limit: DEFAULT_OUTPUT_LIMIT as u64,
             presentation: PresentationConfig::default(),
             quickfix: QuickfixConfig::default(),
+            lsp: LspConfig::default(),
         }
     }
 }
@@ -202,26 +211,65 @@ pub enum ConfigError {
 ///
 /// A missing file is not an error: vied starts with its defaults.
 pub async fn load(env: &EnvHandle, path: &EnvPath) -> (Config, Vec<ConfigError>) {
+    load_with_project(env, path, None).await
+}
+
+/// Reads and checks the configuration file at `path`, with an approved project
+/// configuration over it (design §17.1): each file's errors name it, a project's restricted
+/// keys are reported and ignored (design G21), and the project's values win.
+pub async fn load_with_project(
+    env: &EnvHandle,
+    path: &EnvPath,
+    project: Option<&crate::core::trust::ProjectConfigFile>,
+) -> (Config, Vec<ConfigError>) {
     let file = path.to_string();
-    let (mut config, mut errors) = match env.read_to_end(path, MAX_CONFIG_BYTES).await {
+    let user_text = match env.read_to_end(path, MAX_CONFIG_BYTES).await {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => parse(&text, &file),
-            Err(_) => (
-                Config::default(),
-                vec![ConfigError::Read {
-                    file,
-                    message: "the file is not UTF-8".into(),
-                }],
-            ),
+            Ok(text) => Ok(text),
+            Err(_) => Err(ConfigError::Read {
+                file: file.clone(),
+                message: "the file is not UTF-8".into(),
+            }),
         },
-        Err(e) if e.kind() == EnvErrorKind::NotFound => (Config::default(), Vec::new()),
-        Err(e) => (
-            Config::default(),
-            vec![ConfigError::Read {
-                file,
-                message: e.to_string(),
-            }],
-        ),
+        // The project's own file, when vied has no user configuration.
+        Err(e) if e.kind() == EnvErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(ConfigError::Read {
+            file: file.clone(),
+            message: e.to_string(),
+        }),
+    };
+    let (mut config, mut errors) = match (&user_text, project) {
+        (Ok(text), None) => parse(text, &file),
+        (Ok(text), Some(project)) if project.path != *path => {
+            let project_file = project.path.to_string();
+            let (_, mut errors) = parse_unmerged(text, &file);
+            let (over, project_errors) = project::check(&project.text, &project_file);
+            errors.extend(project_errors);
+            let sets = project::language_server_lists(&over);
+            let mut merged = project::canonical(text);
+            project::merge(&mut merged, over);
+            let merged_text = toml::to_string(&merged).unwrap_or_default();
+            // Each file's errors were found above, with its own name and lines; a server one
+            // file names may be defined in the other, so only the merged lists are checked.
+            let (config, _) = parse_unmerged(&merged_text, &file);
+            errors.extend(unknown_servers(&config.lsp, |language| {
+                if sets.contains(language) {
+                    project_file.clone()
+                } else {
+                    file.clone()
+                }
+            }));
+            (config, errors)
+        }
+        (Ok(_), Some(project)) => {
+            let project_file = project.path.to_string();
+            let (over, mut errors) = project::check(&project.text, &project_file);
+            let merged_text = toml::to_string(&over).unwrap_or_default();
+            let (config, _) = parse_unmerged(&merged_text, &file);
+            errors.extend(unknown_servers(&config.lsp, |_| project_file.clone()));
+            (config, errors)
+        }
+        (Err(error), _) => (Config::default(), vec![error.clone()]),
     };
     // The theme `[theme] name` picks comes from the theme directory next to the file, if it
     // holds one; otherwise it is built in.
@@ -356,6 +404,7 @@ const KNOWN_KEYS: &[&str] = &[
     "files",
     "grep",
     "keymap",
+    "language_servers",
     "languages",
     "leader",
     "log",
@@ -389,6 +438,30 @@ const KEYMAP_MODES: &str = "normal, visual, select, operator, insert, or command
 /// ```
 #[must_use]
 pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
+    let (config, mut errors) = parse_unmerged(text, file);
+    errors.extend(unknown_servers(&config.lsp, |_| file.to_string()));
+    (config, errors)
+}
+
+/// Errors for the servers `[languages.<name>]` tables name that no `[language_servers.*]`
+/// table or preset defines; `file_of` names the file that set a language's list.
+fn unknown_servers(lsp: &LspConfig, file_of: impl Fn(&str) -> String) -> Vec<ConfigError> {
+    lsp.unknown_servers()
+        .into_iter()
+        .map(|(language, server)| ConfigError::Invalid {
+            file: file_of(&language),
+            line: 1,
+            column: 1,
+            key: format!("languages.{language}.language_servers"),
+            message: format!("no language server is named `{server}`"),
+        })
+        .collect()
+}
+
+/// Parses and checks one file of a configuration that may be merged with another: language
+/// servers named but not defined are left for the merged configuration to report, since the
+/// other file may define them.
+pub(super) fn parse_unmerged(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
     let mut config = Config::default();
     let mut errors = Vec::new();
     let invalid = |span: std::ops::Range<usize>, key: String, message: String| {
@@ -697,6 +770,22 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
     if top.contains_key("statusline") {
         presentation::parse_status_line(text, &invalid, &mut config.presentation, &mut errors);
     }
+    let servers = if top.contains_key("language_servers") {
+        lsp::parse_servers(text, &invalid, &mut errors)
+    } else {
+        Vec::new()
+    };
+    let languages: Vec<LanguageServers> = config
+        .presentation
+        .languages
+        .iter()
+        .map(|l| LanguageServers {
+            language: l.name.clone(),
+            servers: l.language_servers.clone(),
+            format_on_save: l.format_on_save,
+        })
+        .collect();
+    config.lsp = LspConfig::new(&servers, &languages);
 
     if top.contains_key("log") {
         match toml::from_str::<LogOnly>(text) {
@@ -1235,7 +1324,15 @@ colour = true
             messages(&errors),
             [
                 "c:7:1: keymap.normal.<Bad>: unknown key name `<Bad>`",
-                "c:8:7: keymap.normal.Z: unknown action `picker.nothing` (known: config.edit, config.reload, tree.toggle, tree.reveal, picker.files, picker.buffers, picker.recent, picker.grep, picker.commands, picker.help)",
+                format!(
+                    "c:8:7: keymap.normal.Z: unknown action `picker.nothing` (known: {})",
+                    NamedAction::ALL
+                        .iter()
+                        .map(|a| a.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+                .as_str(),
                 "c:9:7: keymap.normal.K: must be keys or a table with `keys` or `action`",
                 "c:10:1: keymap.normal.: the keys to map are empty",
                 "c:14:9: keymap.terminal: unknown mode (expected normal, visual, select, operator, insert, or command)",
@@ -1302,6 +1399,44 @@ colour = true
         let (config, errors) = load(&env, &path).await;
         assert_eq!(config, Config::default());
         assert!(errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_server_one_file_defines_may_be_named_in_the_other() {
+        // Review M5 H-3: the project's file names a server the user's file defines, and the
+        // other way round; only names neither defines are errors, against the file naming
+        // them.
+        let mem = MemoryEnv::new();
+        let path = EnvPath::new("/home/u/c.toml").expect("absolute path");
+        mem.add_file(
+            &path,
+            b"[language_servers.mine]\ncommand = \"my-ls\"\n[languages.go]\nlanguage_servers = [\"theirs\", \"gone\"]\n"
+                .to_vec(),
+        );
+        let env = EnvHandle::new(Arc::new(mem));
+        let text = "[language_servers.theirs]\ncommand = \"their-ls\"\n\
+                    [languages.rust]\nlanguage_servers = [\"mine\", \"nope\"]\n";
+        let project = crate::core::trust::ProjectConfigFile {
+            root: EnvPath::new("/p").expect("absolute path"),
+            path: EnvPath::new("/p/.vied/config.toml").expect("absolute path"),
+            text: text.to_string(),
+            hash: String::new(),
+            commands: Vec::new(),
+        };
+        let (config, errors) = load_with_project(&env, &path, Some(&project)).await;
+        assert_eq!(
+            messages(&errors),
+            [
+                "/home/u/c.toml:1:1: languages.go.language_servers: no language server is named `gone`",
+                "/p/.vied/config.toml:1:1: languages.rust.language_servers: no language server is named `nope`",
+            ]
+        );
+        let names: Vec<&str> = config
+            .lsp
+            .servers_for("rust")
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, ["mine"]);
     }
 
     #[tokio::test]

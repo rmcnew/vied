@@ -428,6 +428,11 @@ pub enum ServiceMessage {
     /// The syntax worker highlighted lines that a frame had no time for
     /// ([`Effect::Highlight`]).
     Highlighted(Box<crate::core::syntax::HighlightResult>),
+    /// News from the LSP service: a server started or stopped, a response, a notification,
+    /// or a request (design §11).
+    Lsp(Box<crate::core::lsp::protocol::LspEvent>),
+    /// The answer to [`Effect::FindProjectConfig`]: the project configuration found, if any.
+    ProjectConfigFound(Option<Box<crate::core::trust::ProjectConfigFile>>),
     /// The answer to [`Effect::LoadTheme`].
     ThemeLoaded {
         /// The theme's name.
@@ -732,6 +737,8 @@ pub struct ConfigUpdate {
     pub presentation: crate::core::presentation::PresentationConfig,
     /// The error formats and output limits of `:grep` and `:make`.
     pub quickfix: crate::core::quickfix::format::QuickfixConfig,
+    /// The language servers.
+    pub lsp: crate::core::lsp::config::LspConfig,
     /// The errors found, as messages.
     pub errors: Vec<String>,
 }
@@ -855,11 +862,30 @@ pub enum Effect {
         /// The directory.
         location: Location,
     },
-    /// Read the configuration file again (`:Config reload`); the answer is
-    /// [`ServiceMessage::ConfigLoaded`].
+    /// Read the configuration file again (`:Config reload`), with the approved project
+    /// configuration over it, if any; the answer is [`ServiceMessage::ConfigLoaded`].
     LoadConfig {
         /// The configuration file.
         path: EnvPath,
+        /// The project configuration the user approved (design §17.1).
+        project: Option<Box<crate::core::trust::ProjectConfigFile>>,
+    },
+    /// Look for a project configuration (`.vied/config.toml`) at or above `dir`; the answer
+    /// is [`ServiceMessage::ProjectConfigFound`].
+    FindProjectConfig {
+        /// Where to start looking.
+        dir: EnvPath,
+    },
+    /// Write the state kept between sessions now, merged with the file's (a trust decision
+    /// was made).
+    SaveState {
+        /// The state.
+        state: Box<crate::core::state::SavedState>,
+        /// The most entries each history keeps ('history').
+        limit: usize,
+        /// A project configuration just approved, of which a copy is kept in the state
+        /// directory's `trust/`, named by its hash (design §17.1).
+        approved: Option<Box<crate::core::trust::ProjectConfigFile>>,
     },
     /// Run a shell command; the answer is [`ServiceMessage::ShellDone`].
     RunShell(Box<ShellJob>),
@@ -938,6 +964,8 @@ pub enum Effect {
     /// Read part of a file and highlight it, for the picker's preview; the answer is
     /// [`ServiceMessage::PickerPreview`].
     PickerPreview(Box<crate::core::picker::PreviewRequest>),
+    /// A command for the LSP service (design §11).
+    Lsp(Box<crate::core::lsp::protocol::LspCommand>),
     /// Shut down and exit.
     Exit(ExitStatus),
 }

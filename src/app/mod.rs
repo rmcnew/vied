@@ -49,6 +49,10 @@ const SERVICE_QUEUE: usize = 256;
 const INPUT_QUEUE: usize = 1024;
 /// How long shutdown waits for a background task.
 const TASK_SHUTDOWN: Duration = Duration::from_secs(1);
+
+/// How long the LSP service may take to stop its servers as vied exits: their `shutdown`
+/// timeout and the kill after it.
+const LSP_SHUTDOWN: Duration = Duration::from_secs(5);
 /// How long shutdown waits for the journal writer to flush or remove recovery data.
 const PERSIST_SHUTDOWN: Duration = Duration::from_secs(3);
 /// How long shutdown waits for the state file to be written: a little longer than the
@@ -292,6 +296,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         shell_output_limit: usize::try_from(config.shell_output_limit).unwrap_or(usize::MAX),
         presentation: config.presentation,
         quickfix: config.quickfix,
+        lsp: config.lsp,
         color_depth: color_depth(&env),
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
@@ -325,6 +330,10 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         persist: persist_config,
         recovery,
         state,
+        path: env
+            .var_os("PATH")
+            .map(|p| crate::lsp::path_dirs(p.as_encoded_bytes()))
+            .unwrap_or_default(),
     };
     let startup = Startup {
         locations,
@@ -536,6 +545,8 @@ struct Services {
     recovery: RecoveryRegistry,
     /// The state file, unless `--clean` was given.
     state: Option<StateStore>,
+    /// The `PATH` directories, where language servers are looked for.
+    path: Vec<EnvPath>,
 }
 
 /// What the editor shows first: the files of the command line, how to arrange them, and the
@@ -564,6 +575,7 @@ async fn run_editor(
         persist: persist_config,
         recovery,
         state,
+        path,
     } = services;
     let cancel = CancellationToken::new();
     let interrupt = Arc::new(AtomicBool::new(false));
@@ -609,6 +621,19 @@ async fn run_editor(
     let state_load = state
         .clone()
         .map(|store| spawn_state_load(store, service_tx.clone(), cancel.child_token()));
+    if state.is_none() {
+        // No state file (`--clean`): no trust decisions are kept, and vied asks again.
+        let _ = service_tx.try_send(ServiceMessage::StateLoaded {
+            state: Box::default(),
+            notice: None,
+        });
+    }
+    let (lsp_service, lsp_task) = crate::lsp::LspService::start(
+        Arc::new(registry.clone()),
+        service_tx.clone(),
+        path,
+        cancel.child_token(),
+    );
     let (search_worker, search_task) = search::SearchWorker::spawn(service_tx.clone());
     let (syntax_worker, syntax_task) = syntax::SyntaxWorker::spawn(service_tx.clone());
     let jobs = jobs::JobRunner::new(registry.clone(), service_tx.clone());
@@ -654,7 +679,11 @@ async fn run_editor(
         .with_search(search_worker)
         .with_syntax(syntax_worker)
         .with_jobs(jobs)
-        .with_background_jobs(background_jobs);
+        .with_background_jobs(background_jobs)
+        .with_lsp(lsp_service);
+    if let Some(store) = state.clone() {
+        dispatcher = dispatcher.with_state(store);
+    }
     if let Some(sender) = clipboard_tx {
         dispatcher = dispatcher.with_clipboard(sender);
     }
@@ -675,6 +704,12 @@ async fn run_editor(
 
     cancel.cancel();
     if let Some(store) = state {
+        if tokio::time::timeout(STATE_SHUTDOWN, dispatcher.finish_state_writes())
+            .await
+            .is_err()
+        {
+            tracing::warn!("the state file's earlier writes did not finish in time");
+        }
         save_state(store, &editor).await;
     }
     // A clean exit removes this session's recovery data; any other keeps it for recovery.
@@ -710,6 +745,10 @@ async fn run_editor(
     {
         tracing::warn!("the jobs did not stop in time");
     }
+    // The LSP service stops its servers (`shutdown`, `exit`, then a kill) once cancelled.
+    if tokio::time::timeout(LSP_SHUTDOWN, lsp_task).await.is_err() {
+        tracing::warn!("the language servers did not stop in time");
+    }
     stop_task("file service", file_service).await;
     stop_task("signals", signals).await;
     // Dropping the dispatcher dropped the worker's slot, which ends it.
@@ -735,22 +774,26 @@ fn spawn_state_load(
             () = cancel.cancelled() => return,
             loaded = read => loaded,
         };
-        let loaded = match loaded {
-            Ok(loaded) => loaded,
+        // The editor is told even when there is nothing to load (the first run, an empty or
+        // unreadable file): trust decisions are known only then, and language servers and
+        // the project's configuration wait for them.
+        let message = match loaded {
+            Ok(loaded) => {
+                if let Some(notice) = &loaded.notice {
+                    tracing::warn!(error = %notice, "the state file was not used as it was");
+                }
+                ServiceMessage::StateLoaded {
+                    state: Box::new(loaded.state),
+                    notice: loaded.notice.map(|notice| format!("vied: {notice}")),
+                }
+            }
             Err(error) => {
                 tracing::warn!(%error, "reading the state file failed");
-                return;
+                ServiceMessage::StateLoaded {
+                    state: Box::default(),
+                    notice: None,
+                }
             }
-        };
-        if let Some(notice) = &loaded.notice {
-            tracing::warn!(error = %notice, "the state file was not used as it was");
-        }
-        if loaded.state.is_empty() && loaded.notice.is_none() {
-            return;
-        }
-        let message = ServiceMessage::StateLoaded {
-            state: Box::new(loaded.state),
-            notice: loaded.notice.map(|notice| format!("vied: {notice}")),
         };
         tokio::select! {
             () = cancel.cancelled() => {}
@@ -775,6 +818,40 @@ async fn save_state(store: StateStore, editor: &Editor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The state the loader reports, after it has finished.
+    async fn loaded_state(
+        dir: &std::path::Path,
+    ) -> Option<(crate::core::state::SavedState, Option<String>)> {
+        let (tx, mut rx) = mpsc::channel(4);
+        let task = spawn_state_load(StateStore::new(dir), tx, CancellationToken::new());
+        task.await.ok()?;
+        match rx.try_recv() {
+            Ok(ServiceMessage::StateLoaded { state, notice }) => Some((*state, notice)),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_editor_is_told_the_state_loaded_on_the_first_run_and_with_an_empty_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Trust decisions are known only once the state has loaded; without the message no
+        // language server could ever start (review M5 C-1).
+        let tmp = tempfile::tempdir()?;
+        let (state, notice) = loaded_state(tmp.path())
+            .await
+            .ok_or("no state was reported")?;
+        assert!(state.is_empty() && notice.is_none());
+        let store = StateStore::new(tmp.path());
+        store.save(&crate::core::state::SavedState::default(), 100)?;
+        assert!(store.path().exists());
+        let (state, notice) = loaded_state(tmp.path())
+            .await
+            .ok_or("no state was reported")?;
+        assert!(state.is_empty(), "{state:?}");
+        assert!(notice.is_none(), "{notice:?}");
+        Ok(())
+    }
 
     #[test]
     fn the_recovery_list_names_files_and_owners_visibly() -> Result<(), Box<dyn std::error::Error>>

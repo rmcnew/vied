@@ -49,6 +49,12 @@ pub enum PickerSource {
     Help,
     /// The entries of the current quickfix list.
     Quickfix,
+    /// The symbols of the workspace, as a language server finds them for the query.
+    Symbols,
+    /// The symbols of the current buffer (`gO`).
+    Outline,
+    /// The code actions a language server offers at the cursor (`gra`).
+    CodeActions,
 }
 
 impl PickerSource {
@@ -61,6 +67,7 @@ impl PickerSource {
         Self::Commands,
         Self::Help,
         Self::Quickfix,
+        Self::Symbols,
     ];
 
     /// The name `:Pick` takes.
@@ -74,6 +81,9 @@ impl PickerSource {
             Self::Commands => "commands",
             Self::Help => "help",
             Self::Quickfix => "quickfix",
+            Self::Symbols => "symbols",
+            Self::Outline => "outline",
+            Self::CodeActions => "code actions",
         }
     }
 
@@ -85,7 +95,8 @@ impl PickerSource {
     /// use vied::core::picker::PickerSource;
     ///
     /// assert_eq!(PickerSource::from_name("grep"), Some(PickerSource::Grep));
-    /// assert_eq!(PickerSource::from_name("symbols"), None);
+    /// assert_eq!(PickerSource::from_name("symbols"), Some(PickerSource::Symbols));
+    /// assert_eq!(PickerSource::from_name("nothing"), None);
     /// ```
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
@@ -103,6 +114,9 @@ impl PickerSource {
             Self::Commands => "Commands",
             Self::Help => "Help",
             Self::Quickfix => "Quickfix",
+            Self::Symbols => "Workspace symbols",
+            Self::Outline => "Symbols",
+            Self::CodeActions => "Code actions",
         }
     }
 }
@@ -145,6 +159,8 @@ pub enum PickTarget {
         /// Its line, if it has one.
         line: Option<usize>,
     },
+    /// Runs entry `index` (from 0) of the editor's list of code actions.
+    CodeAction(usize),
 }
 
 impl PickTarget {

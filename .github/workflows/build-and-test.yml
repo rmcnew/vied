@@ -126,3 +126,44 @@ jobs:
 
       - name: Check that contracts are compiled out of release builds (design D34)
         run: cargo test --release --locked --test release_contracts
+
+  # The tests against real language servers are ignored in the default suite (plan A8, M5.8);
+  # this job installs rust-analyzer, clangd, and gopls and runs them.
+  lsp-servers:
+    name: Language server integration tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-analyzer, rust-src
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install clangd
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clangd
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install gopls
+        run: |
+          go install golang.org/x/tools/gopls@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Show the language servers
+        run: |
+          rust-analyzer --version
+          clangd --version | head -n 1
+          gopls version | head -n 1
+
+      - name: Run the language server tests
+        run: cargo test --locked --all-features --test lsp_servers -- --ignored

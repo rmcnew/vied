@@ -6,7 +6,7 @@
 //! |--------|-------|----------|
 //! | [`core`] | core | Pure, synchronous editor logic: text, editing engine, ex commands, options |
 //! | [`ui`] | ui | Terminal lifecycle, input decoding, rendering |
-//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`], [`picker`] | services | Environments, file loading, configuration, the system clipboard, crash recovery, the fuzzy finder's matching |
+//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`], [`picker`], [`lsp`] | services | Environments, file loading, configuration, the system clipboard, crash recovery, the fuzzy finder's matching, language servers |
 //! | [`app`] | app | Startup, the event loop, effect dispatch, shutdown |
 //!
 //! The core performs no I/O and never waits; the UI never talks to services; services never
@@ -17,7 +17,7 @@
 //! | Crate | Purpose |
 //! |-------|---------|
 //! | `arboard` | The system clipboard (`"+` and `"*`) |
-//! | `blake3` | Content hashes in file fingerprints (design D37), names and checksums of recovery data |
+//! | `blake3` | Content hashes in file fingerprints (design D37), names and checksums of recovery data, and the hash of an approved project configuration (design D29) |
 //! | `bytes` | Chunks of file data in environment streams |
 //! | `clap` | Command-line arguments |
 //! | `contracts` | Design by Contract at module boundaries (checked in debug and test builds) |
@@ -25,8 +25,9 @@
 //! | `encoding_rs` | UTF-16 and other encodings of files (design §5.6) |
 //! | `fancy-regex` | Perl-compatible patterns for search, `:s`, `:g`, and `:sort` (design §7.4), and the error formats that read the output of `:grep` and `:make` (design §15) |
 //! | `futures` | Boxed futures and streams for the `Environment` trait |
-//! | `ignore` | `.gitignore` rules in the file tree, and the picker's walk of local files (design §14) |
-//! | `notify` | Watching open local files for changes made by other programs |
+//! | `ignore` | `.gitignore` rules in the file tree, the picker's walk of local files (design §14), and the directories and glob patterns of language servers' file watches |
+//! | `lsp-types` | The types of the Language Server Protocol, which vied's own JSON-RPC transport carries (design §11.2, D19) |
+//! | `notify` | Watching open local files for changes made by other programs, and the files language servers register to be told about |
 //! | `nucleo` | Fuzzy matching for the picker, on a small thread pool of its own (design D21) |
 //! | `ratatui` | Terminal UI |
 //! | `ropey` | The rope that stores buffer text |
@@ -48,6 +49,7 @@ pub mod core;
 pub mod env;
 mod error;
 pub mod files;
+pub mod lsp;
 pub mod persist;
 pub mod picker;
 #[cfg(any(test, feature = "test-util"))]

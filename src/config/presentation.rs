@@ -43,6 +43,8 @@ const LANGUAGE_FIELDS: &[&str] = &[
     "softtabstop",
     "expandtab",
     "textwidth",
+    "language_servers",
+    "format_on_save",
 ];
 
 /// The fields of a table, with their positions.
@@ -249,6 +251,17 @@ fn language(name: String, path: &str, fields: &Fields) -> Result<LanguageConfig,
         expandtab,
         textwidth: number("textwidth", 0)?,
     };
+    let language_servers = match fields.get("language_servers") {
+        Some(_) => Some(list("language_servers")?),
+        None => None,
+    };
+    let format_on_save = match fields.get("format_on_save") {
+        Some(value) => match value.get_ref() {
+            toml::Value::Boolean(b) => Some(*b),
+            _ => return Err(error(value, "format_on_save", "must be true or false")),
+        },
+        None => None,
+    };
     Ok(LanguageConfig {
         name,
         grammar,
@@ -260,6 +273,8 @@ fn language(name: String, path: &str, fields: &Fields) -> Result<LanguageConfig,
         block_comment,
         indentation,
         injections,
+        language_servers,
+        format_on_save,
     })
 }
 
@@ -413,7 +428,7 @@ pub(super) fn parse_status_line(
 #[cfg(test)]
 mod tests {
     use crate::config::parse;
-    use crate::core::presentation::StatusComponent;
+    use crate::core::presentation::{StatusComponent, StatusLineLayout};
     use crate::core::syntax::{Grammar, Injections};
     use crate::core::theme::{Color, Style};
 
@@ -493,7 +508,11 @@ right = ["clock"]
             p.status_line.left,
             vec![StatusComponent::File, StatusComponent::Flags]
         );
-        assert_eq!(p.status_line.right.len(), 3, "the default stays");
+        assert_eq!(
+            p.status_line.right,
+            StatusLineLayout::default().right,
+            "the default stays"
+        );
         let messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
         assert_eq!(messages.len(), 3, "{messages:?}");
         assert!(messages[0].contains("syntax.max_line_length: must be between 1"));
