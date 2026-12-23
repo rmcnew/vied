@@ -164,7 +164,7 @@ on purpose, and the Vim features it does not have.
   'grepformat' option and no `%f`-style format; a message on several lines uses a
   continuation pattern.
 - ['grepprg'](#) is `rg --vimgrep --smart-case` by default, and with that default vied runs
-  `grep -rnI` where `rg` is not installed. 'grepprg' and ['makeprg'](#) are global options.
+  `grep -rnIH` where `rg` is not installed. 'grepprg' and ['makeprg'](#) are global options.
   There is no 'shellpipe' or 'makeef': vied reads the output itself, and keeps it in the
   job's buffer ([:Job-view](#)).
 - The output of `:grep` and `:make` has a size limit, and the command runs in a process group

@@ -228,7 +228,7 @@ then replaces only the first.
 string (default `rg --vimgrep --smart-case`), global
 
 The program [`:grep`](#) runs, through ['shell'](#); `$*` stands for the arguments, which
-otherwise go at the end. With the default, vied runs `grep -rnI` where `rg` is not installed.
+otherwise go at the end. With the default, vied runs `grep -rnIH` where `rg` is not installed.
 The configuration can set it in `[grep] program` ([config-grep](#)).
 
 ### helpheight {#'helpheight'} {#'hh'}

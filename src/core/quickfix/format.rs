@@ -85,7 +85,7 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
 /// The formats `:grep` uses unless `[grep] error_formats` says otherwise.
 pub const DEFAULT_GREP_FORMATS: &[&str] = &["vimgrep", "grep"];
 
-/// The formats `:grep` uses when it runs `grep -rnI -D skip` because `rg` cannot run.
+/// The formats `:grep` uses when it runs `grep -rnIH -D skip` because `rg` cannot run.
 pub const FALLBACK_GREP_FORMATS: &[&str] = &["grep"];
 
 /// The formats `:make` uses unless `[make] error_formats` says otherwise.
@@ -302,7 +302,7 @@ impl Default for QuickfixConfig {
 }
 
 impl QuickfixConfig {
-    /// The formats `:grep` uses when it falls back to `grep -rnI -D skip`.
+    /// The formats `:grep` uses when it falls back to `grep -rnIH -D skip`.
     #[must_use]
     pub fn fallback_grep_formats() -> Arc<[ErrorFormat]> {
         builtins(FALLBACK_GREP_FORMATS)

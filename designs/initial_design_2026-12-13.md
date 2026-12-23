@@ -1812,7 +1812,7 @@ or tab; `<C-q>` sends all results to the quickfix list.
   quickfix buffer does ('bufhidden' "hide"), and an unloaded list buffer is filled again when
   it is shown. `CTRL-W T` moves a window's location list with it.
 - **`:grep`** runs `grepprg` in the current environment. Default: `rg --vimgrep --smart-case`;
-  with that default, where `rg` cannot be started, `grep -rnI -D skip` with the same
+  with that default, where `rg` cannot be started, `grep -rnIH -D skip` with the same
   arguments, and `.` when they name no file (the options that take a value and a pattern
   given with `-e` or `-f` are counted as such). Whether `rg` runs is checked once per
   environment.

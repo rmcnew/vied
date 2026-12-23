@@ -842,7 +842,9 @@ AI providers. Treat every boundary as hostile.
   change. Test-only hooks in the binary, such as `:DebugPanic`, exist only with the `test-util`
   feature and run only when `VIED_TEST_HOOKS=1` is set. The harness also sets
   `XDG_RUNTIME_DIR`, because test files under the system's temporary directory are on the
-  persistence skip list. Crash-recovery tests kill vied (SIGKILL, SIGTERM, SIGHUP), restart it
+  persistence skip list. A test can give vied a `PATH` of its own (`Vied::start_with_path`),
+  so that the fallback for a program that is not installed (`grep` for `rg`) runs on every
+  machine, not only on those without the program. Crash-recovery tests kill vied (SIGKILL, SIGTERM, SIGHUP), restart it
   on the same home, and recover; they wait for the recovery data by replaying it with
   `vied::persist::format`. Esc goes to the terminal alone, because Esc followed by a key in the
   same read is decoded as Alt and that key.

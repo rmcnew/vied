@@ -1525,7 +1525,7 @@ change it:
   environment's `spawn`: `{shell} -c ({command}) 2>&1` in a process group of its own, with
   standard input closed. The output reaches the core in whole lines (`JobOutput`); past the
   limit, or at `:Job stop`, the process group is killed. With the default 'grepprg', vied tries
-  to start `rg`, and where it cannot runs `grep -rnI -D skip` with the `grep` format instead.
+  to start `rg`, and where it cannot runs `grep -rnIH -D skip` with the `grep` format instead.
 - While a job runs, its output goes to a `[Job N]` buffer that the list's window shows at the
   bottom of the screen; `<C-c>` there stops it. When it ends with valid entries, the window
   shows the list, as `:cwindow` would; without them, it keeps the output. vied goes to the
@@ -1556,9 +1556,12 @@ change it:
     once when stopped, even while the editor takes no output. Error formats read the first 64
     KiB of a line (`format::MAX_PARSED_LINE`), and the `[Job N]` buffer keeps the whole line (a
     deviation agreed with the user). The editor waits for the jobs' tasks as it exits.
-  - The `grep` fallback is `grep -rnI -D skip`, adding `.` only when the arguments name no
+  - The `grep` fallback is `grep -rnIH -D skip`, adding `.` only when the arguments name no
     file (it knows the options that take a value, `-e`, `-f`, and `--`); whether `rg` runs is
-    checked once per environment, and a stop during the check ends the job at once.
+    checked once per environment, and a stop during the check ends the job at once. `-H`
+    came from CI, which has no `rg`: `grep` names no file when it searches one, so
+    `:grep zebra f.txt` found nothing. A pseudo-terminal test now runs the fallback with a
+    `PATH` that has no `rg`.
   - `:grepadd` that makes a list goes to its first valid entry, and one that adds to a list
     keeps its current entry, as Vim 9.1 does (checked with `vim -es`).
   - `<C-q>` from `:Pick quickfix` copies the entries whole (`PickTarget::Entry` carries the
@@ -1608,7 +1611,7 @@ Vim through `setqflist()`.
 *Design:* §15, §10.5. *Gap:* G6.
 
 - `:gr[ep]` and `:lgr[ep]` with `grepprg` (default `rg --vimgrep --smart-case` when `rg` exists
-  in the environment, else `grep -rnI -D skip`); `:mak[e]` and `:lmak[e]` with `makeprg`. They run
+  in the environment, else `grep -rnIH -D skip`); `:mak[e]` and `:lmak[e]` with `makeprg`. They run
   through the environment with the M2.10 `jobs` module.
 - Output streams into a job view buffer, up to a byte limit (G28), and is parsed incrementally
   or at the end; jobs are

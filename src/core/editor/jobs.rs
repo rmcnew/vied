@@ -317,7 +317,7 @@ impl Editor {
                 .set_formats(QuickfixConfig::fallback_grep_formats());
             let id = job.id;
             self.info(format!(
-                "[Job {id}] rg is not installed here; running grep -rnI"
+                "[Job {id}] rg is not installed here; running grep -rnIH"
             ));
         }
     }
@@ -646,12 +646,14 @@ fn located(parsed: ParsedEntry, env: EnvId, cwd: Option<&EnvPath>) -> Entry {
     entry
 }
 
-/// The command `:grep` runs where `rg` cannot: `grep -rnI -D skip` with the same
-/// arguments, in the working directory when they name no file or directory. Devices, FIFOs,
-/// and sockets are skipped, as a read of one could wait forever.
+/// The command `:grep` runs where `rg` cannot: `grep -rnIH -D skip` with the same
+/// arguments, in the working directory when they name no file or directory. `-H` names the
+/// file on every line, as the `grep` format needs: without it, `grep` leaves the name out when
+/// it searches one file (`:grep foo main.c`). Devices, FIFOs, and sockets are skipped, as a
+/// read of one could wait forever.
 fn grep_fallback(args: &str) -> String {
     let dir = if grep_names_files(args) { "" } else { " ." };
-    format!("(grep -rnI -D skip {args}{dir}) 2>&1")
+    format!("(grep -rnIH -D skip {args}{dir}) 2>&1")
 }
 
 /// Returns `true` if `grep` arguments name a file or directory to search: an operand besides
@@ -843,7 +845,7 @@ mod tests {
         assert_eq!(job.cwd, EnvPath::new("/test").ok());
         let fallback = job.fallback.expect("the default 'grepprg' has a fallback");
         assert_eq!(fallback.program, "rg");
-        assert_eq!(fallback.command, "(grep -rnI -D skip foo main.c) 2>&1");
+        assert_eq!(fallback.command, "(grep -rnIH -D skip foo main.c) 2>&1");
         // `$*` stands for the arguments.
         let job = started_job(&press(
             &mut editor,
@@ -860,12 +862,15 @@ mod tests {
 
     #[test]
     fn the_fallback_searches_the_working_directory_when_no_path_is_given() {
-        assert_eq!(grep_fallback("foo"), "(grep -rnI -D skip foo .) 2>&1");
+        assert_eq!(grep_fallback("foo"), "(grep -rnIH -D skip foo .) 2>&1");
         assert_eq!(
             grep_fallback("-w 'a b'"),
-            "(grep -rnI -D skip -w 'a b' .) 2>&1"
+            "(grep -rnIH -D skip -w 'a b' .) 2>&1"
         );
-        assert_eq!(grep_fallback("foo src"), "(grep -rnI -D skip foo src) 2>&1");
+        assert_eq!(
+            grep_fallback("foo src"),
+            "(grep -rnIH -D skip foo src) 2>&1"
+        );
     }
 
     #[test]
@@ -1367,7 +1372,7 @@ mod tests {
         assert_eq!(
             message_text(&editor),
             format!(
-                "[Job {}] rg is not installed here; running grep -rnI",
+                "[Job {}] rg is not installed here; running grep -rnIH",
                 job.id
             )
         );

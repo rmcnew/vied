@@ -540,7 +540,7 @@ pub struct JobSpec {
 }
 
 /// A command a job runs instead of its own when a program it needs cannot run: `:grep`
-/// with the default 'grepprg' runs `grep -rnI -D skip` where `rg` is not installed.
+/// with the default 'grepprg' runs `grep -rnIH -D skip` where `rg` is not installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobFallback {
     /// The program whose absence the job checks for, run with `--version`.

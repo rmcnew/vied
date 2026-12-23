@@ -169,10 +169,11 @@ list, it is forgotten, and a `:lgrep` or `:lmake` that fills it is stopped.
 Runs ['grepprg'](#) with `{arguments}` in the background and makes a new list of the places
 its output names. By default 'grepprg' is `rg --vimgrep --smart-case`, so the arguments are
 a pattern and, optionally, files and directories: `:grep -w TODO src`. Where `rg` is not
-installed, and 'grepprg' has its default, vied runs `grep -rnI -D skip` with the same
+installed, and 'grepprg' has its default, vied runs `grep -rnIH -D skip` with the same
 arguments instead, in the working directory when they name only a pattern (a pattern given
 with `-e` or `-f` is not counted as a file, and the value of an option such as `-m 5` is not
-either). Devices and FIFOs are skipped, as reading one could wait forever.
+either). `-H` names the file on every line, also when only one file is searched, and devices
+and FIFOs are skipped, as reading one could wait forever.
 
 #### `:grepa[dd][!] {arguments}` {#:grepadd} {#:grepa}
 
@@ -260,7 +261,7 @@ vied has these formats built in:
 | `python` | Python tracebacks: `File "app.py", line 3, in main`, with the line of code after it |
 | `typescript` | `tsc`: `src/app.ts(3,5): error TS2322: ...` |
 
-`:grep` uses `vimgrep` and `grep`, and the `grep` format alone when it runs `grep -rnI` in
+`:grep` uses `vimgrep` and `grep`, and the `grep` format alone when it runs `grep -rnIH` in
 place of `rg`. `:make` uses `gcc`, `rustc`, `go`, `python`, and `typescript`.
 
 #### Configuration {#config-grep} {#config-make}
