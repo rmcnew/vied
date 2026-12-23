@@ -14,6 +14,7 @@
 //! `[statusline]`.
 
 mod presentation;
+mod quickfix;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -29,6 +30,7 @@ use crate::core::keymap::{
 };
 use crate::core::options::{OptionId, OptionStore, OptionValue, RawOptionValue};
 use crate::core::presentation::{PresentationConfig, ThemeFile};
+use crate::core::quickfix::format::QuickfixConfig;
 use crate::core::search::{DEFAULT_CACHE_LIMIT, DEFAULT_LOOKAHEAD};
 use crate::env::{EnvErrorKind, EnvHandle, EnvPath};
 use crate::files::{DEFAULT_HASH_LIMIT, DEFAULT_MAX_FILE_SIZE, MIB};
@@ -132,6 +134,8 @@ pub struct Config {
     /// Languages, syntax limits, the theme, and the status line (`[languages.<name>]`,
     /// `[syntax]`, `[theme]`, `[statusline]`).
     pub presentation: PresentationConfig,
+    /// The error formats and output limits of `:grep` and `:make` (`[grep]`, `[make]`).
+    pub quickfix: QuickfixConfig,
 }
 
 impl Default for Config {
@@ -150,6 +154,7 @@ impl Default for Config {
             search_lookahead: DEFAULT_LOOKAHEAD as u64,
             shell_output_limit: DEFAULT_OUTPUT_LIMIT as u64,
             presentation: PresentationConfig::default(),
+            quickfix: QuickfixConfig::default(),
         }
     }
 }
@@ -349,10 +354,12 @@ struct ShellOnly {
 const KNOWN_KEYS: &[&str] = &[
     "editor",
     "files",
+    "grep",
     "keymap",
     "languages",
     "leader",
     "log",
+    "make",
     "persist",
     "search",
     "shell",
@@ -669,6 +676,15 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
         }
     }
 
+    if top.contains_key("grep") || top.contains_key("make") {
+        let jobs = quickfix::parse_jobs(text, &invalid, &mut errors);
+        config.quickfix = jobs.quickfix;
+        for (id, value) in jobs.options {
+            config.editor_options.push((id, value.clone()));
+            let _ = config.options.set_global(id, value);
+        }
+    }
+
     if top.contains_key("languages") {
         presentation::parse_languages(text, &invalid, &mut config.presentation, &mut errors);
     }
@@ -938,6 +954,157 @@ mod tests {
         );
         let (_, errors) = parse("[search]\nlimit = 1\n", "c");
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn grep_and_make_sections_set_programs_formats_and_limits() {
+        // Plan M4.2 (design D30, gap G7): regex formats in place of 'errorformat'.
+        let text = r#"
+[grep]
+program = "git grep -n $*"
+error_formats = ["grep"]
+output_limit_mib = 2
+
+[make]
+program = "cargo build"
+error_formats = ["mine", "rustc"]
+
+[[make.custom_formats]]
+name = "mine"
+pattern = '^(?<file>\S+) line (?<line>\d+): (?<message>.*)$'
+continuation = '^\s+(?<message>.+)$'
+"#;
+        let (config, errors) = parse(text, "c");
+        assert!(errors.is_empty(), "{errors:?}");
+        let ctx = OptionContext::default();
+        assert_eq!(
+            config.options.get(OptionId::GrepPrg, ctx),
+            OptionValue::String("git grep -n $*".into())
+        );
+        assert_eq!(
+            config.options.get(OptionId::MakePrg, ctx),
+            OptionValue::String("cargo build".into())
+        );
+        assert!(
+            config
+                .editor_options
+                .iter()
+                .any(|(id, _)| *id == OptionId::MakePrg),
+            ":Config reload sets the programs too"
+        );
+        let names = |formats: &[crate::core::quickfix::format::ErrorFormat]| {
+            formats
+                .iter()
+                .map(|f| f.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&config.quickfix.grep_formats), ["grep"]);
+        assert_eq!(names(&config.quickfix.make_formats), ["mine", "rustc"]);
+        assert_eq!(config.quickfix.grep_limit, 2 << 20);
+        assert_eq!(
+            config.quickfix.make_limit,
+            crate::core::quickfix::format::DEFAULT_JOB_OUTPUT_LIMIT
+        );
+    }
+
+    #[test]
+    fn each_section_uses_its_own_custom_format_of_a_name_both_define() {
+        // Review finding M-6: `[make]` used the `[grep]` format of the same name.
+        let text = r#"
+[grep]
+error_formats = ["mine"]
+
+[[grep.custom_formats]]
+name = "mine"
+pattern = '^grep (?<file>\S+):(?<line>\d+): (?<message>.*)$'
+
+[[grep.custom_formats]]
+name = "shared"
+pattern = '^shared (?<file>\S+):(?<line>\d+): (?<message>.*)$'
+
+[make]
+error_formats = ["mine", "shared"]
+
+[[make.custom_formats]]
+name = "mine"
+pattern = '^make (?<file>\S+):(?<line>\d+): (?<message>.*)$'
+"#;
+        let (config, errors) = parse(text, "c");
+        assert!(errors.is_empty(), "{errors:?}");
+        let recognizes = |formats, line: &str| {
+            let mut parser = crate::core::quickfix::format::OutputParser::new(formats);
+            let mut entries = parser.line(line);
+            entries.extend(parser.finish());
+            entries.iter().any(|e| e.entry.valid)
+        };
+        let grep = &config.quickfix.grep_formats;
+        let make = &config.quickfix.make_formats;
+        assert!(recognizes(Arc::clone(grep), "grep a.c:1: x"));
+        assert!(!recognizes(Arc::clone(grep), "make a.c:1: x"));
+        assert!(recognizes(Arc::clone(make), "make a.c:1: x"));
+        assert!(!recognizes(Arc::clone(make), "grep a.c:1: x"));
+        assert!(
+            recognizes(Arc::clone(make), "shared a.c:1: x"),
+            "a format of the other section can be named"
+        );
+    }
+
+    #[test]
+    fn bad_error_formats_are_reported_with_where_they_are() {
+        let text = r#"
+[grep]
+error_formats = ["vimgrep", "nope"]
+output_limit_mib = 0
+
+[[grep.custom_formats]]
+name = "bad"
+pattern = '(?<file>\h+)'
+
+[[grep.custom_formats]]
+name = "odd"
+pattern = '(?<file>.+):(?<lnum>\d+)'
+
+[make]
+colour = true
+"#;
+        let (config, errors) = parse(text, "c");
+        assert_eq!(
+            config.quickfix.grep_formats.len(),
+            crate::core::quickfix::format::DEFAULT_GREP_FORMATS.len(),
+            "the default formats stay"
+        );
+        let messages = messages(&errors);
+        assert_eq!(messages.len(), 5, "{messages:?}");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("c:8:11: grep.custom_formats: ") && m.contains("\\h")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("c:12:11: grep.custom_formats: ") && m.contains("lnum")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("c:3:17: grep.error_formats: ") && m.contains("nope")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m == "c:4:20: grep.output_limit_mib: must be between 1 and 65536"),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("make: unknown field `colour`")),
+            "{messages:?}"
+        );
     }
 
     #[test]

@@ -7,8 +7,22 @@
 //! new lines have none. The changes of the whole command form one undo step, messages wait
 //! until it ends, and it stops at the first error.
 //!
-//! A command that waits for an answer (`:s///c`) or for the system clipboard pauses `:g`,
-//! which goes on once the command has finished.
+//! A command that waits for an answer (`:s///c`), for the system clipboard, for a shell
+//! command (a filter), for a job (`:grep`), or for a `:cdo` that waits for a file pauses
+//! `:g`, which goes on once the command has finished.
+//!
+//! # Commands that run commands
+//!
+//! `:g`, `:normal`, and `:cdo` run other commands, and each can run inside another, as in
+//! Vim. Vim runs them to the end before it takes the next key; vied cannot, because reading
+//! a file, writing one, running a job, and reading the system clipboard are done by the app
+//! and answered later. So each running command is kept as a frame, numbered in the order
+//! started (`frame_seq`): the innermost is the one with the highest number. When a command
+//! waits, every frame stops where it is: `:g` before its next line, `:normal` with the keys
+//! not run yet, `:cdo` before its next entry. Typed keys wait with them, except while a
+//! question waits for its answer. When the wait ends, `resume_commands` goes on with the
+//! innermost frame, then the one outside it once it ends, and so on. A frame whose code is
+//! running further up the stack (`executing`) is left to that code.
 
 use std::collections::VecDeque;
 
@@ -27,9 +41,13 @@ use crate::core::keymap::KeyInput;
 /// The deepest nesting of `:normal` commands (E192).
 pub const MAX_NORMAL_DEPTH: usize = 100;
 
-/// A `:normal` that is running its keys, or waits for the clipboard in them.
+/// A `:normal` that is running its keys, or waits in them.
 #[derive(Debug, Clone)]
 pub(super) struct NormalRun {
+    /// Its number among the commands that run commands (see the module documentation).
+    seq: u64,
+    /// Its code is running.
+    executing: bool,
     keys: Vec<KeyInput>,
     remap: bool,
     /// The lines of the range still to come, `next..=last` (1-based), or `None` without a
@@ -37,13 +55,17 @@ pub(super) struct NormalRun {
     lines: Option<(usize, usize)>,
     /// The keys run once without a range.
     ran: bool,
-    /// The keys of the current line not run yet: a command waits for the clipboard.
+    /// The keys of the current line not run yet: a command waits.
     rest: VecDeque<Stuffed>,
 }
 
 /// A `:g` that is running its command.
 #[derive(Debug, Clone)]
 pub(super) struct GlobalRun {
+    /// Its number among the commands that run commands (see the module documentation).
+    seq: u64,
+    /// Its code is running.
+    executing: bool,
     buffer: BufferId,
     /// The marked lines not visited yet, in ascending order, each stored as its line minus
     /// `offset`: a change before all of them moves them by changing `offset` alone, so that
@@ -262,7 +284,10 @@ impl Editor {
         }
         self.set_pcmark();
         self.search.totals = super::substitute::SubTotals::default();
+        let seq = self.next_frame_seq();
         self.global = Some(Box::new(GlobalRun {
+            seq,
+            executing: false,
             buffer: id,
             marks: lines.into_iter().map(LineIdx::get).collect(),
             offset: 0,
@@ -275,14 +300,26 @@ impl Editor {
     }
 
     /// Runs the command of `:g` on the marked lines, until none is left, a command fails, or
-    /// one waits for an answer or for the clipboard; in that case it goes on once the
-    /// command has finished.
+    /// one waits; in that case it goes on once the command has finished.
     pub(super) fn continue_global(&mut self) {
+        let Some(seq) = self.global.as_mut().map(|run| {
+            run.executing = true;
+            run.seq
+        }) else {
+            return;
+        };
+        self.run_global_lines(seq);
+        if let Some(run) = self.global.as_mut().filter(|run| run.seq == seq) {
+            run.executing = false;
+        }
+    }
+
+    fn run_global_lines(&mut self, seq: u64) {
         loop {
-            if self.global.is_none() {
+            if self.global.as_ref().is_none_or(|run| run.seq != seq) {
                 return;
             }
-            if self.confirm.is_some() || self.prompt.is_some() || self.clipboard_wait.is_some() {
+            if self.frames_wait() || self.innermost_frame().is_some_and(|f| f.seq != seq) {
                 return;
             }
             if self.failed || self.exit.is_some() {
@@ -370,7 +407,10 @@ impl Editor {
             self.error("E192: Recursive use of :normal too deep");
             return;
         }
+        let seq = self.next_frame_seq();
         self.normal_runs.push(NormalRun {
+            seq,
+            executing: false,
             keys: decode_keys(args),
             // `:normal!` does not use mappings.
             remap: !call.command.bang,
@@ -378,23 +418,47 @@ impl Editor {
             ran: false,
             rest: VecDeque::new(),
         });
-        self.continue_normal(self.normal_runs.len() - 1);
+        self.continue_normal();
     }
 
-    /// Runs the `:normal` commands from the `base`th of the stack on, the innermost first,
-    /// until they have run on every line of their range or one waits for the clipboard;
-    /// then they go on once the text has come (finding M-5), with the keys of the line
-    /// that waited, before any key queued after the command. A failure inside `:normal`
-    /// ends its own keys, not the command.
-    pub(super) fn continue_normal(&mut self, base: usize) {
-        while self.normal_runs.len() > base && self.clipboard_wait.is_none() {
-            let top = self.normal_runs.len() - 1;
+    /// Runs the innermost `:normal` command until it has run on every line of its range or
+    /// a command in it waits (for the clipboard, a file, or a job); then it goes on once the
+    /// wait is over (finding M-5), with the keys of the line that waited, before any key
+    /// queued after the command. A failure inside `:normal` ends its own keys, not the
+    /// command.
+    pub(super) fn continue_normal(&mut self) {
+        let Some(seq) = self.normal_runs.last_mut().map(|run| {
+            run.executing = true;
+            run.seq
+        }) else {
+            return;
+        };
+        self.run_normal_lines(seq);
+        if let Some(run) = self.normal_runs.iter_mut().find(|run| run.seq == seq) {
+            run.executing = false;
+        }
+    }
+
+    fn run_normal_lines(&mut self, seq: u64) {
+        loop {
+            if self.normal_blocked() || self.innermost_frame().is_some_and(|f| f.seq != seq) {
+                return;
+            }
+            let Some(top) = self.normal_runs.iter().rposition(|run| run.seq == seq) else {
+                return;
+            };
             let ranged = self.normal_runs.get(top).is_some_and(|r| r.lines.is_some());
             let stop = self.exit.is_some() || (ranged && self.take_interrupt());
             let depth = self.typeahead.depth;
+            // A command that waited failed: as an error does in Vim, it drops the keys of
+            // its line that are left, and the next line goes on.
+            let failed = std::mem::take(&mut self.failed);
             let Some(run) = self.normal_runs.get_mut(top) else {
                 return;
             };
+            if failed {
+                run.rest.clear();
+            }
             let (queued, line) = if !run.rest.is_empty() {
                 (std::mem::take(&mut run.rest), None)
             } else {
@@ -410,8 +474,8 @@ impl Editor {
                 };
                 run.ran = true;
                 let Some(line) = line else {
-                    self.normal_runs.pop();
-                    continue;
+                    self.normal_runs.remove(top);
+                    return;
                 };
                 (queue_keys(&run.keys, depth, run.remap), line)
             };
@@ -423,8 +487,8 @@ impl Editor {
             }
             let rest = self.run_queued_now(queued);
             self.failed = false;
-            if self.clipboard_wait.is_some() {
-                if let Some(run) = self.normal_runs.get_mut(top) {
+            if self.exit.is_none() && self.normal_blocked() {
+                if let Some(run) = self.normal_runs.iter_mut().find(|run| run.seq == seq) {
                     run.rest = rest;
                 }
                 return;
@@ -434,19 +498,321 @@ impl Editor {
         }
     }
 
-    /// Drops the `:normal` commands that wait for the clipboard (`CTRL-C`).
-    pub(super) fn abandon_normal(&mut self) {
-        self.normal_runs.clear();
+    // ---------------------------------------------------------------------------------------
+    // Commands that run commands (see the module documentation).
+    // ---------------------------------------------------------------------------------------
+
+    /// Numbers a new `:g`, `:normal`, `:cdo`, or rest of a line.
+    pub(super) fn next_frame_seq(&mut self) -> u64 {
+        self.frame_seq = self.frame_seq.wrapping_add(1);
+        self.frame_seq
     }
+
+    /// The innermost `:g`, `:normal`, or `:cdo` that runs: the one started last.
+    pub(super) fn innermost_frame(&self) -> Option<Frame> {
+        let global = self.global.as_deref().map(|run| Frame {
+            kind: FrameKind::Global,
+            seq: run.seq,
+            executing: run.executing,
+        });
+        let normal = self.normal_runs.last().map(|run| Frame {
+            kind: FrameKind::Normal,
+            seq: run.seq,
+            executing: run.executing,
+        });
+        let list = self.list_runs.last().map(|run| Frame {
+            kind: FrameKind::List,
+            seq: run.seq,
+            executing: run.executing,
+        });
+        let line = self.line_runs.last().map(|run| Frame {
+            kind: FrameKind::Line,
+            seq: run.seq,
+            executing: false,
+        });
+        [global, normal, list, line]
+            .into_iter()
+            .flatten()
+            .max_by_key(|frame| frame.seq)
+    }
+
+    /// Returns `true` while a `:g`, `:normal`, `:cdo`, or rest of a line runs.
+    pub(super) fn in_frame(&self) -> bool {
+        self.global.is_some()
+            || self.normal_depth > 0
+            || !self.normal_runs.is_empty()
+            || !self.list_runs.is_empty()
+            || !self.line_runs.is_empty()
+    }
+
+    /// Returns `true` while a command waits for something other than the next command: an
+    /// answer, the clipboard, a shell command, or a job.
+    pub(super) fn command_waits(&self) -> bool {
+        self.prompt.is_some()
+            || self.confirm.is_some()
+            || self.clipboard_wait.is_some()
+            || self.shell_running()
+            || self.waiting_job.is_some()
+    }
+
+    /// Returns `true` while the commands of a frame cannot go on: a command waits
+    /// ([`Editor::command_waits`]), or a file is being written, or the window's file read.
+    /// Vim does both before it runs the next command.
+    pub(super) fn frames_wait(&self) -> bool {
+        self.command_waits() || self.pending_write.is_some() || self.reading_window_file()
+    }
+
+    /// Returns `true` while commands that run commands wait for a job, a write, or a read:
+    /// typed keys wait with them.
+    pub(super) fn commands_hold_input(&self) -> bool {
+        self.waiting_job.is_some()
+            || self.list_run_waiting()
+            || (self.in_frame() && (self.pending_write.is_some() || self.reading_window_file()))
+    }
+
+    /// Returns `true` while the keys of a `:normal` must wait: a command in them waits for
+    /// the clipboard, a shell command, a job, a write, or a read. A question does not stop
+    /// them: the keys that follow answer it, as in Vim.
+    pub(super) fn normal_blocked(&self) -> bool {
+        self.clipboard_wait.is_some() || self.shell_running() || self.commands_hold_input()
+    }
+
+    /// Goes on with the `:g`, `:normal`, `:cdo`, and rests of lines that waited, the
+    /// innermost first, until one waits again or none is left.
+    pub(super) fn resume_commands(&mut self) {
+        while self.exit.is_none() && !self.frames_wait() {
+            let Some(frame) = self.innermost_frame() else {
+                return;
+            };
+            if frame.executing {
+                return;
+            }
+            match frame.kind {
+                FrameKind::Global => self.continue_global(),
+                FrameKind::Normal => self.continue_normal(),
+                FrameKind::List => self.continue_list_run(),
+                FrameKind::Line => self.continue_line(),
+            }
+            if self.innermost_frame().is_some_and(|f| f.seq == frame.seq) {
+                return;
+            }
+        }
+    }
+
+    /// After a wait that ended outside a key: a command that failed ends the macro or
+    /// mapping that ran it, and the keys typed meanwhile run.
+    pub(super) fn after_commands_resumed(&mut self) {
+        if self.failed && self.typeahead.has_stuffed() {
+            self.typeahead.clear_stuffed();
+            self.parser.reset();
+        }
+        if !self.holds_input() {
+            self.run_typeahead();
+        }
+    }
+
+    /// Runs the rest of the innermost line whose command waited, unless that command
+    /// failed: an error ends the line, as in Vim.
+    fn continue_line(&mut self) {
+        let Some(run) = self.line_runs.pop() else {
+            return;
+        };
+        if !self.failed {
+            self.run_ex(&run.rest);
+        }
+    }
+
+    /// After a command of a line ran: if it started a write, a read of the window's file, a
+    /// job, or commands that wait, the rest of the line waits for them as a frame, and the
+    /// job is one that commands wait for. Returns `true` if it does.
+    pub(super) fn line_waits(&mut self, before: LineMarks, rest: &str) -> bool {
+        let job = self.started_job.take();
+        let waits = (!before.writing && self.pending_write.is_some())
+            || (!before.reading && self.reading_window_file())
+            || job.is_some()
+            || self.shell_running()
+            || self.innermost_frame().is_some_and(|f| f.seq > before.seq);
+        if !waits {
+            return false;
+        }
+        if self.waiting_job.is_none() {
+            self.waiting_job = job;
+        }
+        let seq = self.next_frame_seq();
+        self.line_runs.push(LineRun {
+            seq,
+            rest: rest.to_string(),
+        });
+        true
+    }
+
+    /// What may start while a command of a line runs, before it runs (see
+    /// [`Editor::line_waits`]).
+    pub(super) fn line_marks(&mut self) -> LineMarks {
+        self.started_job = None;
+        LineMarks {
+            writing: self.pending_write.is_some(),
+            reading: self.reading_window_file(),
+            seq: self.frame_seq,
+        }
+    }
+
+    /// Drops every `:g`, `:normal`, `:cdo`, and rest of a line that runs (`CTRL-C`).
+    pub(super) fn abandon_commands(&mut self) {
+        self.list_runs.clear();
+        self.normal_runs.clear();
+        self.line_runs.clear();
+        if self.global.is_some() {
+            self.search.totals.interrupted = true;
+            self.end_global();
+        }
+    }
+
+    /// A typed `CTRL-C` that a command read as an answer (at an `:s///c` question or after
+    /// `:!`) ends every `:g`, `:normal`, and `:cdo` that runs, as Vim's `got_int` does.
+    pub(super) fn interrupt_frames(&mut self) {
+        if self.in_frame() {
+            let global = self.global.is_some();
+            self.abandon_commands();
+            if !global {
+                // `:g` says so as it ends.
+                self.error("Interrupted");
+            }
+        }
+    }
+
+    /// `CTRL-C` while commands wait for a job, a file, or a write: the job is stopped, the
+    /// commands are dropped, and so are the keys typed meanwhile.
+    pub(super) fn interrupt_commands(&mut self) {
+        if let Some(id) = self.waiting_job.take() {
+            self.stop_waited_job(id);
+        }
+        self.abandon_commands();
+        self.typeahead.clear();
+        self.parser.reset();
+        self.info("Interrupted");
+    }
+}
+
+/// What kind of command a frame is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrameKind {
+    Global,
+    Normal,
+    List,
+    /// The rest of a command line.
+    Line,
+}
+
+/// The rest of a command line, after `|`, whose command waits for a write, a read, a job,
+/// or commands that wait: Vim runs the next command only once the one before has finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LineRun {
+    /// Its number among the frames (see the module documentation).
+    seq: u64,
+    rest: String,
+}
+
+/// What was going on before a command of a line ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LineMarks {
+    writing: bool,
+    reading: bool,
+    seq: u64,
+}
+
+/// A `:g`, `:normal`, or `:cdo` that runs (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Frame {
+    pub(super) kind: FrameKind,
+    pub(super) seq: u64,
+    pub(super) executing: bool,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{editor_with, keys};
+    use super::super::tests::{editor_with, keys, message_text};
     use super::*;
-    use crate::core::editor::{ClipboardAccess, EditorConfig};
-    use crate::core::event::{ClipboardSelection, ClipboardText, Event, ServiceMessage};
+    use crate::core::buffer::Fingerprint;
+    use crate::core::editor::{ClipboardAccess, EditorConfig, Effect};
+    use crate::core::event::{
+        ClipboardSelection, ClipboardText, Event, ServiceMessage, WriteFailure, WriteRequest,
+        WrittenFile,
+    };
     use crate::core::text::{ByteIdx, Edit, Text, Transaction};
+
+    fn write_request(effects: &[Effect]) -> Option<WriteRequest> {
+        effects.iter().find_map(|e| match e {
+            Effect::WriteFile(request) => Some((**request).clone()),
+            _ => None,
+        })
+    }
+
+    fn written(
+        editor: &mut Editor,
+        request: &WriteRequest,
+        result: Result<WrittenFile, WriteFailure>,
+    ) -> Vec<Effect> {
+        editor.handle(Event::Service(ServiceMessage::FileWritten {
+            buffer: request.buffer,
+            revision: request.revision,
+            location: request.location.clone(),
+            result,
+        }))
+    }
+
+    fn ok_write() -> Result<WrittenFile, WriteFailure> {
+        Ok(WrittenFile {
+            fingerprint: Fingerprint::default(),
+            bytes: 1,
+            created: false,
+            read_only: false,
+        })
+    }
+
+    #[test]
+    fn the_rest_of_a_line_waits_for_a_write() {
+        // Review finding H-1: `:w | q` quit before the write had ended (E37), and the
+        // commands after a write ran while it was being written.
+        let (mut editor, _) = editor_with("a\nb", 80, 24);
+        keys(&mut editor, "x");
+        let effects = keys(&mut editor, ":w | 2s/b/B/ | q<CR>");
+        let request = write_request(&effects).expect("a write");
+        assert_eq!(contents(&editor), "\nb", ":s waits");
+        assert!(
+            editor.holds_input(),
+            "typed keys wait with the rest of the line"
+        );
+        let _ = written(&mut editor, &request, ok_write());
+        assert_eq!(contents(&editor), "\nB", ":s ran once the write had ended");
+        assert!(message_text(&editor).contains("No write since last change"));
+        assert!(
+            editor.exit.is_none(),
+            "the change made after the write stops :q"
+        );
+        // Without a change after the write, the line quits.
+        let (mut editor, _) = editor_with("a\nb", 80, 24);
+        keys(&mut editor, "x");
+        let effects = keys(&mut editor, ":w | q<CR>");
+        let request = write_request(&effects).expect("a write");
+        assert!(editor.exit.is_none(), ":q waits for the write");
+        let _ = written(&mut editor, &request, ok_write());
+        assert!(editor.exit.is_some(), ":q ran once the write had ended");
+    }
+
+    #[test]
+    fn a_failed_write_drops_the_rest_of_its_line() {
+        let (mut editor, _) = editor_with("a\nb", 80, 24);
+        keys(&mut editor, "x");
+        let effects = keys(&mut editor, ":w | q<CR>");
+        let request = write_request(&effects).expect("a write");
+        let failure = Err(WriteFailure::StorageFull {
+            detail: "disk full".to_string(),
+        });
+        let _ = written(&mut editor, &request, failure);
+        assert!(editor.exit.is_none(), "an error ends the line");
+        assert!(editor.line_runs.is_empty() && !editor.holds_input());
+    }
 
     fn contents(editor: &Editor) -> String {
         editor
@@ -496,6 +862,8 @@ mod tests {
     fn a_run_moves_its_marks_through_changes() {
         let (editor, buffer) = editor_with("a\nb\nc\nd\ne", 40, 10);
         let mut run = GlobalRun {
+            seq: 1,
+            executing: false,
             buffer,
             marks: [1, 2, 4].into_iter().collect(),
             offset: 0,
@@ -519,6 +887,8 @@ mod tests {
     fn a_change_between_marks_maps_each() {
         let (_, buffer) = editor_with("", 40, 10);
         let mut run = GlobalRun {
+            seq: 1,
+            executing: false,
             buffer,
             marks: [0, 2, 4].into_iter().collect(),
             offset: 0,

@@ -727,7 +727,9 @@ impl Editor {
             return;
         }
         if key == KeyInput::ctrl('c') || (key.code() == Key::Esc && key.modifiers().is_empty()) {
-            self.end_confirm(true);
+            // A typed `CTRL-C` interrupts, as Vim's `got_int` does.
+            let interrupted = key == KeyInput::ctrl('c') && self.key_typed;
+            self.finish_confirm(true, interrupted);
             return;
         }
         match key.plain_char() {
@@ -796,9 +798,16 @@ impl Editor {
     }
 
     /// Ends the questions: reports what was substituted, then runs the rest of the command
-    /// line and lets a `:g` that waited go on. `asked` is `false` after `a`, which leaves
-    /// the cursor as a substitution without questions does.
+    /// line and lets the commands that waited go on (see `global`). `asked` is `false` after
+    /// `a`, which leaves the cursor as a substitution without questions does.
     fn end_confirm(&mut self, asked: bool) {
+        self.finish_confirm(asked, false);
+    }
+
+    /// Ends the questions as [`Editor::end_confirm`] does; when `interrupted`, the rest of
+    /// the command line does not run, and the `:g`, `:normal`, and `:cdo` that ran the
+    /// command end, as after Vim's `got_int`.
+    fn finish_confirm(&mut self, asked: bool, interrupted: bool) {
         let Some(confirm) = self.confirm.take() else {
             return;
         };
@@ -817,12 +826,16 @@ impl Editor {
         };
         self.finish_substitute(&outcome, confirm.flags);
         self.clamp_cursor();
+        if interrupted {
+            self.interrupt_frames();
+            return;
+        }
         if let Some(then) = confirm.then
             && !self.failed
         {
             self.run_ex(&then);
         }
-        self.continue_global();
+        self.resume_commands();
     }
 }
 
@@ -983,6 +996,19 @@ mod tests {
             assert_eq!(contents(&editor), "b\na", "{stop}");
             assert_eq!(editor.substitute_question(), None, "{stop}");
         }
+    }
+
+    #[test]
+    fn a_typed_ctrl_c_at_a_question_ends_global_and_the_rest_of_the_line() {
+        // Vim's got_int: a typed `CTRL-C` ends the `:g` that asks too, and the rest of the
+        // command line does not run.
+        let (mut editor, _) = editor_with("a\na\na", 40, 10);
+        let _ = keys(&mut editor, ":g/a/s//b/c<CR>y<C-c>");
+        assert_eq!(contents(&editor), "b\na\na");
+        assert!(editor.global.is_none());
+        assert_eq!(editor.substitute_question(), None);
+        let _ = keys(&mut editor, "u:s/a/x/c|s/$/!/<CR><C-c>");
+        assert_eq!(contents(&editor), "a\na\na");
     }
 
     #[test]

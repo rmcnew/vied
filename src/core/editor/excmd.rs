@@ -7,7 +7,8 @@
 
 use crate::core::buffer::Buffer;
 use crate::core::ex::{
-    self, AddressContext, CommandId, ExError, LineRange, ParsedCommand, commands::flags,
+    self, AddressContext, CommandId, ExError, LineRange, ListJump, ListKind, ParsedCommand,
+    commands::flags,
 };
 use crate::core::options::OptionId;
 use crate::core::text::LineIdx;
@@ -96,6 +97,12 @@ enum AddressKind {
     Tabs,
     /// Buffer numbers (`:buffer`, `:bdelete`, `:bwipeout`).
     Buffers,
+    /// Entries of a list (`:cc`, `:ll`): `.` is the current entry and `$` the last; a number
+    /// past the last means the last (Vim's `ADDR_QUICKFIX`).
+    Entries(ListKind),
+    /// Valid entries of a list, or with `true` the files with valid entries (`:cdo`,
+    /// `:cfdo`; Vim's `ADDR_QUICKFIX_VALID`).
+    ValidEntries(ListKind, bool),
     /// Something else that the command reads itself, such as a size or a count.
     Other,
 }
@@ -112,6 +119,8 @@ fn address_kind(id: CommandId) -> AddressKind {
         | CommandId::Tabnext
         | CommandId::Tabonly => AddressKind::Tabs,
         CommandId::Buffer | CommandId::Bdelete | CommandId::Bwipeout => AddressKind::Buffers,
+        CommandId::ListJump(kind, ListJump::Nth) => AddressKind::Entries(kind),
+        CommandId::ListDo(kind, files) => AddressKind::ValidEntries(kind, files),
         _ => AddressKind::Other,
     }
 }
@@ -172,6 +181,7 @@ impl Editor {
             };
             let next = next.map(str::to_string);
             let failed = std::mem::take(&mut self.failed);
+            let marks = self.line_marks();
             let completed = self.execute_ex(command, &text, next.clone());
             let ok = completed && !self.failed;
             self.failed |= failed;
@@ -184,6 +194,12 @@ impl Editor {
                 return;
             }
             if !ok || self.prompt.is_some() || self.clipboard_wait.is_some() {
+                return;
+            }
+            if let Some(next) = &next
+                && self.line_waits(marks, next)
+            {
+                // The rest runs once the command has finished (see `global`).
                 return;
             }
             rest = next;
@@ -277,14 +293,23 @@ impl Editor {
                 self.current_buffer().map_or(1, Buffer::number),
                 self.last_buffer_number(),
             ),
+            AddressKind::Entries(list) => self.list_addresses(list, None),
+            AddressKind::ValidEntries(list, files) => self.list_addresses(list, Some(files)),
             AddressKind::Lines | AddressKind::Other => (1, 1),
         };
         let mut addresses = CountedAddresses { last };
         let mut evaluated = range.evaluate(current, &mut addresses)?;
         evaluated.cursor = None;
         let last = i64::try_from(last).unwrap_or(i64::MAX);
+        // Vim's invalid_range(): a number past the last entry means the last one for `:cc`,
+        // and `:cdo` accepts 1 in an empty list.
+        let past_end = match kind {
+            AddressKind::Entries(_) => evaluated.line2 <= 0,
+            AddressKind::ValidEntries(..) => evaluated.line2 != 1 && evaluated.line2 > last,
+            _ => evaluated.line2 > last,
+        };
         if evaluated.count > 0
-            && (evaluated.line1 < 0 || evaluated.line2 > last || evaluated.line1 > evaluated.line2)
+            && (evaluated.line1 < 0 || past_end || evaluated.line1 > evaluated.line2)
         {
             return Err(ExError::InvalidRange);
         }
@@ -432,6 +457,16 @@ impl Editor {
             CommandId::Pick => self.ex_pick(&call),
             CommandId::Colorscheme => self.ex_colorscheme(&call),
             CommandId::MatchParen(on) => self.set_matchparen(on),
+            CommandId::ListJump(kind, jump) => self.ex_list_jump(&call, kind, jump),
+            CommandId::ListOpen(kind) => self.ex_list_open(&call, kind),
+            CommandId::ListClose(kind) => self.ex_list_close(kind),
+            CommandId::ListWindow(kind) => self.ex_list_window(&call, kind),
+            CommandId::ListAge(kind, older) => self.ex_list_age(&call, kind, older),
+            CommandId::ListShow(kind) => self.ex_list_show(&call, kind),
+            CommandId::ListDo(kind, files) => self.ex_list_do(&call, kind, files),
+            CommandId::Grep(kind, add) => self.ex_grep(&call, kind, add),
+            CommandId::Make(kind) => self.ex_make(&call, kind),
+            CommandId::Job => self.ex_job(&call),
             CommandId::Recover => {
                 if let Ok(file) = self.ex_file_arg(&call) {
                     self.recover_command(bang, file.as_deref());

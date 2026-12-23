@@ -109,16 +109,25 @@ of the line is `{commands}`, so `:normal` cannot be followed by `|` and another 
 
 Shell commands run in the directory of the window (see [:cd](#)). While one runs, the keys
 typed wait for it, and vied neither draws nor reads files; after it, vied checks whether
-files changed (see [timestamp](#)). They cannot run inside [`:global`](#) or
-[`:normal`](#), which would have to wait in the middle.
+files changed (see [timestamp](#)). A shell command run by [`:global`](#), [`:normal`](#),
+or [`:cdo`](#) runs as any other command does there: they wait for it and go on once it has
+ended.
 
 #### `:!{cmd}` {#:!} {#:!cmd}
 
 Runs `{cmd}` with ['shell'](#) and its `-c` flag, handing it the terminal. If it fails,
 "shell returned N" follows its output. Then "Press ENTER or type command to continue" waits
-for a key: `<Enter>` or `<Space>` draws the screen again, and any other key is also used as a
-command, so `:` starts a command line at once. Keys typed while the command ran and that it
-did not read are dropped.
+for a key: `<Enter>`, `<NL>`, `<Space>`, or `CTRL-C` draws the screen again; `b`, `k`, `u`,
+`g`, `<Up>`, and `<PageUp>`, which scroll back through Vim's messages, do nothing; and any
+other key is also used as a command, so `:` starts a command line at once. Keys typed while
+the command ran and that it did not read are dropped.
+
+As in Vim, the prompt reads a key that is already waiting before it waits for one: a key of
+a mapping or a macro, or one typed ahead. Inside [`:normal`](#) it reads the next of the keys
+of `:normal`, and does not wait when none is left, so `:normal :!make^M^Mx` uses the second
+`^M` to answer it and runs `x`. A key typed at the prompt inside [`:global`](#) answers the
+prompts after it too, and is used once `:global` has ended. A `CTRL-C` typed at the prompt
+also stops the [`:global`](#), [`:normal`](#), or [`:cdo`](#) that ran the command.
 
 In `{cmd}`, `%` stands for the current file name and `#` for the alternate one, with the
 modifiers of [cmdline-special](#), each quoted for the shell (see [diff-shell](#)). `!`
@@ -133,7 +142,8 @@ Runs the previous command again, followed by the rest of the line.
 
 Gives the lines of `{range}` to `{filter}` as its input and replaces them with its output,
 even when the filter fails, in one change that `u` undoes; "shell returned N" says that it
-failed. The cursor goes to the first non-blank of the first line, and [`'[`](#'[) and `']`
+failed. As in Vim, this is not an error: a mapping, [`:global`](#), or [`:normal`](#) that
+ran the filter goes on. The cursor goes to the first non-blank of the first line, and [`'[`](#'[) and `']`
 mark the new lines. The filter runs without the terminal and its error output is
 part of its output; `CTRL-C` stops it, and the lines stay as they were. Output that is not
 UTF-8 is read as Latin-1. Output over the limit of

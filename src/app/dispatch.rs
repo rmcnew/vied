@@ -86,6 +86,8 @@ pub struct Dispatcher {
     syntax: Option<super::syntax::SyntaxWorker>,
     /// Runs captured shell commands.
     jobs: Option<super::jobs::JobRunner>,
+    /// Runs background jobs.
+    background: Option<super::jobs::BackgroundJobs>,
     /// The picker service.
     picker: Option<std_mpsc::SyncSender<PickerRequest>>,
 }
@@ -107,8 +109,30 @@ impl Dispatcher {
             search: None,
             syntax: None,
             jobs: None,
+            background: None,
             picker: None,
         }
+    }
+
+    /// Runs background jobs (`:grep`, `:make`) with `jobs`.
+    #[must_use]
+    pub fn with_background_jobs(mut self, jobs: super::jobs::BackgroundJobs) -> Self {
+        self.background = Some(jobs);
+        self
+    }
+
+    /// Stops the shell commands and background jobs that run, and returns their tasks, for
+    /// the editor to wait for as it exits.
+    pub fn stop_jobs(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
+        let mut tasks = self
+            .jobs
+            .as_mut()
+            .map(super::jobs::JobRunner::stop_all)
+            .unwrap_or_default();
+        if let Some(background) = self.background.as_mut() {
+            tasks.extend(background.stop_all());
+        }
+        tasks
     }
 
     /// Runs captured shell commands with `jobs`.
@@ -600,6 +624,22 @@ impl Dispatcher {
                 }
                 None
             }
+            Effect::StartJob(job) => {
+                match &mut self.background {
+                    Some(jobs) => jobs.start(*job),
+                    None => feedback.push(Event::Service(ServiceMessage::JobDone {
+                        id: job.id,
+                        result: Err("vied: jobs cannot run here".to_string()),
+                    })),
+                }
+                None
+            }
+            Effect::StopJob { id } => {
+                if let Some(jobs) = &mut self.background {
+                    jobs.stop(id);
+                }
+                None
+            }
             Effect::PickerOpen { id, feed } => {
                 if !self.to_picker(PickerRequest::Open { id, feed }) {
                     feedback.push(Event::Service(ServiceMessage::PickerResults(Box::new(
@@ -620,6 +660,16 @@ impl Dispatcher {
             }
             Effect::PickerClose { id } => {
                 let _ = self.to_picker(PickerRequest::Close { id });
+                None
+            }
+            Effect::PickerExport { id } => {
+                if !self.to_picker(PickerRequest::Export { id }) {
+                    feedback.push(Event::Service(ServiceMessage::PickerExported {
+                        id,
+                        items: Vec::new(),
+                        more: false,
+                    }));
+                }
                 None
             }
             Effect::PickerPreview(request) => {

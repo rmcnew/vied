@@ -23,7 +23,7 @@
 //! | `contracts` | Design by Contract at module boundaries (checked in debug and test builds) |
 //! | `crossterm` | Terminal input as an async stream (same version as ratatui's) |
 //! | `encoding_rs` | UTF-16 and other encodings of files (design §5.6) |
-//! | `fancy-regex` | Perl-compatible patterns for search, `:s`, `:g`, and `:sort` (design §7.4) |
+//! | `fancy-regex` | Perl-compatible patterns for search, `:s`, `:g`, and `:sort` (design §7.4), and the error formats that read the output of `:grep` and `:make` (design §15) |
 //! | `futures` | Boxed futures and streams for the `Environment` trait |
 //! | `ignore` | `.gitignore` rules in the file tree, and the picker's walk of local files (design §14) |
 //! | `notify` | Watching open local files for changes made by other programs |
@@ -33,7 +33,7 @@
 //! | `rustix` | `access(2)`, to tell whether the user may write a file (Vim's `readonly`); `open(2)` without following links, for recovery data, the state file, and in-place writes; `geteuid(2)`, to check that recovery data and the state file belong to the user, and the host name, for recovery data; `kill(2)`, to suspend with `CTRL-Z` and to stop a shell command with the processes it started |
 //! | `serde`, `toml` | Configuration files |
 //! | `serde_json` | Recovery snapshots' headers and journal records (design §5.7); the state file, `state.json`, that keeps command-line history and recent files between sessions |
-//! | `shlex` | Quoting file names for the shell in `:!` commands (design §7.6) |
+//! | `shlex` | Quoting file names for the shell in `:!`, `:grep`, and `:make` commands (design §7.6), and splitting the arguments of `:grep` where it falls back to `grep` |
 //! | `slotmap` | Generational ids for buffers |
 //! | `thiserror` | Error types |
 //! | `tokio`, `tokio-util` | Async runtime, channels, timers, cancellation |

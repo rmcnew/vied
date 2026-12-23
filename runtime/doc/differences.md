@@ -139,7 +139,6 @@ on purpose, and the Vim features it does not have.
   with its input and output connected to vied, not to temporary files, and its output has a
   size limit. It runs in a process group of its own: `CTRL-C`, or output past the limit,
   kills it and every process it started at once.
-- Shell commands cannot run inside [`:global`](#) or [`:normal`](#).
 - `.` after [`!`](#) starts the same command line again, without the filter typed after it.
 - A count before [`K`](#) is used only as the manual section of `man`; Vim filters lines with
   other programs.
@@ -148,6 +147,34 @@ on purpose, and the Vim features it does not have.
   does, keeping recovery data.
 - SIGTERM or SIGHUP while a shell command has the terminal, or while vied waits for the key
   after it, ends vied at once and kills the command.
+
+## Quickfix and jobs {#diff-quickfix} {#diff-jobs}
+
+- [`:grep`](#) and [`:make`](#) run in the background. vied goes on taking keys while they
+  run, shows their output in the quickfix window, and fills the list as the output comes;
+  `CTRL-C` in that window or [`:Job stop`](#:Job-stop) stops them ([quickfix-jobs](#)). In
+  Vim they take the terminal until they end.
+- When the command ends with entries, vied goes to the first one only if no key was typed
+  since the command was given, so that it does not move the cursor from under you; otherwise
+  it says how many entries there are. Vim goes to the first entry when the command ends. Both
+  stay where they are after `:grep!` and `:make!`. Inside [`:global`](#), [`:normal`](#),
+  and [`:cdo`](#), vied waits for the command, as Vim does, and so do typed keys.
+- Error formats are Perl patterns with named groups, set in the `[grep]` and `[make]`
+  sections of the configuration ([error-formats](#)). There is no 'errorformat' or
+  'grepformat' option and no `%f`-style format; a message on several lines uses a
+  continuation pattern.
+- ['grepprg'](#) is `rg --vimgrep --smart-case` by default, and with that default vied runs
+  `grep -rnI` where `rg` is not installed. 'grepprg' and ['makeprg'](#) are global options.
+  There is no 'shellpipe' or 'makeef': vied reads the output itself, and keeps it in the
+  job's buffer ([:Job-view](#)).
+- The output of `:grep` and `:make` has a size limit, and the command runs in a process group
+  of its own, which stopping it kills. Error formats read only the first 64 KiB of a line, so
+  that a match in a huge line, such as minified code, never holds up the editor; the job's
+  buffer keeps the whole line. Vim reads all of it.
+- [`:cdo`](#) and the commands like it stop at an entry whose file could not be read (too
+  large, a directory, or not readable), and say why. Vim runs the command in the empty
+  buffer; in vied, a command there that writes with `!` could replace a file too large to
+  read with nothing.
 
 ## Help {#diff-help}
 

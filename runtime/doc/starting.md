@@ -69,6 +69,7 @@ level = "info"
 | `[search] cache_limit_mib` | The memory the search text caches may use together (default 256) |
 | `[search] lookahead_mib` | How far past its range a `:s` match may extend (default 64); see [:s-lookahead](#) |
 | `[shell] output_limit_mib` {#config-shell} | The most output a filter, `:r !`, or `:w !` command may give (default 64); see [filter](#) |
+| `[grep]`, `[make]` | The program, error formats, and output limit of `:grep` and `:make`; see [config-grep](#) |
 | `[languages.<name>]` | File types and their settings; see [config-languages](#) |
 | `[syntax]` | When syntax highlighting stops; see [config-syntax](#) |
 | `[theme]` | The theme and changes to it; see [config-theme](#) |

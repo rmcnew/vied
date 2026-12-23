@@ -134,6 +134,7 @@ background, so the picker stays responsive while a large tree is listed.
 | `grep` {#:Pick-grep} | The lines that contain the query, in the files below the working directory | `<Leader>/` |
 | `commands` {#:Pick-commands} | Ex commands and vied's named actions | `<Leader>:` |
 | `help` {#:Pick-help} | Help tags | |
+| `quickfix` {#:Pick-quickfix} | The valid entries of the [quickfix list](#quickfix) | |
 
 The named actions `picker.files`, `picker.buffers`, `picker.recent`, `picker.grep`,
 `picker.commands`, and `picker.help` open the same pickers from a mapping (see
@@ -177,6 +178,7 @@ wheel do nothing.
 | `CTRL-S` {#picker-CTRL-S} | Picks it, opening it in a new window above |
 | `CTRL-V` {#picker-CTRL-V} | Picks it, opening it in a new window beside |
 | `CTRL-T` {#picker-CTRL-T} | Picks it, opening it in a new tab page |
+| `CTRL-Q` {#picker-CTRL-Q} | Makes every result that matches a new quickfix list |
 | `<Esc>`, `CTRL-C` | Closes the picker |
 
 Text pasted goes into the query, its first line only. With no results, `<CR>` does nothing.
@@ -184,9 +186,20 @@ Text pasted goes into the query, its first line only. With no results, `<CR>` do
 Picking a file or a buffer shows it in the current window, as `:e` and `:b` would, or in
 the window or tab page that `CTRL-S`, `CTRL-V`, or `CTRL-T` opens ('splitbelow' and
 'splitright' apply). From the file tree's window, it opens where a file opened from the tree
-does ([tree-keys](#)). A line picked from `grep` puts the cursor on the match, as a jump
-(`''` goes back). Picking a command puts `:{command} ` on the command line, to complete and
-run; picking an action runs it, and picking a help tag shows it as `:help` does.
+does ([tree-keys](#)); from a quickfix, location list, or job window, where an entry opens
+([quickfix-CR](#)), and a new window or tab page is made from that window. A line picked
+from `grep` puts the cursor on the match, as a jump (`''` goes back). Picking a command puts
+`:{command} ` on the command line, to complete and run; picking an action runs it, and
+picking a help tag shows it as `:help` does. Picking a quickfix entry goes to it as
+[`:cc`](#) does, and makes it the current entry; if another list has become current since
+the picker opened, it says so instead.
+
+`CTRL-Q` closes the picker and makes a new quickfix list of every result that matches the
+query, best first, up to 100,000, titled with the source and the query (":Pick grep TODO"),
+and opens the quickfix window ([quickfix-window](#)) unless the list is empty. A line from
+`grep` becomes an entry at the line and column of the match, a file or a buffer an entry
+without a line, which goes to the file, and an entry of `quickfix` a copy of the entry.
+Commands and help tags are not places in files, so `CTRL-Q` leaves them in the picker.
 
 ## Sources {#picker-sources}
 
@@ -216,10 +229,12 @@ binary files, `.git` directories, and devices, FIFOs, and sockets only. The quer
 through a shell, so no query is read as an option or a command. The results stop at 10,000
 lines.
 
-#### Buffers, commands, and help {#picker-items}
+#### Buffers, commands, help, and quickfix entries {#picker-items}
 
 `buffers` lists the buffer list in number order, by the names `:ls` shows. `commands` lists
-every ex command, then vied's named actions. `help` lists every help tag.
+every ex command, then vied's named actions. `help` lists every help tag. `quickfix` lists
+the valid entries of the current quickfix list, as the quickfix window shows them; with no
+entries it is "E42: No Errors".
 
 ## The preview {#picker-preview}
 

@@ -344,7 +344,7 @@ impl Editor {
 
     /// Whether the current buffer can be left for another (Vim's `can_abandon()`): it has no
     /// changes, another window shows it, 'hidden' is set, or `force`.
-    fn can_abandon(&self, force: bool) -> bool {
+    pub(super) fn can_abandon(&self, force: bool) -> bool {
         let current = self.window.buffer();
         force || self.flag_option(OptionId::Hidden) || !self.needs_hiding(current)
     }
@@ -704,6 +704,7 @@ impl Editor {
         if buf.location().is_some() {
             self.effects.push(Effect::UnwatchFile { buffer });
         }
+        self.list_buffer_unloaded(buffer);
         self.reloading.retain(|b| *b != buffer);
         self.remove_recovery(buffer);
         self.search.texts.remove(buffer);

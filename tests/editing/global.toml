@@ -195,3 +195,48 @@ help = ":g"
 before = "|x1\na\nx2\nb"
 keys = ":g/x/normal G<CR>``"
 after = "|x1\na\nx2\nb"
+
+# Shell commands inside :g wait, and :g goes on once each has ended.
+
+[[case]]
+name = "g_runs_a_filter_on_each_marked_line"
+help = ":range!"
+before = "|a\nb\nc\nb"
+keys = ":g/b/.!tr a-z A-Z<CR>"
+after = "a\nB\nc\n|B"
+
+[[case]]
+name = "g_goes_on_after_a_filter_that_fails"
+help = ":range!"
+before = "|a\nb\nc\nb"
+keys = ":g/b/.!tr a-z A-Z; false<CR>"
+after = "a\nB\nc\n|B"
+message = "shell returned 1"
+
+[[case]]
+name = "g_moves_its_marks_over_the_lines_a_filter_adds"
+help = ":range!"
+before = "|a\nb\nc\nb"
+keys = ":g/b/.!echo y; echo z<CR>"
+after = "a\ny\nz\nc\n|y\nz"
+
+[[case]]
+name = "g_runs_read_command_on_each_marked_line"
+help = ":r!"
+before = "|a\nb\nc\nb"
+keys = ":g/b/r !echo x<CR>"
+after = "a\nb\nx\nc\nb\n|x"
+
+[[case]]
+name = "g_filters_are_one_undo_step"
+help = ":range!"
+before = "|a\nb\nc\nb"
+keys = ":g/b/.!tr a-z A-Z<CR>u"
+after = "a\n|b\nc\nb"
+
+[[case]]
+name = "g_runs_normal_that_runs_a_filter"
+help = ":range!"
+before = "|a\nb\nc\nb"
+keys = ":g/b/normal :.!tr a-z A-Z<C-v><CR>A!<CR>"
+after = "a\nB!\nc\nB|!"

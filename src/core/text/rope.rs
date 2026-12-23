@@ -132,6 +132,12 @@ impl Text {
         Self::default()
     }
 
+    /// Adds `text` at the end.
+    pub(crate) fn push_str(&mut self, text: &str) {
+        let end = self.rope.len_chars();
+        self.rope.insert(end, text);
+    }
+
     /// Returns the whole text as one string.
     ///
     /// `Text` has no `Display` implementation on purpose, so that buffer contents cannot end up

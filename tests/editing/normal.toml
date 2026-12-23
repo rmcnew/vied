@@ -107,3 +107,19 @@ before = "|ab"
 keys = ":normal<CR>"
 after = "|ab"
 message = "E471: Argument required"
+
+# Shell commands inside :normal wait, and its keys go on once each has ended.
+
+[[case]]
+name = "normal_with_a_range_runs_a_filter_on_each_line"
+help = ":normal"
+before = "|a\nb\nc"
+keys = ":%normal :.!tr a-z A-Z<C-v><CR>A!<CR>"
+after = "A!\nB!\nC|!"
+
+[[case]]
+name = "normal_filter_and_its_other_changes_are_one_undo_step"
+help = ":normal"
+before = "|abc\nd"
+keys = ":normal x:.!tr a-z A-Z<C-v><CR>j<CR>u"
+after = "|abc\nd"

@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+pub use crate::core::quickfix::ListKind;
+
 /// What a mapping command does (`:help map-overview`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapAction {
@@ -246,9 +248,48 @@ pub enum CommandId {
     Yank,
     /// `:NoMatchParen` and `:DoMatchParen`.
     MatchParen(bool),
+    /// `:cc`, `:cnext`, `:cfirst`, and the other commands that go to an entry of a list.
+    ListJump(ListKind, ListJump),
+    /// `:copen` and `:lopen`.
+    ListOpen(ListKind),
+    /// `:cclose` and `:lclose`.
+    ListClose(ListKind),
+    /// `:cwindow` and `:lwindow`.
+    ListWindow(ListKind),
+    /// `:colder` and `:lolder` (`true`), `:cnewer` and `:lnewer`.
+    ListAge(ListKind, bool),
+    /// `:clist` and `:llist`.
+    ListShow(ListKind),
+    /// `:cdo` and `:ldo`, and with `true` `:cfdo` and `:lfdo`.
+    ListDo(ListKind, bool),
+    /// `:grep` and `:lgrep`, and with `true` `:grepadd` and `:lgrepadd`.
+    Grep(ListKind, bool),
+    /// `:make` and `:lmake`.
+    Make(ListKind),
+    /// `:Job`.
+    Job,
     /// `:DebugPanic`, a test-only hook that panics on purpose.
     #[cfg(feature = "test-util")]
     DebugPanic,
+}
+
+/// Which entry a list command goes to (`:help quickfix`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListJump {
+    /// `:cc [nr]`: entry `nr`, or the current one.
+    Nth,
+    /// `:cfirst [nr]` and `:crewind`: entry `nr`, or the first.
+    First,
+    /// `:clast [nr]`: entry `nr`, or the last.
+    Last,
+    /// `:cnext`.
+    Next,
+    /// `:cprevious` and `:cNext`.
+    Previous,
+    /// `:cnfile`.
+    NextFile,
+    /// `:cpfile` and `:cNfile`.
+    PreviousFile,
 }
 
 impl CommandId {
@@ -408,6 +449,8 @@ impl fmt::Display for CommandSpec {
 }
 
 use CommandId as C;
+use ListJump as J;
+use ListKind::{Location as L, Quickfix as Q};
 use MapAction as A;
 use MapModes as M;
 
@@ -423,6 +466,17 @@ const SPLIT: u32 = BANG | FILE1 | RANGE | CMDARG | ARGOPT | TRLBAR | OTHER_ADDR;
 const TAB: u32 = RANGE | ZEROR | EXTRA | TRLBAR | OTHER_ADDR;
 /// Flags of the commands that change the working directory.
 const CD: u32 = BANG | FILE1 | TRLBAR;
+/// Flags of the commands that go to an entry of a list (`:cc`, `:cnext`): a count, before or
+/// after the name.
+const LIST_JUMP: u32 = RANGE | COUNT | BANG | TRLBAR | OTHER_ADDR;
+/// Flags of the list commands that take a count or a height (`:colder`, `:copen`).
+const LIST_COUNT: u32 = RANGE | COUNT | TRLBAR | OTHER_ADDR;
+/// Flags of `:cdo` and its relatives: the rest of the line is the command to run.
+const LIST_DO: u32 = RANGE | BANG | NEEDARG | EXTRA | NOTRLCOM | OTHER_ADDR;
+/// Flags of `:grep` and its relatives.
+const GREP: u32 = BANG | NEEDARG | EXTRA | NOTRLCOM | TRLBAR;
+/// Flags of `:make` and `:lmake`.
+const MAKE: u32 = BANG | EXTRA | NOTRLCOM | TRLBAR;
 
 /// The commands vied knows. Abbreviations follow `:help ex-cmd-index`; a typed name matches
 /// at most one entry.
@@ -473,10 +527,22 @@ const COMMANDS: &[CommandSpec] = &[
         C::Bwipeout,
         BANG | RANGE | COUNT | EXTRA | TRLBAR | OTHER_ADDR,
     ),
+    CommandSpec::new("cNext", 2, C::ListJump(Q, J::Previous), LIST_JUMP),
+    CommandSpec::new("cNfile", 3, C::ListJump(Q, J::PreviousFile), LIST_JUMP),
+    CommandSpec::new("cc", 2, C::ListJump(Q, J::Nth), LIST_JUMP),
+    CommandSpec::new("cclose", 3, C::ListClose(Q), TRLBAR),
     CommandSpec::new("cd", 2, C::Cd, CD),
+    CommandSpec::new("cdo", 3, C::ListDo(Q, false), LIST_DO),
     CommandSpec::new("center", 2, C::Center, TRLBAR | RANGE | EXTRA | MODIFY),
+    CommandSpec::new("cfdo", 4, C::ListDo(Q, true), LIST_DO),
+    CommandSpec::new("cfirst", 4, C::ListJump(Q, J::First), LIST_JUMP),
     CommandSpec::new("changes", 7, C::Changes, TRLBAR),
     CommandSpec::new("chdir", 3, C::Cd, CD),
+    CommandSpec::new("clast", 3, C::ListJump(Q, J::Last), LIST_JUMP),
+    CommandSpec::new("clist", 2, C::ListShow(Q), BANG | EXTRA | TRLBAR),
+    CommandSpec::new("cnewer", 4, C::ListAge(Q, false), LIST_COUNT),
+    CommandSpec::new("cnext", 2, C::ListJump(Q, J::Next), LIST_JUMP),
+    CommandSpec::new("cnfile", 3, C::ListJump(Q, J::NextFile), LIST_JUMP),
     CommandSpec::new(
         "checktime",
         6,
@@ -489,8 +555,14 @@ const COMMANDS: &[CommandSpec] = &[
         C::Close,
         BANG | RANGE | COUNT | TRLBAR | OTHER_ADDR,
     ),
+    CommandSpec::new("colder", 3, C::ListAge(Q, true), LIST_COUNT),
     CommandSpec::new("colorscheme", 4, C::Colorscheme, EXTRA | TRLBAR),
+    CommandSpec::new("copen", 4, C::ListOpen(Q), LIST_COUNT),
     CommandSpec::new("copy", 2, C::Copy, RANGE | EXTRA | TRLBAR | MODIFY),
+    CommandSpec::new("cpfile", 3, C::ListJump(Q, J::PreviousFile), LIST_JUMP),
+    CommandSpec::new("cprevious", 2, C::ListJump(Q, J::Previous), LIST_JUMP),
+    CommandSpec::new("crewind", 2, C::ListJump(Q, J::First), LIST_JUMP),
+    CommandSpec::new("cwindow", 2, C::ListWindow(Q), LIST_COUNT),
     CommandSpec::new(
         "delete",
         1,
@@ -516,6 +588,8 @@ const COMMANDS: &[CommandSpec] = &[
         C::Global,
         RANGE | BANG | EXTRA | DFLALL | NONWHITE_OK,
     ),
+    CommandSpec::new("grep", 2, C::Grep(Q, false), GREP),
+    CommandSpec::new("grepadd", 5, C::Grep(Q, true), GREP),
     CommandSpec::new("help", 1, C::Help, BANG | EXTRA | NOTRLCOM),
     CommandSpec::new(
         "hide",
@@ -528,11 +602,32 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("jumps", 2, C::Jumps, TRLBAR),
     CommandSpec::new("k", 1, C::Mark, RANGE | EXTRA | TRLBAR | NONWHITE_OK),
     CommandSpec::new("later", 3, C::Later, TRLBAR | EXTRA),
+    CommandSpec::new("lNext", 2, C::ListJump(L, J::Previous), LIST_JUMP),
+    CommandSpec::new("lNfile", 3, C::ListJump(L, J::PreviousFile), LIST_JUMP),
     CommandSpec::new("lcd", 2, C::Lcd, CD),
     CommandSpec::new("lchdir", 3, C::Lcd, CD),
+    CommandSpec::new("lclose", 3, C::ListClose(L), TRLBAR),
+    CommandSpec::new("ldo", 2, C::ListDo(L, false), LIST_DO),
     CommandSpec::new("left", 2, C::Left, TRLBAR | RANGE | EXTRA | MODIFY),
+    CommandSpec::new("lfdo", 4, C::ListDo(L, true), LIST_DO),
+    CommandSpec::new("lfirst", 4, C::ListJump(L, J::First), LIST_JUMP),
+    CommandSpec::new("lgrep", 3, C::Grep(L, false), GREP),
+    CommandSpec::new("lgrepadd", 6, C::Grep(L, true), GREP),
     CommandSpec::new("list", 1, C::List, PRINT),
+    CommandSpec::new("ll", 2, C::ListJump(L, J::Nth), LIST_JUMP),
+    CommandSpec::new("llast", 3, C::ListJump(L, J::Last), LIST_JUMP),
+    CommandSpec::new("llist", 3, C::ListShow(L), BANG | EXTRA | TRLBAR),
+    CommandSpec::new("lmake", 4, C::Make(L), MAKE),
+    CommandSpec::new("lnewer", 4, C::ListAge(L, false), LIST_COUNT),
+    CommandSpec::new("lnext", 3, C::ListJump(L, J::Next), LIST_JUMP),
+    CommandSpec::new("lnfile", 3, C::ListJump(L, J::NextFile), LIST_JUMP),
+    CommandSpec::new("lolder", 3, C::ListAge(L, true), LIST_COUNT),
+    CommandSpec::new("lopen", 3, C::ListOpen(L), LIST_COUNT),
+    CommandSpec::new("lpfile", 3, C::ListJump(L, J::PreviousFile), LIST_JUMP),
+    CommandSpec::new("lprevious", 2, C::ListJump(L, J::Previous), LIST_JUMP),
+    CommandSpec::new("lrewind", 2, C::ListJump(L, J::First), LIST_JUMP),
     CommandSpec::new("ls", 2, C::Buffers, BANG | EXTRA | TRLBAR),
+    CommandSpec::new("lwindow", 2, C::ListWindow(L), LIST_COUNT),
     CommandSpec::new(
         "map",
         3,
@@ -546,6 +641,7 @@ const COMMANDS: &[CommandSpec] = &[
         EXTRA | BANG | TRLBAR,
     ),
     CommandSpec::new("mark", 2, C::Mark, RANGE | EXTRA | TRLBAR),
+    CommandSpec::new("make", 3, C::Make(Q), MAKE),
     CommandSpec::new("marks", 5, C::Marks, EXTRA | TRLBAR),
     CommandSpec::new(
         "messages",
@@ -746,6 +842,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("Config", 6, C::Config, EXTRA | TRLBAR),
     CommandSpec::new("Tree", 4, C::Tree, EXTRA | TRLBAR),
     CommandSpec::new("Pick", 4, C::Pick, EXTRA | TRLBAR),
+    CommandSpec::new("Job", 3, C::Job, EXTRA | TRLBAR),
     // The commands of Vim's matchparen plugin (`:help matchparen`).
     CommandSpec::new("DoMatchParen", 3, C::MatchParen(true), TRLBAR),
     CommandSpec::new("NoMatchParen", 3, C::MatchParen(false), TRLBAR),
@@ -809,6 +906,47 @@ mod tests {
     #[test]
     fn names_resolve_as_in_vim() {
         let cases = [
+            // `:help quickfix`, `:help location-list`.
+            ("cc", C::ListJump(Q, J::Nth)),
+            ("cn", C::ListJump(Q, J::Next)),
+            ("cN", C::ListJump(Q, J::Previous)),
+            ("cp", C::ListJump(Q, J::Previous)),
+            ("cr", C::ListJump(Q, J::First)),
+            ("cfir", C::ListJump(Q, J::First)),
+            ("cla", C::ListJump(Q, J::Last)),
+            ("cnf", C::ListJump(Q, J::NextFile)),
+            ("cNf", C::ListJump(Q, J::PreviousFile)),
+            ("cpf", C::ListJump(Q, J::PreviousFile)),
+            ("cl", C::ListShow(Q)),
+            ("clo", C::Close),
+            ("col", C::ListAge(Q, true)),
+            ("cnew", C::ListAge(Q, false)),
+            ("cope", C::ListOpen(Q)),
+            ("ccl", C::ListClose(Q)),
+            ("cw", C::ListWindow(Q)),
+            ("cdo", C::ListDo(Q, false)),
+            ("cfdo", C::ListDo(Q, true)),
+            ("ll", C::ListJump(L, J::Nth)),
+            ("lne", C::ListJump(L, J::Next)),
+            ("lN", C::ListJump(L, J::Previous)),
+            ("lp", C::ListJump(L, J::Previous)),
+            ("lr", C::ListJump(L, J::First)),
+            ("lla", C::ListJump(L, J::Last)),
+            ("lli", C::ListShow(L)),
+            ("lol", C::ListAge(L, true)),
+            ("lnew", C::ListAge(L, false)),
+            ("lop", C::ListOpen(L)),
+            ("lcl", C::ListClose(L)),
+            ("lw", C::ListWindow(L)),
+            ("ld", C::ListDo(L, false)),
+            ("lfdo", C::ListDo(L, true)),
+            ("gr", C::Grep(Q, false)),
+            ("grepa", C::Grep(Q, true)),
+            ("lgr", C::Grep(L, false)),
+            ("lgrepa", C::Grep(L, true)),
+            ("mak", C::Make(Q)),
+            ("lmak", C::Make(L)),
+            ("Job", C::Job),
             ("s", C::Substitute),
             ("su", C::Substitute),
             ("sp", C::Split),

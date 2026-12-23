@@ -580,6 +580,25 @@ fn a_shell_command_gets_the_terminal_and_the_keys_typed_for_it() -> Result<(), B
 }
 
 #[test]
+fn the_prompt_after_a_shell_command_ignores_keys_that_scroll_back() -> Result<(), Box<dyn Error>> {
+    // As Vim's hit-enter prompt does (`:help hit-enter`): `k` does nothing, and the prompt
+    // waits for another key.
+    let home = home_with_file("f.txt", "one\ntwo\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("two")?;
+    vied.type_keys(":set shell=/bin/sh\rG:!true\r")?;
+    vied.wait_for_output("Press ENTER or type command to continue", 1)?;
+    vied.type_keys("k")?;
+    vied.type_keys("\r")?;
+    vied.wait_for_reclaim(1)?;
+    vied.type_keys(":s/^/X/\r")?;
+    vied.wait_for("Xtwo")?;
+    vied.type_keys(":q!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
 fn a_signal_ends_vied_while_a_command_has_the_terminal() -> Result<(), Box<dyn Error>> {
     // Finding H-3: SIGTERM and SIGHUP were not read until the command ended and a key was
     // typed at the prompt.
@@ -650,6 +669,25 @@ fn a_filter_replaces_lines_with_the_output_of_a_real_command() -> Result<(), Box
         ["a", "b", "c"]
     );
     vied.type_keys(":q!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+#[test]
+fn grep_runs_in_the_background_and_goes_to_what_it_found() -> Result<(), Box<dyn Error>> {
+    // `rg` where it is installed, else the `grep -rnI` fallback: both name line 2.
+    let home = home_with_file("f.txt", "one\nzebra\nthree\n")?;
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("f.txt")?;
+    vied.type_keys(":set shell=/bin/sh\r:grep zebra f.txt\r")?;
+    vied.wait_for("(1 of 1): zebra")?;
+    vied.wait_for("f.txt|2")?;
+    vied.type_keys(":Job list\r")?;
+    vied.wait_for("exited 0")?;
+    // Enter closes the listing, which covered the quickfix window's status line.
+    vied.type_keys("\r")?;
+    vied.wait_for("[Quickfix List] :grep zebra f.txt")?;
+    vied.type_keys(":qa!\r")?;
     assert_eq!(vied.wait_exit()?, 0);
     Ok(())
 }

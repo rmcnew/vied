@@ -367,6 +367,16 @@ pub enum ServiceMessage {
     PickerResults(Box<crate::core::picker::PickerResults>),
     /// The answer to [`Effect::PickerPreview`].
     PickerPreview(Box<crate::core::picker::Preview>),
+    /// The answer to [`Effect::PickerExport`]: the items that match the query, best first,
+    /// with only the part of each text that was searched (without live grep's file and line).
+    PickerExported {
+        /// The picker they belong to.
+        id: u64,
+        /// The items; at most [`crate::core::picker::MAX_PICKER_EXPORT`].
+        items: Vec<crate::core::picker::PickerItem>,
+        /// More items matched than were sent.
+        more: bool,
+    },
     /// The background search worker finished a job.
     SearchDone {
         /// The job's id.
@@ -380,6 +390,28 @@ pub enum ServiceMessage {
         id: u64,
         /// How it ended, or why it could not run.
         result: Result<ShellOutcome, String>,
+    },
+    /// A background job started with [`Effect::StartJob`] is running.
+    JobStarted {
+        /// The job's id.
+        id: u64,
+        /// The job runs its fallback command, because the program it needs cannot run.
+        fallback: bool,
+    },
+    /// Output of a background job: whole lines, each ending in a line break, decoded as
+    /// UTF-8 or else as Latin-1. The last line of the output may lack its line break.
+    JobOutput {
+        /// The job's id.
+        id: u64,
+        /// The lines.
+        text: String,
+    },
+    /// A background job ended, after all its output was sent, or could not start.
+    JobDone {
+        /// The job's id.
+        id: u64,
+        /// How it ended, or why it could not run.
+        result: Result<JobEnd, String>,
     },
     /// vied was suspended with `CTRL-Z` and has been resumed (`:help CTRL-Z`).
     Resumed,
@@ -432,7 +464,8 @@ pub enum ShellMode {
     /// With the terminal, which vied hands over while it runs (design §8.5): `:!`, `:shell`,
     /// and `K`.
     Terminal {
-        /// Wait for a key once it has ended ("Press ENTER"); the key is returned.
+        /// Wait for a key once it has ended ("Press ENTER"); the key is returned. A key that
+        /// the prompt ignores ([`prompt_ignores`]) is not: it waits for another.
         prompt: bool,
     },
     /// Without the terminal, with standard output and error captured together: filters,
@@ -443,6 +476,31 @@ pub enum ShellMode {
         /// The most bytes of output kept (design G28); more makes the job fail.
         limit: usize,
     },
+}
+
+/// Returns `true` for the keys that Vim's "Press ENTER or type command to continue" prompt
+/// ignores (`:help hit-enter`): `b`, `k`, `u`, `g`, `<Up>`, and `<PageUp>`, which scroll back
+/// through the messages there. The prompt reads another key instead.
+///
+/// # Examples
+///
+/// ```
+/// use vied::core::event::prompt_ignores;
+/// use vied::core::keymap::{Key, KeyInput};
+///
+/// assert!(prompt_ignores(KeyInput::char('k')));
+/// assert!(prompt_ignores(KeyInput::key(Key::PageUp)));
+/// assert!(!prompt_ignores(KeyInput::char('j')));
+/// assert!(!prompt_ignores(KeyInput::key(Key::Enter)));
+/// ```
+#[must_use]
+pub fn prompt_ignores(key: KeyInput) -> bool {
+    use crate::core::keymap::Key;
+    key == KeyInput::key(Key::Up)
+        || key == KeyInput::key(Key::PageUp)
+        || ['b', 'k', 'u', 'g']
+            .into_iter()
+            .any(|c| key == KeyInput::char(c))
 }
 
 /// How a shell command ended.
@@ -458,6 +516,50 @@ pub struct ShellOutcome {
     pub over_limit: bool,
     /// The key typed at the "Press ENTER" prompt, if one was asked for.
     pub key: Option<KeyInput>,
+}
+
+/// A background job for the app to run (plan M4.3, design §15): `{shell} -c {command}`,
+/// with its output streamed back. Like [`ShellJob`], it runs text through a shell because
+/// the user wrote that text as shell code ('grepprg', 'makeprg').
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSpec {
+    /// The job's id, which every answer repeats.
+    pub id: u64,
+    /// The environment it runs in.
+    pub env: crate::core::location::EnvId,
+    /// The directory it runs in, if not the process's own.
+    pub cwd: Option<EnvPath>,
+    /// The shell ('shell').
+    pub shell: String,
+    /// The command for `-c`.
+    pub command: String,
+    /// The command to run instead when a program cannot run in the environment.
+    pub fallback: Option<JobFallback>,
+    /// The most bytes of output sent (design G28); past it, the job is stopped.
+    pub limit: usize,
+}
+
+/// A command a job runs instead of its own when a program it needs cannot run: `:grep`
+/// with the default 'grepprg' runs `grep -rnI -D skip` where `rg` is not installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFallback {
+    /// The program whose absence the job checks for, run with `--version`.
+    pub program: String,
+    /// The command for `-c` that runs instead.
+    pub command: String,
+}
+
+/// How a background job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JobEnd {
+    /// The exit code, if it exited.
+    pub code: Option<i32>,
+    /// The signal that ended it, if any.
+    pub signal: Option<i32>,
+    /// It was stopped with [`Effect::StopJob`].
+    pub stopped: bool,
+    /// Its output went over the limit; it was stopped there.
+    pub over_limit: bool,
 }
 
 /// One entry of a directory listed for completion.
@@ -628,6 +730,8 @@ pub struct ConfigUpdate {
     pub mappings: Vec<MapDefinition>,
     /// Languages, syntax limits, the theme, and the status line.
     pub presentation: crate::core::presentation::PresentationConfig,
+    /// The error formats and output limits of `:grep` and `:make`.
+    pub quickfix: crate::core::quickfix::format::QuickfixConfig,
     /// The errors found, as messages.
     pub errors: Vec<String>,
 }
@@ -764,6 +868,15 @@ pub enum Effect {
         /// The job's id.
         id: u64,
     },
+    /// Start a background job (`:grep`, `:make`); its output comes in
+    /// [`ServiceMessage::JobOutput`] and its end in [`ServiceMessage::JobDone`].
+    StartJob(Box<JobSpec>),
+    /// Stop a background job (`:Job stop`); it still answers with
+    /// [`ServiceMessage::JobDone`].
+    StopJob {
+        /// The job's id.
+        id: u64,
+    },
     /// Suspend vied, giving the terminal back to the shell that started it (`CTRL-Z`); the
     /// answer, once resumed, is [`ServiceMessage::Resumed`].
     Suspend,
@@ -813,6 +926,12 @@ pub enum Effect {
     },
     /// Close the picker: its items are dropped, and the commands listing them stopped.
     PickerClose {
+        /// The picker's id.
+        id: u64,
+    },
+    /// Send every item that matches the picker's query, as
+    /// [`ServiceMessage::PickerExported`] (`<C-q>`, which fills the quickfix list).
+    PickerExport {
         /// The picker's id.
         id: u64,
     },
