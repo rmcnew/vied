@@ -73,16 +73,27 @@ impl Editor {
     /// keys trigger (Vim's `handle_mapping()`). `end_is_complete` says that no key follows the
     /// queued ones, as for `:normal`, so a mapping is decided without waiting.
     pub(super) fn next_input(&mut self, end_is_complete: bool) -> Input {
+        let lsp = self
+            .mapping_mode()
+            .is_some_and(|mode| !self.lsp_keymaps.is_empty(mode))
+            && self.has_language_server();
         if let Some(mode) = self.mapping_mode()
-            && !self.keymaps.is_empty(mode)
+            && (lsp || !self.keymaps.is_empty(mode))
         {
-            let (keys, blocked) = self.typeahead.mappable_keys(self.keymaps.longest(mode));
+            let longest = if lsp {
+                self.keymaps
+                    .longest(mode)
+                    .max(self.lsp_keymaps.longest(mode))
+            } else {
+                self.keymaps.longest(mode)
+            };
+            let (keys, blocked) = self.typeahead.mappable_keys(longest);
             if let Some(&first) = keys.first()
                 && self.maps_first_key(mode, first)
             {
                 let timed_out = std::mem::take(&mut self.map_timed_out);
                 let complete = blocked || timed_out || end_is_complete;
-                match self.keymaps.lookup(mode, &keys, complete) {
+                match self.lookup_mapping(mode, &keys, complete, lsp) {
                     MapLookup::Wait => {
                         self.wait_for_mapping(keys.len());
                         return Input::Wait;
@@ -107,6 +118,42 @@ impl Editor {
             Some(Next::Typed(Typed::Paste(text))) => Input::Paste(text),
             Some(Next::Stuffed(key, depth)) => Input::Stuffed(key.simplified(), depth),
         }
+    }
+
+    /// The mapping that `keys` trigger: with `lsp`, the LSP keys of a buffer with a language
+    /// server first (design G16), unless a mapping of the user's has the same keys, which
+    /// replaces them as it replaces vied's other default mappings.
+    fn lookup_mapping(
+        &self,
+        mode: MapMode,
+        keys: &[KeyInput],
+        complete: bool,
+        lsp: bool,
+    ) -> MapLookup<'_> {
+        if lsp {
+            match self.lsp_keymaps.lookup(mode, keys, complete) {
+                MapLookup::Match { len, mapping } => {
+                    let own = keys
+                        .get(..len)
+                        .map(|lhs| self.keymaps.lookup(mode, lhs, true));
+                    if let Some(
+                        found @ MapLookup::Match {
+                            len: own_len,
+                            mapping: own,
+                        },
+                    ) = own
+                        && own_len == len
+                        && own.origin() != MapOrigin::Default
+                    {
+                        return found;
+                    }
+                    return MapLookup::Match { len, mapping };
+                }
+                MapLookup::Wait => return MapLookup::Wait,
+                MapLookup::None => {}
+            }
+        }
+        self.keymaps.lookup(mode, keys, complete)
     }
 
     /// The mode whose mappings apply to the next key, or `None` where keys are never mapped:
@@ -288,6 +335,38 @@ impl Editor {
             NamedAction::PickerGrep => self.open_picker(PickerSource::Grep),
             NamedAction::PickerCommands => self.open_picker(PickerSource::Commands),
             NamedAction::PickerHelp => self.open_picker(PickerSource::Help),
+            NamedAction::PickerSymbols => self.open_picker(PickerSource::Symbols),
+            NamedAction::LspHover => self.lsp_hover(),
+            NamedAction::LspDefinition => self.lsp_goto(super::lsp_features::GotoKind::Definition),
+            NamedAction::LspDeclaration => {
+                self.lsp_goto(super::lsp_features::GotoKind::Declaration);
+            }
+            NamedAction::LspTypeDefinition => {
+                self.lsp_goto(super::lsp_features::GotoKind::TypeDefinition);
+            }
+            NamedAction::LspImplementation => {
+                self.lsp_goto(super::lsp_features::GotoKind::Implementation);
+            }
+            NamedAction::LspReferences => self.lsp_references(),
+            NamedAction::LspRename => self.lsp_rename_prompt(),
+            NamedAction::LspCodeAction => {
+                let range = self.visual.as_ref().map(|v| {
+                    let cursor = self.window.cursor().line;
+                    (v.anchor.line.min(cursor), v.anchor.line.max(cursor))
+                });
+                if range.is_some() {
+                    self.exit_visual();
+                }
+                self.lsp_code_actions(range);
+            }
+            NamedAction::LspDocumentSymbols => self.lsp_document_symbols(),
+            NamedAction::LspSignatureHelp => self.lsp_signature_help(),
+            NamedAction::LspFormat => {
+                self.lsp_format_buffer(None);
+            }
+            NamedAction::DiagnosticNext => self.diagnostic_jump(true),
+            NamedAction::DiagnosticPrevious => self.diagnostic_jump(false),
+            NamedAction::DiagnosticShow => self.diagnostic_detail(),
         }
     }
 
@@ -347,6 +426,7 @@ impl Editor {
         let mut errors = update.errors;
         errors.extend(self.presentation_loaded(update.presentation));
         self.quickfix_config = update.quickfix;
+        self.lsp.config = update.lsp;
         if errors.is_empty() {
             self.info("Configuration reloaded");
         } else {
@@ -701,7 +781,7 @@ mod tests {
         keys(&mut editor, ":nnoremap X dd<CR>Q");
         assert_eq!(contents(&editor), "bcd");
         let effects = keys(&mut editor, "<C-p>");
-        let Some(Effect::LoadConfig { path }) = effects
+        let Some(Effect::LoadConfig { path, .. }) = effects
             .iter()
             .find(|e| matches!(e, Effect::LoadConfig { .. }))
             .cloned()
@@ -718,6 +798,7 @@ mod tests {
             )],
             presentation: Default::default(),
             quickfix: Default::default(),
+            lsp: crate::core::lsp::config::LspConfig::default(),
             errors: Vec::new(),
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(
@@ -771,6 +852,7 @@ mod tests {
             mappings: Vec::new(),
             presentation: Default::default(),
             quickfix: Default::default(),
+            lsp: crate::core::lsp::config::LspConfig::default(),
             errors: vec!["c:1:1: one".into(), "c:2:1: two".into()],
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(

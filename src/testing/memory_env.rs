@@ -32,6 +32,43 @@ pub struct ScriptedProcess {
     pub delay: Duration,
 }
 
+/// The standard streams and command line of a process that [`MemoryEnv::serve_process`]
+/// runs: the handler reads `stdin` and writes `stdout` and `stderr`.
+#[derive(Debug)]
+pub struct ProcessIo {
+    /// The arguments it was started with.
+    pub args: Vec<String>,
+    /// Its working directory.
+    pub cwd: Option<EnvPath>,
+    /// What vied writes to it.
+    pub stdin: tokio::io::DuplexStream,
+    /// What it writes to vied.
+    pub stdout: tokio::io::DuplexStream,
+    /// Its standard error.
+    pub stderr: tokio::io::DuplexStream,
+}
+
+/// The code of a served process: it runs until it returns its exit code, or until it is
+/// killed.
+pub type ProcessHandler = Arc<dyn Fn(ProcessIo) -> BoxFuture<'static, i32> + Send + Sync>;
+
+#[derive(Clone)]
+struct Served {
+    program: String,
+    handler: ProcessHandler,
+}
+
+impl std::fmt::Debug for Served {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Served")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How much a served process's pipes buffer.
+const PIPE_CAPACITY: usize = 64 * 1024;
+
 #[derive(Debug, Clone)]
 enum Node {
     /// A name for the file with this inode number; several names make hard links.
@@ -86,6 +123,8 @@ struct State {
     failures: Vec<(EnvOp, EnvErrorKind)>,
     write_failures: Vec<(WriteStep, EnvErrorKind)>,
     processes: Vec<ScriptedProcess>,
+    served: Vec<Served>,
+    spawned: Vec<CommandSpec>,
     unique: u64,
 }
 
@@ -361,6 +400,21 @@ impl MemoryEnv {
     /// Adds a process that [`Environment::spawn`] can start.
     pub fn script_process(&self, process: ScriptedProcess) {
         self.lock().processes.push(process);
+    }
+
+    /// Makes [`Environment::spawn`] run `handler` for `program`, with any arguments, as a
+    /// task connected to the process's pipes; killing the process aborts the task.
+    pub fn serve_process(&self, program: &str, handler: ProcessHandler) {
+        self.lock().served.push(Served {
+            program: program.to_string(),
+            handler,
+        });
+    }
+
+    /// The commands started so far, in order.
+    #[must_use]
+    pub fn spawned(&self) -> Vec<CommandSpec> {
+        self.lock().spawned.clone()
     }
 
     fn injected(&self, op: EnvOp, path: Option<&EnvPath>) -> Result<(), EnvError> {
@@ -865,6 +919,33 @@ impl Environment for MemoryEnv {
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
+            let served = {
+                let mut state = self.lock();
+                state.spawned.push(command.clone());
+                state.served.iter().find(|p| p.program == program).cloned()
+            };
+            if let Some(served) = served {
+                let (stdin, child_stdin) = tokio::io::duplex(PIPE_CAPACITY);
+                let (child_stdout, stdout) = tokio::io::duplex(PIPE_CAPACITY);
+                let (child_stderr, stderr) = tokio::io::duplex(PIPE_CAPACITY);
+                let io = ProcessIo {
+                    args,
+                    cwd: command.working_dir().cloned(),
+                    stdin: child_stdin,
+                    stdout: child_stdout,
+                    stderr: child_stderr,
+                };
+                let task = tokio::spawn((served.handler)(io));
+                return Ok(Child::new(
+                    Some(Box::new(stdin)),
+                    Some(Box::new(stdout)),
+                    Some(Box::new(stderr)),
+                    Box::new(ServedChild {
+                        task: Some(task),
+                        status: None,
+                    }),
+                ));
+            }
             let script = self
                 .lock()
                 .processes
@@ -888,6 +969,61 @@ impl Environment for MemoryEnv {
             ))
         }
         .boxed()
+    }
+}
+
+/// A process that a handler runs as a task.
+#[derive(Debug)]
+struct ServedChild {
+    task: Option<tokio::task::JoinHandle<i32>>,
+    status: Option<ProcessStatus>,
+}
+
+impl ChildControl for ServedChild {
+    fn wait(&mut self) -> BoxFuture<'_, Result<ProcessStatus, EnvError>> {
+        async move {
+            if let Some(status) = self.status {
+                return Ok(status);
+            }
+            let status = match self.task.take() {
+                Some(task) => match task.await {
+                    Ok(code) => ProcessStatus {
+                        code: Some(code),
+                        signal: None,
+                    },
+                    Err(_) => ProcessStatus {
+                        code: None,
+                        signal: Some(SIGKILL),
+                    },
+                },
+                None => ProcessStatus {
+                    code: None,
+                    signal: Some(SIGKILL),
+                },
+            };
+            self.status = Some(status);
+            Ok(status)
+        }
+        .boxed()
+    }
+
+    fn kill(&mut self) -> BoxFuture<'_, Result<(), EnvError>> {
+        async move {
+            if let Some(task) = self.task.take() {
+                task.abort();
+                let _ = task.await;
+                self.status.get_or_insert(ProcessStatus {
+                    code: None,
+                    signal: Some(SIGKILL),
+                });
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn id(&self) -> Option<u32> {
+        None
     }
 }
 

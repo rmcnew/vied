@@ -183,8 +183,12 @@ The groups are Vim's. For the screen: `Normal`; `NonText` (the `eol` character o
 characters of 'listchars'); `LineNr`, `CursorLineNr`, and `SignColumn` (the gutter);
 `CursorLine`; `StatusLine` and `StatusLineNC`; `VertSplit`; `TabLine`, `TabLineSel`,
 `TabLineFill`, and `Title` (the tab line); `ErrorMsg`, `WarningMsg`, `MoreMsg`, `ModeMsg`,
-and `Question` (the command line); `Visual`; `Search` and `IncSearch`; `MatchParen`; and
-`Pmenu` and `PmenuSel` (menus). For text: `Comment`,
+and `Question` (the command line); `Visual`; `Search` and `IncSearch`; `MatchParen`;
+`Pmenu` and `PmenuSel` (menus); `FloatBorder` (the borders of the picker and of popups);
+and, as in Neovim, `DiagnosticError`, `DiagnosticWarn`, `DiagnosticInfo`, and `DiagnosticHint`
+(the signs of diagnostics, [lsp-diagnostics](#)) and `DiagnosticUnderlineError`,
+`DiagnosticUnderlineWarn`, `DiagnosticUnderlineInfo`, and `DiagnosticUnderlineHint` (the text
+they are about). For text: `Comment`,
 `Constant`, `String`, `Character`, `Number`, `Boolean`, `Float`, `Identifier`, `Function`,
 `Statement`, `Conditional`, `Repeat`, `Label`, `Operator`, `Keyword`, `Exception`,
 `PreProc`, `Include`, `Define`, `Macro`, `Type`, `StorageClass`, `Structure`, `Typedef`,

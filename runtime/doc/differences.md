@@ -31,6 +31,8 @@ on purpose, and the Vim features it does not have.
 - Some options keep their value for a later feature and change nothing yet; they are marked
   *Reserved* in [option-list](#).
 - ['fileformat'](#) `mac` is accepted, and a buffer with it is written with LF line endings.
+- A project's `.vied/config.toml` applies over the configuration once the project is trusted
+  and the file approved ([project-config](#)); Vim's 'exrc' has no such approval.
 
 ## Files, recovery, and undo {#diff-files}
 
@@ -175,6 +177,19 @@ on purpose, and the Vim features it does not have.
   large, a directory, or not readable), and say why. Vim runs the command in the empty
   buffer; in vied, a command there that writes with `!` could replace a file too large to
   read with nothing.
+
+## Language servers {#diff-lsp}
+
+- vied is a client of the Language Server Protocol ([lsp](#)); Vim has none built in. In a
+  buffer with a running server, [`K`](#lsp-K), [`gd`](#lsp-gd), and [`gD`](#lsp-gD) ask the
+  server instead of using 'keywordprg' or searching, and `gr` starts the keys `grn`, `grr`,
+  `gra`, `gri`, and `grt` (as in Neovim), so Vim's `gr` (virtual replace of one character)
+  waits for the next key there. `]d`, `[d`, `CTRL-W d`, `gO`, and `CTRL-S` in Insert mode are
+  added too. Elsewhere all these keys keep Vim's meaning.
+- `CTRL-X CTRL-O` completes from the server, not from 'omnifunc'.
+- With a server that formats ranges, `gq` and `=` format with it where 'formatprg' and
+  'equalprg' are empty.
+- Language servers start only in a trusted project ([project-trust](#)).
 
 ## Help {#diff-help}
 

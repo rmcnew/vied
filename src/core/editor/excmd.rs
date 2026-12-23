@@ -467,6 +467,8 @@ impl Editor {
             CommandId::Grep(kind, add) => self.ex_grep(&call, kind, add),
             CommandId::Make(kind) => self.ex_make(&call, kind),
             CommandId::Job => self.ex_job(&call),
+            CommandId::Lsp => self.ex_lsp(&call.command.args),
+            CommandId::Trust => self.ex_trust(&call.command.args),
             CommandId::Recover => {
                 if let Ok(file) = self.ex_file_arg(&call) {
                     self.recover_command(bang, file.as_deref());

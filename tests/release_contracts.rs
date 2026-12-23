@@ -102,6 +102,24 @@ fn text_conversions_return_errors_and_log_violations() {
 }
 
 #[test]
+fn an_lsp_position_outside_the_text_is_clamped_and_logged() {
+    use vied::core::lsp::position::{PositionEncoding, to_lsp};
+    use vied::core::text::{ByteCol, Position};
+    let log = Captured::default();
+    let _guard = log.install();
+    let text = Text::from("ab\ncd");
+    for encoding in [PositionEncoding::Utf8, PositionEncoding::Utf16] {
+        let lsp = to_lsp(
+            &text,
+            Position::new(LineIdx::new(9), ByteCol::new(9)),
+            encoding,
+        );
+        assert_eq!((lsp.line, lsp.character), (1, 2));
+        log.take_violation("to_lsp");
+    }
+}
+
+#[test]
 fn malformed_transactions_change_nothing_and_log_violations() {
     let log = Captured::default();
     let _guard = log.install();

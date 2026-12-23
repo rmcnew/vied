@@ -268,6 +268,10 @@ pub enum CommandId {
     Make(ListKind),
     /// `:Job`.
     Job,
+    /// `:Lsp`.
+    Lsp,
+    /// `:Trust`.
+    Trust,
     /// `:DebugPanic`, a test-only hook that panics on purpose.
     #[cfg(feature = "test-util")]
     DebugPanic,
@@ -843,6 +847,8 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("Tree", 4, C::Tree, EXTRA | TRLBAR),
     CommandSpec::new("Pick", 4, C::Pick, EXTRA | TRLBAR),
     CommandSpec::new("Job", 3, C::Job, EXTRA | TRLBAR),
+    CommandSpec::new("Lsp", 3, C::Lsp, EXTRA | TRLBAR),
+    CommandSpec::new("Trust", 5, C::Trust, EXTRA | TRLBAR),
     // The commands of Vim's matchparen plugin (`:help matchparen`).
     CommandSpec::new("DoMatchParen", 3, C::MatchParen(true), TRLBAR),
     CommandSpec::new("NoMatchParen", 3, C::MatchParen(false), TRLBAR),

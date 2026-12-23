@@ -373,7 +373,7 @@ impl Editor {
     }
 
     /// Returns `true` if a window of the current tab page shows `buffer`.
-    fn is_shown(&self, buffer: BufferId) -> bool {
+    pub(super) fn is_shown(&self, buffer: BufferId) -> bool {
         self.screen_windows()
             .iter()
             .any(|shown| shown.window.buffer() == buffer)

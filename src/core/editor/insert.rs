@@ -27,7 +27,7 @@ use super::{END_OF_LINE, Editor};
 const MAX_COMPLETIONS: usize = 1_000;
 
 /// An Insert or Replace session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct InsertSession {
     /// The buffer typed in.
     buffer: BufferId,
@@ -44,7 +44,7 @@ pub(super) struct InsertSession {
     block: Option<BlockInsert>,
     /// The keys typed, for `.`.
     pub(super) keys: Vec<KeyInput>,
-    completion: Option<Completion>,
+    pub(super) completion: Option<Completion>,
     /// The line holds only indent inserted by 'autoindent' (Vim's `did_ai`), which is removed
     /// if nothing else is typed on it.
     auto_indent: Option<LineIdx>,
@@ -104,17 +104,22 @@ struct BlockInsert {
     return_to: Option<usize>,
 }
 
-/// Keyword completion (`:help i_CTRL-N`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Completion {
-    start: ByteCol,
-    original: String,
+/// Keyword, file name, and language-server completion (`:help i_CTRL-N`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Completion {
+    pub(super) start: ByteCol,
+    pub(super) original: String,
     /// The matches in the order they are shown: as found for `<C-n>`, reversed for `<C-p>`,
     /// so that the nearest match is always next to the original text.
-    matches: Vec<String>,
-    selected: Option<usize>,
+    pub(super) matches: Vec<String>,
+    /// What the popup shows for each match: the match, or for a language server's items the
+    /// label with its kind and detail.
+    pub(super) labels: Vec<String>,
+    pub(super) selected: Option<usize>,
     /// Started with `<C-p>`: matches are numbered from the end of the list.
-    backward: bool,
+    pub(super) backward: bool,
+    /// The items of a language server, when it gave the matches.
+    pub(super) lsp: Option<super::lsp_complete::LspCompletion>,
 }
 
 /// A `<C-x><C-f>` waiting for its directory listing.
@@ -169,7 +174,7 @@ impl Editor {
         let session = self.insert.as_ref()?;
         let completion = session.completion.as_ref()?;
         Some(CompletionMenu {
-            items: &completion.matches,
+            items: &completion.labels,
             selected: completion.selected,
             anchor: Position::new(self.window.cursor().line, completion.start),
         })
@@ -393,6 +398,12 @@ impl Editor {
                     self.start_file_completion();
                     return;
                 }
+                if key == KeyInput::ctrl('o') {
+                    self.record_insert_key(key);
+                    self.end_completion();
+                    self.start_lsp_completion(true);
+                    return;
+                }
             }
         }
         if self.completion_key(key) {
@@ -423,6 +434,7 @@ impl Editor {
                     session.inserted_space = true;
                 }
                 self.insert_char(c);
+                self.lsp_maybe_trigger(c);
             }
             Key::Enter => self.insert_newline(),
             Key::Char('m' | 'j') if ctrl => self.insert_newline(),
@@ -2020,9 +2032,11 @@ impl Editor {
             session.completion = Some(Completion {
                 start: ByteCol::new(start),
                 original: prefix,
+                labels: matches.clone(),
                 matches,
                 selected: None,
                 backward: !forward,
+                lsp: None,
             });
         }
         self.set_completion(Some(first));
@@ -2044,7 +2058,7 @@ impl Editor {
     }
 
     /// Replaces the completed word with the selected match, or the original text.
-    fn set_completion(&mut self, selected: Option<usize>) {
+    pub(super) fn set_completion(&mut self, selected: Option<usize>) {
         let cursor = self.window.cursor();
         let Some(completion) = self.insert.as_mut().and_then(|s| s.completion.as_mut()) else {
             return;
@@ -2057,6 +2071,7 @@ impl Editor {
         let start = completion.start;
         let total = completion.matches.len();
         let backward = completion.backward;
+        let from_server = completion.lsp.is_some();
         let Some(text) = self.text() else {
             return;
         };
@@ -2071,6 +2086,10 @@ impl Editor {
                 cursor.line,
                 ByteCol::new(start.get() + word_len),
             ));
+        }
+        if from_server {
+            self.lsp_completion_selected(selected);
+            return;
         }
         match selected {
             // Matches are numbered in the order they were found.
@@ -2090,6 +2109,11 @@ impl Editor {
         let Some(completion) = session.completion.take() else {
             return;
         };
+        self.popup = None;
+        let extra = completion.lsp.as_ref().and_then(|lsp| {
+            let item = lsp.items.get(completion.selected?)?;
+            Some((lsp.key.clone(), item.additional_text_edits.clone()?))
+        });
         // `.` repeats the completed word as typed text.
         let typed_len = completion.original.chars().count();
         let line = self
@@ -2105,7 +2129,7 @@ impl Editor {
             // Drop the completion keys recorded and replay the word instead.
             while session.keys.last().is_some_and(|k| {
                 k.modifiers().ctrl
-                    && matches!(k.code(), Key::Char('n' | 'p' | 'e' | 'y' | 'x' | 'f'))
+                    && matches!(k.code(), Key::Char('n' | 'p' | 'e' | 'y' | 'x' | 'f' | 'o'))
             }) {
                 session.keys.pop();
             }
@@ -2119,6 +2143,9 @@ impl Editor {
             session.typed.push_str(&word);
         }
         self.redraw = true;
+        if let Some((key, edits)) = extra {
+            self.lsp_additional_edits(&key, &edits);
+        }
     }
 
     /// `<C-x><C-f>` (`:help i_CTRL-X_CTRL-F`): completes the file name before the cursor,
@@ -2181,7 +2208,7 @@ impl Editor {
             self.error(FILE_COMPLETION_FAILED);
             return;
         }
-        let matches = names
+        let matches: Vec<String> = names
             .iter()
             .map(|name| format!("{}{name}", wait.query.dir))
             .collect();
@@ -2189,9 +2216,11 @@ impl Editor {
             session.completion = Some(Completion {
                 start: wait.start,
                 original: wait.original,
+                labels: matches.clone(),
                 matches,
                 selected: None,
                 backward: false,
+                lsp: None,
             });
         }
         self.set_completion(Some(0));

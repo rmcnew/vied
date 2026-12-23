@@ -313,6 +313,34 @@ impl Editor {
             CommandId::Buffer | CommandId::Bdelete | CommandId::Bwipeout => self.buffer_names(word),
             CommandId::Config => fixed(&["edit", "reload"]),
             CommandId::Tree => fixed(&["toggle", "reveal"]),
+            CommandId::Lsp => {
+                // The action, then for `restart`, `stop`, and `log` the servers' names.
+                let before = self.command_line.get(..start).unwrap_or("");
+                let mut words = before.split_whitespace().skip(1);
+                match words.next() {
+                    None => fixed(&["info", "restart", "stop", "log", "diagnostics", "format"]),
+                    Some("restart" | "stop" | "log") => {
+                        let mut names: Vec<String> = self
+                            .lsp
+                            .servers
+                            .keys()
+                            .map(|k| k.name.clone())
+                            .filter(|n| n.starts_with(word))
+                            .collect();
+                        names.sort();
+                        names.dedup();
+                        names
+                    }
+                    Some(_) => return false,
+                }
+            }
+            CommandId::Trust => {
+                let before = self.command_line.get(..start).unwrap_or("");
+                if before.split_whitespace().count() > 1 {
+                    return self.complete_file(start, word, true, backward);
+                }
+                fixed(&["show", "revoke"])
+            }
             CommandId::Job => {
                 // The action, then for `stop` the running jobs and for `view` every job.
                 let before = self.command_line.get(..start).unwrap_or("");
@@ -768,6 +796,25 @@ mod tests {
         assert_eq!(ed.command_line(), "put \"");
         let _ = keys(&mut ed, "<C-u>e %<Tab>");
         assert_eq!(ed.command_line(), "e alpha.txt");
+    }
+
+    #[test]
+    fn tab_completes_lsp_and_trust_actions() {
+        let mut ed = editor("x");
+        let _ = keys(&mut ed, ":Lsp <Tab>");
+        assert_eq!(ed.command_line(), "Lsp info");
+        assert_eq!(
+            menu(&ed).map(|m| m.0),
+            Some(
+                ["info", "restart", "stop", "log", "diagnostics", "format"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        let _ = keys(&mut ed, "<C-u>Lsp d<Tab>");
+        assert_eq!(ed.command_line(), "Lsp diagnostics");
+        let _ = keys(&mut ed, "<C-u>Trust r<Tab>");
+        assert_eq!(ed.command_line(), "Trust revoke");
     }
 
     #[test]

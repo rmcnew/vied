@@ -6,6 +6,8 @@
 //! library's own dependencies.
 
 pub mod conformance;
+mod fake_lsp;
 mod memory_env;
 
-pub use memory_env::{MemoryEnv, ScriptedProcess, WriteStep};
+pub use fake_lsp::{FakeReply, FakeServer};
+pub use memory_env::{MemoryEnv, ProcessHandler, ProcessIo, ScriptedProcess, WriteStep};

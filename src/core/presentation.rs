@@ -50,11 +50,15 @@ pub enum StatusComponent {
     Encoding,
     /// The cursor position and where the window is in the buffer (`12,5  Top`).
     Position,
+    /// The buffer's diagnostics, counted by severity (`E2 W1`).
+    Diagnostics,
+    /// What a language server reports it is doing (`$/progress`), in the current window.
+    Lsp,
 }
 
 impl StatusComponent {
     /// Every component, in the order the configuration names them.
-    pub const ALL: [StatusComponent; 7] = [
+    pub const ALL: [StatusComponent; 9] = [
         StatusComponent::Mode,
         StatusComponent::Env,
         StatusComponent::File,
@@ -62,6 +66,8 @@ impl StatusComponent {
         StatusComponent::FileType,
         StatusComponent::Encoding,
         StatusComponent::Position,
+        StatusComponent::Diagnostics,
+        StatusComponent::Lsp,
     ];
 
     /// The name the configuration uses.
@@ -75,6 +81,8 @@ impl StatusComponent {
             StatusComponent::FileType => "filetype",
             StatusComponent::Encoding => "encoding",
             StatusComponent::Position => "position",
+            StatusComponent::Diagnostics => "diagnostics",
+            StatusComponent::Lsp => "lsp",
         }
     }
 
@@ -119,6 +127,8 @@ impl Default for StatusLineLayout {
                 StatusComponent::Flags,
             ],
             right: vec![
+                StatusComponent::Lsp,
+                StatusComponent::Diagnostics,
                 StatusComponent::FileType,
                 StatusComponent::Encoding,
                 StatusComponent::Position,

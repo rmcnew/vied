@@ -219,6 +219,37 @@ pub enum NamedAction {
     PickerCommands,
     /// `picker.help`: picks a help tag, as `:Pick help` does.
     PickerHelp,
+    /// `picker.symbols`: picks a workspace symbol, as `:Pick symbols` does.
+    PickerSymbols,
+    /// `lsp.hover`: hover information in a popup (`K` with a language server).
+    LspHover,
+    /// `lsp.definition`: goes to the definition (`gd` with a language server).
+    LspDefinition,
+    /// `lsp.declaration`: goes to the declaration (`gD`).
+    LspDeclaration,
+    /// `lsp.type_definition`: goes to the type definition (`grt`).
+    LspTypeDefinition,
+    /// `lsp.implementation`: goes to the implementation (`gri`).
+    LspImplementation,
+    /// `lsp.references`: the references to the quickfix list (`grr`).
+    LspReferences,
+    /// `lsp.rename`: renames the symbol under the cursor (`grn`).
+    LspRename,
+    /// `lsp.code_action`: picks a code action (`gra`).
+    LspCodeAction,
+    /// `lsp.document_symbols`: picks a symbol of the buffer (`gO`).
+    LspDocumentSymbols,
+    /// `lsp.signature_help`: the signature of the call around the cursor (`<C-s>` in Insert
+    /// mode).
+    LspSignatureHelp,
+    /// `lsp.format`: formats the buffer, as `:Lsp format` does.
+    LspFormat,
+    /// `diagnostic.next`: the next diagnostic (`]d`).
+    DiagnosticNext,
+    /// `diagnostic.previous`: the previous diagnostic (`[d`).
+    DiagnosticPrevious,
+    /// `diagnostic.show`: the diagnostics of the line in a popup (`<C-w>d`).
+    DiagnosticShow,
 }
 
 impl NamedAction {
@@ -234,6 +265,21 @@ impl NamedAction {
         Self::PickerGrep,
         Self::PickerCommands,
         Self::PickerHelp,
+        Self::PickerSymbols,
+        Self::LspHover,
+        Self::LspDefinition,
+        Self::LspDeclaration,
+        Self::LspTypeDefinition,
+        Self::LspImplementation,
+        Self::LspReferences,
+        Self::LspRename,
+        Self::LspCodeAction,
+        Self::LspDocumentSymbols,
+        Self::LspSignatureHelp,
+        Self::LspFormat,
+        Self::DiagnosticNext,
+        Self::DiagnosticPrevious,
+        Self::DiagnosticShow,
     ];
 
     /// The name configuration uses for the action.
@@ -250,6 +296,21 @@ impl NamedAction {
             Self::PickerGrep => "picker.grep",
             Self::PickerCommands => "picker.commands",
             Self::PickerHelp => "picker.help",
+            Self::PickerSymbols => "picker.symbols",
+            Self::LspHover => "lsp.hover",
+            Self::LspDefinition => "lsp.definition",
+            Self::LspDeclaration => "lsp.declaration",
+            Self::LspTypeDefinition => "lsp.type_definition",
+            Self::LspImplementation => "lsp.implementation",
+            Self::LspReferences => "lsp.references",
+            Self::LspRename => "lsp.rename",
+            Self::LspCodeAction => "lsp.code_action",
+            Self::LspDocumentSymbols => "lsp.document_symbols",
+            Self::LspSignatureHelp => "lsp.signature_help",
+            Self::LspFormat => "lsp.format",
+            Self::DiagnosticNext => "diagnostic.next",
+            Self::DiagnosticPrevious => "diagnostic.previous",
+            Self::DiagnosticShow => "diagnostic.show",
         }
     }
 

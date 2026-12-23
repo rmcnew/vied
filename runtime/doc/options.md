@@ -142,6 +142,12 @@ boolean (default off), local to window
 Highlights the line of the cursor with `CursorLine`, and its number with `CursorLineNr`
 (see [highlight-groups](#)).
 
+### diagnostictext {#'diagnostictext'} {#'dgt'} {#'nodiagnostictext'} {#'nodgt'}
+boolean (default off), local to window
+
+Shows the most serious diagnostic of each line after its text, in the color of its sign,
+where there is room (see [lsp-diagnostics](#)). Not in Vim.
+
 ### diffopt {#'diffopt'} {#'dip'}
 string list (default `internal,filler,closeoff,algorithm:histogram`), global
 

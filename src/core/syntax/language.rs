@@ -181,6 +181,10 @@ pub struct LanguageConfig {
     pub indentation: Indentation,
     /// Which languages its injection query may start.
     pub injections: Option<Injections>,
+    /// The language servers its files use, in order (`language_servers`); `[]` for none.
+    pub language_servers: Option<Vec<String>>,
+    /// Whether its buffers are formatted before they are written (`format_on_save`).
+    pub format_on_save: Option<bool>,
 }
 
 /// The rule that detected a file's language, from the strongest to the weakest.

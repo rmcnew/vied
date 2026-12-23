@@ -559,7 +559,7 @@ impl Editor {
     /// ([`Editor::command_waits`]), or a file is being written, or the window's file read.
     /// Vim does both before it runs the next command.
     pub(super) fn frames_wait(&self) -> bool {
-        self.command_waits() || self.pending_write.is_some() || self.reading_window_file()
+        self.command_waits() || self.writing() || self.reading_window_file()
     }
 
     /// Returns `true` while commands that run commands wait for a job, a write, or a read:
@@ -567,7 +567,7 @@ impl Editor {
     pub(super) fn commands_hold_input(&self) -> bool {
         self.waiting_job.is_some()
             || self.list_run_waiting()
-            || (self.in_frame() && (self.pending_write.is_some() || self.reading_window_file()))
+            || (self.in_frame() && (self.writing() || self.reading_window_file()))
     }
 
     /// Returns `true` while the keys of a `:normal` must wait: a command in them waits for
@@ -627,7 +627,7 @@ impl Editor {
     /// job is one that commands wait for. Returns `true` if it does.
     pub(super) fn line_waits(&mut self, before: LineMarks, rest: &str) -> bool {
         let job = self.started_job.take();
-        let waits = (!before.writing && self.pending_write.is_some())
+        let waits = (!before.writing && self.writing())
             || (!before.reading && self.reading_window_file())
             || job.is_some()
             || self.shell_running()
@@ -651,7 +651,7 @@ impl Editor {
     pub(super) fn line_marks(&mut self) -> LineMarks {
         self.started_job = None;
         LineMarks {
-            writing: self.pending_write.is_some(),
+            writing: self.writing(),
             reading: self.reading_window_file(),
             seq: self.frame_seq,
         }

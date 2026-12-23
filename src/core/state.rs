@@ -48,6 +48,9 @@ pub struct SavedState {
     /// The files opened recently, oldest first; at most [`RECENT_FILES_LIMIT`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_files: Vec<SavedRecentFile>,
+    /// The projects the user decided to trust or not (design §17.1, D29).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trust: Vec<crate::core::trust::SavedTrust>,
 }
 
 impl SavedState {
@@ -57,6 +60,7 @@ impl SavedState {
         self.command_history = merge_history(&self.command_history, &other.command_history, limit);
         self.search_history = merge_history(&self.search_history, &other.search_history, limit);
         self.recent_files = merge_recent(&self.recent_files, &other.recent_files);
+        self.trust = crate::core::trust::merge_trust(&self.trust, &other.trust);
     }
 
     /// Returns `true` if there is nothing to keep.
@@ -65,6 +69,7 @@ impl SavedState {
         self.command_history.is_empty()
             && self.search_history.is_empty()
             && self.recent_files.is_empty()
+            && self.trust.is_empty()
     }
 }
 
@@ -242,6 +247,7 @@ mod tests {
                 ..entry("foo", 2)
             }],
             recent_files: Vec::new(),
+            trust: Vec::new(),
         };
         let json = serde_json::to_string(&state)?;
         assert_eq!(

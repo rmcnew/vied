@@ -265,7 +265,9 @@ impl Editor {
             },
             PromptPurpose::FileChanged { .. }
             | PromptPurpose::BackwardsRange { .. }
-            | PromptPurpose::TreeDelete { .. } => {}
+            | PromptPurpose::TreeDelete { .. }
+            | PromptPurpose::Trust { .. }
+            | PromptPurpose::LspMessage { .. } => {}
         }
     }
 

@@ -59,6 +59,11 @@ impl Editor {
 
     /// Opens a picker over `source`, replacing one that is open.
     pub(super) fn open_picker(&mut self, source: PickerSource) {
+        if source == PickerSource::Symbols && self.lsp_symbols_server().is_none() {
+            self.error("vied: no running language server offers workspace symbols");
+            self.fail();
+            return;
+        }
         let feed = match source {
             PickerSource::Files | PickerSource::Grep => {
                 let Some(root) = self.current_dir().cloned() else {
@@ -93,6 +98,11 @@ impl Editor {
                 }
                 PickerFeed::Items(items)
             }
+            // The server's answers fill these; workspace symbols are asked for again as the
+            // query changes.
+            PickerSource::Symbols | PickerSource::Outline | PickerSource::CodeActions => {
+                PickerFeed::Items(Vec::new())
+            }
         };
         self.close_picker();
         self.next_picker = self.next_picker.wrapping_add(1);
@@ -100,6 +110,38 @@ impl Editor {
         self.picker = Some(PickerState::new(id, source));
         self.effects.push(Effect::PickerOpen { id, feed });
         self.redraw = true;
+        if source == PickerSource::Symbols {
+            self.lsp_workspace_symbols(id, String::new());
+        }
+    }
+
+    /// Opens a picker over items a language server gave (`gO`, `gra`).
+    pub(super) fn open_items_picker(&mut self, source: PickerSource, items: Vec<PickerItem>) {
+        self.close_picker();
+        self.next_picker = self.next_picker.wrapping_add(1);
+        let id = self.next_picker;
+        self.picker = Some(PickerState::new(id, source));
+        self.effects.push(Effect::PickerOpen {
+            id,
+            feed: PickerFeed::Items(items),
+        });
+        self.redraw = true;
+    }
+
+    /// Workspace symbols arrived for picker `id`: they replace its items, matched against
+    /// its query as it is now.
+    pub(super) fn symbols_arrived(&mut self, id: u64, items: Vec<PickerItem>) {
+        let Some(picker) = self.picker.as_ref().filter(|p| p.id() == id) else {
+            return;
+        };
+        let query = picker.query().to_string();
+        self.effects.push(Effect::PickerOpen {
+            id,
+            feed: PickerFeed::Items(items),
+        });
+        if !query.is_empty() {
+            self.effects.push(Effect::PickerQuery { id, query });
+        }
     }
 
     /// Closes the picker, if it is open.
@@ -260,7 +302,10 @@ impl Editor {
                     PickTarget::Buffer(buffer) => {
                         (self.buffers.get(buffer)?.location()?.clone(), None, None)
                     }
-                    PickTarget::Command(_) | PickTarget::Action(_) | PickTarget::Help(_) => {
+                    PickTarget::Command(_)
+                    | PickTarget::Action(_)
+                    | PickTarget::Help(_)
+                    | PickTarget::CodeAction(_) => {
                         return None;
                     }
                 };
@@ -423,8 +468,15 @@ impl Editor {
             return;
         }
         let id = picker.id();
+        let source = picker.source();
         picker.set_query(query.clone());
-        self.effects.push(Effect::PickerQuery { id, query });
+        self.effects.push(Effect::PickerQuery {
+            id,
+            query: query.clone(),
+        });
+        if source == PickerSource::Symbols {
+            self.lsp_workspace_symbols(id, query);
+        }
     }
 
     /// Asks for the preview of the selected result, if it changed: a buffer's from its text,
@@ -463,7 +515,10 @@ impl Editor {
                     return;
                 }
             }
-            PickTarget::Command(_) | PickTarget::Action(_) | PickTarget::Help(_) => Preview {
+            PickTarget::Command(_)
+            | PickTarget::Action(_)
+            | PickTarget::Help(_)
+            | PickTarget::CodeAction(_) => Preview {
                 id,
                 ..Preview::default()
             },
@@ -583,6 +638,7 @@ impl Editor {
             PickTarget::Help(tag) => {
                 let _ = self.help(&tag);
             }
+            PickTarget::CodeAction(index) => self.code_action_picked(index),
         }
         self.redraw = true;
     }
@@ -715,10 +771,17 @@ mod tests {
         let _ = keys(&mut editor, ":Pick<CR>");
         assert_eq!(
             message_text(&editor),
-            "vied: :Pick needs a source: files, buffers, recent, grep, commands, help, quickfix"
+            "vied: :Pick needs a source: files, buffers, recent, grep, commands, help, quickfix, symbols"
         );
+        let _ = keys(&mut editor, ":Pick nothing<CR>");
+        assert!(message_text(&editor).starts_with("vied: unknown picker source: nothing"));
+        assert!(editor.picker().is_none());
+        // Workspace symbols need a language server.
         let _ = keys(&mut editor, ":Pick symbols<CR>");
-        assert!(message_text(&editor).starts_with("vied: unknown picker source: symbols"));
+        assert_eq!(
+            message_text(&editor),
+            "vied: no running language server offers workspace symbols"
+        );
         assert!(editor.picker().is_none());
     }
 

@@ -176,7 +176,7 @@ document; they stand unless changed during review. Items still needing a decisio
 | D16 | File browser | Tree sidebar plus fuzzy finder | Decided |
 | D17 | Extra Vim features in 1.0 | Quickfix/`:grep`/`:make`; persistent state | Decided |
 | D18 | Git access | Run the `git` CLI inside the buffer's environment | Proposed |
-| D19 | LSP transport | `async-lsp` with `lsp-types`; UTF-8 position encoding preferred | Proposed |
+| D19 | LSP transport | `lsp-types` with vied's own JSON-RPC transport (`crate::lsp`), limits on every message; UTF-8 position encoding preferred | Decided (M5) |
 | D20 | Grammars | Compiled into the binary, selected by Cargo features | Decided (M3) |
 | D21 | Fuzzy matching | `nucleo` | Decided (M3) |
 | D22 | Diff algorithm | `imara-diff` (histogram) | Proposed |
@@ -1604,7 +1604,10 @@ paths only; other paths fail with a clear error.
   lua-language-server, bash-language-server, taplo, yaml-language-server, marksman). Presets
   only name commands; vied installs nothing.
 - **Instances** are keyed by (environment, server name, project root). The root is found by
-  walking up from the file to the first root marker, through the environment.
+  walking up from the file to the first root marker, else to `.git`, else it is the file's
+  directory, through the environment. A server whose program is not on the environment's
+  `PATH` is left out quietly (`:Lsp info` says why), so that no trust question is asked for a
+  server that cannot run. Files on the persistence skip list get no server.
 - **Spawning** happens through the environment, so remote and container servers run where the
   code is. Server stderr goes to the log.
 - **Restart:** a crashed server restarts with exponential backoff up to a limit;
@@ -1616,9 +1619,27 @@ paths only; other paths fail with a clear error.
 
 ### 11.2 Transport and types
 
-`lsp-types` provides protocol types and `async-lsp` provides the client main loop
-(`MainLoop::new_client`) with JSON-RPC framing and concurrency (D19). Both are MIT-licensed
-(`async-lsp` is MIT or Apache-2.0).
+`lsp-types` (MIT) provides the protocol types; vied frames JSON-RPC itself (D19, decided in
+M5). The M5.0 spike found that `async-lsp` 0.2 allocates whatever `Content-Length` a server
+announces, reads header lines without a limit, queues without bounds, logs whole messages
+(file contents) at trace level, and ties `lsp-types` to 0.95. vied's transport checks every
+header line (at most 1 KiB, 32 headers) and every body against the server's
+`message_limit_mib` (default 64) before allocating it (G28); a message over the limit ends the
+connection, and the server restarts. Writes go through a bounded queue per server, and a
+notification that cannot be queued is reported to the core, which sends the whole text next
+(§4.7). Message contents never reach the log.
+
+The LSP service (`crate::lsp`) is one tokio task that owns every server. Each server runs in a
+process group of its own, spawned through the environment with the project root as its
+working directory, with four small tasks: a writer, a reader that parses messages, one that
+keeps the end of standard error (256 KiB) for `:Lsp log`, and one that waits for the process or
+kills it; their events carry the server's generation, so that those of an earlier run are
+ignored. The service matches responses to requests, fails a request after the server's
+`request_timeout_ms` (default 10 s) with `$/cancelRequest`, answers `workspace/configuration`,
+`client/registerCapability`, `window/workDoneProgress/create`, and `workspace/workspaceFolders`
+itself, and parses responses into typed results off the event loop. A server that exits unasked
+starts again after 1, 2, 4, 8, then 16 s; after five crashes in three minutes it stays down
+until `:Lsp restart`. `shutdown` is followed by `exit`, and by a kill after 2 s.
 
 ### 11.3 Positions
 
@@ -1636,7 +1657,13 @@ paths only; other paths fail with a clear error.
 - If the queue to a server is full, queued incremental changes are dropped and the next
   `didChange` sends the full text ([§4.7](#47-dispatch-and-backpressure)).
 - Every request records the (buffer, revision) it was made for; responses for older revisions
-  are dropped or mapped forward.
+  are dropped (hover, signature help, rename, formatting) or used as they are (places in
+  other files). Diagnostics are converted against the server's copy of the text and moved
+  through the edits not sent yet. Each attachment keeps a copy of the text as the server has
+  it, against which UTF-16 columns are converted; past 1,024 edits since the last change, or
+  after a wholesale replacement (a file read again), the whole text is sent. After a change
+  that could not be queued, the whole text waits 200 ms, so that a full queue is not retried
+  at once.
 
 ### 11.5 Features and default keys
 
@@ -1671,6 +1698,25 @@ Default keys follow Neovim's LSP defaults, which many Vim users already know.
   (including file watching for local environments), and `$/progress` (status line).
 - **Robustness:** request timeouts, `$/cancelRequest` when a newer request supersedes an older
   one, and errors shown as messages.
+- **Keys (G16):** the default keys are in a keymap of their own, consulted first in a buffer
+  with a running server; a user's mapping of the same keys wins, as over vied's other default
+  mappings. They are also named actions (`lsp.hover`, `lsp.rename`, `diagnostic.next`, ...).
+- **Popups:** hover, signature help, a diagnostic's detail, and completion documentation show
+  in a bordered popup by the cursor (beside the completion popup when that is open), rendered
+  with the help pages' Markdown subset and sanitized; the next key closes it, and in Normal
+  mode `<C-f>`, `<C-b>`, `<C-e>`, and `<C-y>` scroll it.
+- **Edits (G12, G20, G29):** a workspace edit loads every file it names (hidden buffers for
+  files without one), converts and checks every edit with `Result` (ranges in the text, in
+  order, not overlapping, the versions the server named still current), and only then applies
+  them, one undo step per buffer. The service resolves every target through the environment,
+  following links, and rejects the whole edit if one is outside the project root or in
+  `.git/`, `.vied/`, or `.devcontainer/`; a code action whose edit leaves the project is left
+  out of the list. Resource operations are not advertised and are refused. Formatting applies
+  only to the revision it was asked for; `format_on_save` formats before the write and writes
+  unformatted, with a message, if the buffer changed or the server failed.
+- **File watching:** for local projects, `workspace/didChangeWatchedFiles` registrations are
+  served by watching the project's directories one by one (hidden and gitignored ones left
+  out, at most 4,096), sending matching changes in batches every 100 ms.
 
 ---
 
@@ -2028,7 +2074,20 @@ trust the project.
   out a branch), vied ignores it until the user approves it again: `:Trust` then shows the
   differences from the approved copy and asks.
 - Trust records live in persistent state ([§18](#18-persistent-state)); `:Trust show` lists
-  them and `:Trust revoke` removes them.
+  them and `:Trust revoke` removes them. A record names the environment and the root as a
+  `file:` URI, so any path's bytes are kept, and covers the root and everything under it; the
+  record of the nearest root wins. The question's default, "Not now", keeps the project
+  untrusted for the session; "Trust" and "Don't trust" are written at once. Records merge by
+  time when instances save the state file, and a revocation is a record of its own, so that
+  another instance's older copy cannot bring the trust back. The approved copy of
+  `.vied/config.toml` is kept as `trust/<hash>.toml` in the state directory (mode 0600).
+- The project configuration is found from the working directory upwards when vied starts. It
+  may not set the persistence skip list, the log level, `[container]`, or the shell options,
+  nor `[files]`, `[search]`, and `[shell]`, which apply only at startup (G21); such keys are
+  reported and ignored. The trust question lists every command it configures (the `*prg`
+  options, `[grep]` and `[make]` programs, language servers, and mappings with `!`). It is
+  checked on its own, so that its errors name it, then merged over the user's file table by
+  table, `[editor]` options compared by their full names.
 
 ### 17.2 Structure
 
@@ -2041,7 +2100,7 @@ trust the project.
 | `[languages.<name>]` | File names, patterns, extensions, and shebangs; grammar and injections; indentation; comment tokens; servers and formatter (M5) |
 | `[syntax]` | Highlighting limits: file size, line length, parse time ([§9.3](#93-safeguards)) |
 | `[statusline]` | The status line's `left` and `right` components ([§8.3](#83-status-line-tab-line-messages)) |
-| `[language_servers.<name>]` | Command, arguments, environment, settings, root markers |
+| `[language_servers.<name>]` | `command`, `args`, `environment`, `initialization_options`, `settings`, `root_markers`, `message_limit_mib`, `request_timeout_ms`; `language_servers` and `format_on_save` go in `[languages.<name>]` |
 | `[agents.<name>]` | Command, arguments, environment variables, review policy |
 | `[git]` | Enable signs, blame display |
 | `[grep]`, `[make]` | The program (`program`, which sets `grepprg` or `makeprg`), the error formats in order (`error_formats`), formats of the user's own (`[[make.custom_formats]]`: `name`, `pattern`, optional `continuation`), and the output limit (`output_limit_mib`) ([§15](#15-quickfix-grep-and-make)) |
@@ -2301,8 +2360,7 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 | `agent-client-protocol` | 5.x | Apache-2.0 | ACP client | Approved (D14) |
 | `serde`, `toml` | 1.x | MIT / Apache-2.0 | Configuration | Approved (D10) |
 | `crossterm` (feature `event-stream`) | same as ratatui | MIT | Async terminal input | Approved (B1) |
-| `lsp-types` | 0.97.x | MIT | LSP types | Proposed |
-| `async-lsp` | 0.2.x | MIT / Apache-2.0 | LSP client main loop | Proposed |
+| `lsp-types` | 0.97.x | MIT | LSP types | Approved (B5) |
 | `imara-diff` | 0.2.x | Apache-2.0 | Diff algorithm | Proposed |
 | `nucleo` | 0.5.x | MPL-2.0 | Fuzzy matching (runs its own `rayon` pool) | Approved (B4) |
 | `ignore` | 0.4.x | Unlicense / MIT | Directory walking, gitignore | Approved (B4) |
@@ -2544,3 +2602,4 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-22 | M3 implementation. Decided D20, D21, and D31, and resolved Q7 and Q9 ([§27](#27-open-questions)). Confirmed the grammar set, with `tree-sitter-containerfile` for Dockerfiles, and recorded the syntax worker's job handling, highlighting within a frame's budget, and the `[syntax]` limits ([§9.2](#92-tree-sitter-integration), [§9.3](#93-safeguards)); the status line components, message view, themes, and terminal title ([§8.3](#83-status-line-tab-line-messages)–[§8.5](#85-terminal-features)); the file tree as a window and the picker's worker, sources, and limits, with live grep on fixed text ([§14](#14-file-browser-and-fuzzy-finder)); `[syntax]` and `[statusline]` ([§17.2](#172-structure)); recent files in the state file ([§18](#18-persistent-state)); the source layout and the approved `nucleo` and `ignore` ([§24](#24-project-structure-and-dependencies)). |
 | 2026-12-22 | M4 implementation. Decided D30 with continuation patterns (G7), and added `:Job list`, `:Job stop`, and `:Job view` (G6, [§7.2](#72-initial-command-set)). Recorded the list model, the quickfix window, the `rg` fallback, how jobs run, stream, and are limited, the jump that waits for no typed key (a Vim deviation), the built-in formats, and `:cdo`'s waits ([§15](#15-quickfix-grep-and-make)); the keys of `[grep]` and `[make]` ([§17.2](#172-structure)). Then, as in Vim: location lists that stay while a window shows them, `:cdo` as `ex_listdo()`, and `:g`, `:normal`, and `:cdo` inside each other, waiting for jobs, files, and questions as frames ([§7.5](#75-substitute-and-global), [§7.6](#76-shell-commands-and-filters), [§15](#15-quickfix-grep-and-make)); shell commands inside `:g` and `:normal`, the "Press ENTER" prompt reading queued keys and ignoring the keys that scroll back, and "shell returned N" as a message ([§7.6](#76-shell-commands-and-filters)). |
 | 2026-12-23 | M4 review. The rest of a command line after `|` waits for writes, reads, jobs, and shell commands as a frame, and a command that failed while it waited ends its line and its `:normal` keys; no check for changes made by others while frames wait ([§7.5](#75-substitute-and-global)). `:cdo` stops at a file that could not be read, and error formats read the first 64 KiB of a line (documented deviations); jobs decode each line by itself, are killed at once when stopped, and are waited for at exit; the `grep` fallback skips devices and counts its operands; list and job buffers stay when their window closes ([§15](#15-quickfix-grep-and-make)). |
+| 2026-12-23 | M5 implementation. Decided D19 differently: `lsp-types` with vied's own JSON-RPC transport, after the spike found `async-lsp` without message limits and bounded queues (§11.2); recorded the service's lifecycle, limits, and restart policy (§11.2), root detection, document synchronization, the LSP keys (G16), popups, edits (G12, G20, G29), and file watching (§11.1, §11.4, §11.5); trust records, the project configuration's restrictions (G21), and the approved copy (§17.1); the keys of `[language_servers.<name>]` (§17.2). |

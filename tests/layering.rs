@@ -19,6 +19,7 @@ const SERVICE_MODULES: &[&str] = &[
     "clipboard",
     "persist",
     "picker",
+    "lsp",
     "testing",
 ];
 
@@ -78,6 +79,7 @@ fn rules() -> Vec<Rule> {
                 "clipboard" => "src/clipboard",
                 "persist" => "src/persist",
                 "picker" => "src/picker",
+                "lsp" => "src/lsp",
                 _ => "src/testing",
             },
             forbidden: service_forbidden.clone(),

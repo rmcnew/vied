@@ -194,7 +194,15 @@ groups! {
     PmenuMatch => "PmenuMatch": "Matched characters of picker items.",
     PmenuMatchSel => "PmenuMatchSel": "Matched characters of the selected item.",
     Directory => "Directory": "Directories in the file tree.",
-    FloatBorder => "FloatBorder": "Borders of the picker.",
+    FloatBorder => "FloatBorder": "Borders of the picker and of popups.",
+    DiagnosticError => "DiagnosticError": "Signs of errors from language servers.",
+    DiagnosticWarn => "DiagnosticWarn": "Signs of warnings from language servers.",
+    DiagnosticInfo => "DiagnosticInfo": "Signs of information from language servers.",
+    DiagnosticHint => "DiagnosticHint": "Signs of hints from language servers.",
+    DiagnosticUnderlineError => "DiagnosticUnderlineError": "Text with an error.",
+    DiagnosticUnderlineWarn => "DiagnosticUnderlineWarn": "Text with a warning.",
+    DiagnosticUnderlineInfo => "DiagnosticUnderlineInfo": "Text with information.",
+    DiagnosticUnderlineHint => "DiagnosticUnderlineHint": "Text with a hint.",
 }
 
 /// The groups Vim links others to by default (`:help group-name`), and the groups vied links
@@ -231,6 +239,14 @@ const DEFAULT_LINKS: &[(&str, &str)] = &[
     ("pmenumatch", "Pmenu"),
     ("pmenumatchsel", "PmenuSel"),
     ("floatborder", "Pmenu"),
+    ("diagnosticerror", "ErrorMsg"),
+    ("diagnosticwarn", "WarningMsg"),
+    ("diagnosticinfo", "Identifier"),
+    ("diagnostichint", "Comment"),
+    ("diagnosticunderlineerror", "Underlined"),
+    ("diagnosticunderlinewarn", "Underlined"),
+    ("diagnosticunderlineinfo", "Underlined"),
+    ("diagnosticunderlinehint", "Underlined"),
     // tree-sitter captures.
     ("@comment", "Comment"),
     ("@string", "String"),

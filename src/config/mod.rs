@@ -13,8 +13,12 @@
 //! `[search]`, `[shell]`, `[log]`, `[languages.<name>]`, `[syntax]`, `[theme]`, and
 //! `[statusline]`.
 
+mod lsp;
 mod presentation;
+mod project;
 mod quickfix;
+
+pub use project::{commands as project_commands, find_project};
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -28,6 +32,7 @@ use crate::core::keymap::{
     KeyInput, MAX_LHS, MapDefinition, MapOrigin, MapRhs, ModeSet, NamedAction, NotationContext,
     parse_keys,
 };
+use crate::core::lsp::config::{LanguageServers, LspConfig};
 use crate::core::options::{OptionId, OptionStore, OptionValue, RawOptionValue};
 use crate::core::presentation::{PresentationConfig, ThemeFile};
 use crate::core::quickfix::format::QuickfixConfig;
@@ -136,6 +141,9 @@ pub struct Config {
     pub presentation: PresentationConfig,
     /// The error formats and output limits of `:grep` and `:make` (`[grep]`, `[make]`).
     pub quickfix: QuickfixConfig,
+    /// The language servers (`[language_servers.<name>]`, `language_servers` in
+    /// `[languages.<name>]`).
+    pub lsp: LspConfig,
 }
 
 impl Default for Config {
@@ -155,6 +163,7 @@ impl Default for Config {
             shell_output_limit: DEFAULT_OUTPUT_LIMIT as u64,
             presentation: PresentationConfig::default(),
             quickfix: QuickfixConfig::default(),
+            lsp: LspConfig::default(),
         }
     }
 }
@@ -202,26 +211,53 @@ pub enum ConfigError {
 ///
 /// A missing file is not an error: vied starts with its defaults.
 pub async fn load(env: &EnvHandle, path: &EnvPath) -> (Config, Vec<ConfigError>) {
+    load_with_project(env, path, None).await
+}
+
+/// Reads and checks the configuration file at `path`, with an approved project
+/// configuration over it (design §17.1): each file's errors name it, a project's restricted
+/// keys are reported and ignored (design G21), and the project's values win.
+pub async fn load_with_project(
+    env: &EnvHandle,
+    path: &EnvPath,
+    project: Option<&crate::core::trust::ProjectConfigFile>,
+) -> (Config, Vec<ConfigError>) {
     let file = path.to_string();
-    let (mut config, mut errors) = match env.read_to_end(path, MAX_CONFIG_BYTES).await {
+    let user_text = match env.read_to_end(path, MAX_CONFIG_BYTES).await {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => parse(&text, &file),
-            Err(_) => (
-                Config::default(),
-                vec![ConfigError::Read {
-                    file,
-                    message: "the file is not UTF-8".into(),
-                }],
-            ),
+            Ok(text) => Ok(text),
+            Err(_) => Err(ConfigError::Read {
+                file: file.clone(),
+                message: "the file is not UTF-8".into(),
+            }),
         },
-        Err(e) if e.kind() == EnvErrorKind::NotFound => (Config::default(), Vec::new()),
-        Err(e) => (
-            Config::default(),
-            vec![ConfigError::Read {
-                file,
-                message: e.to_string(),
-            }],
-        ),
+        // The project's own file, when vied has no user configuration.
+        Err(e) if e.kind() == EnvErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(ConfigError::Read {
+            file: file.clone(),
+            message: e.to_string(),
+        }),
+    };
+    let (mut config, mut errors) = match (&user_text, project) {
+        (Ok(text), None) => parse(text, &file),
+        (Ok(text), Some(project)) if project.path != *path => {
+            let (_, mut errors) = parse(text, &file);
+            let (over, project_errors) = project::check(&project.text, &project.path.to_string());
+            errors.extend(project_errors);
+            let mut merged = project::canonical(text);
+            project::merge(&mut merged, over);
+            let merged_text = toml::to_string(&merged).unwrap_or_default();
+            // Each file's errors were found above, with its own name and lines.
+            let (config, _) = parse(&merged_text, &file);
+            (config, errors)
+        }
+        (Ok(_), Some(project)) => {
+            let (over, errors) = project::check(&project.text, &project.path.to_string());
+            let merged_text = toml::to_string(&over).unwrap_or_default();
+            let (config, _) = parse(&merged_text, &file);
+            (config, errors)
+        }
+        (Err(error), _) => (Config::default(), vec![error.clone()]),
     };
     // The theme `[theme] name` picks comes from the theme directory next to the file, if it
     // holds one; otherwise it is built in.
@@ -356,6 +392,7 @@ const KNOWN_KEYS: &[&str] = &[
     "files",
     "grep",
     "keymap",
+    "language_servers",
     "languages",
     "leader",
     "log",
@@ -696,6 +733,31 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
     }
     if top.contains_key("statusline") {
         presentation::parse_status_line(text, &invalid, &mut config.presentation, &mut errors);
+    }
+    let servers = if top.contains_key("language_servers") {
+        lsp::parse_servers(text, &invalid, &mut errors)
+    } else {
+        Vec::new()
+    };
+    let languages: Vec<LanguageServers> = config
+        .presentation
+        .languages
+        .iter()
+        .map(|l| LanguageServers {
+            language: l.name.clone(),
+            servers: l.language_servers.clone(),
+            format_on_save: l.format_on_save,
+        })
+        .collect();
+    config.lsp = LspConfig::new(&servers, &languages);
+    for (language, server) in config.lsp.unknown_servers() {
+        errors.push(ConfigError::Invalid {
+            file: file.to_string(),
+            line: 1,
+            column: 1,
+            key: format!("languages.{language}.language_servers"),
+            message: format!("no language server is named `{server}`"),
+        });
     }
 
     if top.contains_key("log") {
@@ -1235,7 +1297,15 @@ colour = true
             messages(&errors),
             [
                 "c:7:1: keymap.normal.<Bad>: unknown key name `<Bad>`",
-                "c:8:7: keymap.normal.Z: unknown action `picker.nothing` (known: config.edit, config.reload, tree.toggle, tree.reveal, picker.files, picker.buffers, picker.recent, picker.grep, picker.commands, picker.help)",
+                format!(
+                    "c:8:7: keymap.normal.Z: unknown action `picker.nothing` (known: {})",
+                    NamedAction::ALL
+                        .iter()
+                        .map(|a| a.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+                .as_str(),
                 "c:9:7: keymap.normal.K: must be keys or a table with `keys` or `action`",
                 "c:10:1: keymap.normal.: the keys to map are empty",
                 "c:14:9: keymap.terminal: unknown mode (expected normal, visual, select, operator, insert, or command)",

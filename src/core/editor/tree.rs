@@ -58,6 +58,8 @@ pub(super) enum InputPurpose {
     Rename { from: Location, root: EnvPath },
     /// `p` in the tree: the name of the copy of `from` in `dir`.
     Copy { from: Location, dir: Location },
+    /// `grn`: the new name of the symbol under the cursor.
+    LspRename,
 }
 
 /// Where `<CR>`, `o`, `s`, `v`, and `t` in the tree, and `<CR>`, `<C-s>`, `<C-v>`, and
@@ -989,6 +991,7 @@ impl Editor {
                 let to = Location { env: dir.env, path };
                 self.tree_copy_to(from, to);
             }
+            InputPurpose::LspRename => self.lsp_rename(text),
         }
     }
 }

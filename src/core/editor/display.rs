@@ -2,6 +2,7 @@
 //! gutter with its signs and line numbers, the bracket matching the cursor's, the terminal's
 //! title, and the cursor's shape.
 
+use crate::core::theme::Group;
 use std::borrow::Cow;
 
 use crate::core::buffer::BufferId;
@@ -232,6 +233,74 @@ impl Editor {
         };
         ('a'..='z').any(|letter| buf.marks().get(letter).is_some())
             || self.file_marks.iter().flatten().any(|(b, _)| *b == buffer)
+            || self.diagnostics(buffer).is_some()
+    }
+
+    /// The group of the sign of the worst diagnostic on `line`, if it has one.
+    #[must_use]
+    pub fn diagnostic_sign_group(&self, buffer: BufferId, line: LineIdx) -> Option<Group> {
+        use crate::core::lsp::diagnostics::Severity;
+        Some(match self.diagnostics(buffer)?.worst_on(line)? {
+            Severity::Error => Group::DiagnosticError,
+            Severity::Warning => Group::DiagnosticWarn,
+            Severity::Info => Group::DiagnosticInfo,
+            Severity::Hint => Group::DiagnosticHint,
+        })
+    }
+
+    /// The most serious diagnostic that starts on `line`, as 'diagnostictext' shows it: its
+    /// summary, and the group of its sign.
+    #[must_use]
+    pub fn diagnostic_text(&self, buffer: BufferId, line: LineIdx) -> Option<(String, Group)> {
+        let all = self.diagnostics(buffer)?;
+        let worst = all
+            .on_line(line)
+            .into_iter()
+            .filter(|d| d.start.line == line)
+            .min_by_key(|d| d.severity)?;
+        let group = self.diagnostic_sign_group(buffer, line)?;
+        Some((worst.summary(), group))
+    }
+
+    /// The parts of `line` (byte ranges, its length `len`) that diagnostics are about, with
+    /// the group that underlines each; an empty range becomes the character at it. `out` is
+    /// cleared first, so that one vector serves every line drawn.
+    pub fn diagnostic_spans(
+        &self,
+        buffer: BufferId,
+        line: LineIdx,
+        len: usize,
+        out: &mut Vec<(usize, usize, Group)>,
+    ) {
+        use crate::core::lsp::diagnostics::Severity;
+        out.clear();
+        let Some(all) = self.diagnostics(buffer) else {
+            return;
+        };
+        for d in all.on_line(line) {
+            let start = if d.start.line == line {
+                d.start.col.get()
+            } else {
+                0
+            };
+            let end = if d.end.line == line {
+                d.end.col.get()
+            } else {
+                len
+            };
+            let end = if end <= start {
+                (start + 1).min(len.max(start + 1))
+            } else {
+                end
+            };
+            let group = match d.severity {
+                Severity::Error => Group::DiagnosticUnderlineError,
+                Severity::Warning => Group::DiagnosticUnderlineWarn,
+                Severity::Info => Group::DiagnosticUnderlineInfo,
+                Severity::Hint => Group::DiagnosticUnderlineHint,
+            };
+            out.push((start, end, group));
+        }
     }
 
     /// The signs on the lines `first..=last` of `buffer`, for the sign column: the marks on
@@ -251,10 +320,26 @@ impl Editor {
                 Some((b, pos)) if *b == buffer => Some((*pos, letter)),
                 _ => None,
             });
+        let diagnosed: Vec<(LineIdx, char)> = self
+            .diagnostics(buffer)
+            .map(|all| {
+                let mut lines: Vec<(LineIdx, char)> = all
+                    .all()
+                    .into_iter()
+                    .filter(|d| d.start.line >= first && d.start.line <= last)
+                    .map(|d| (d.start.line, d.severity.letter()))
+                    .collect();
+                // The worst first on each line: errors sort before warnings.
+                lines.sort_by_key(|&(line, letter)| (line, "EWIH".find(letter).unwrap_or(4)));
+                lines.dedup_by_key(|(line, _)| *line);
+                lines
+            })
+            .unwrap_or_default();
         let mut marks: Vec<(LineIdx, char)> = lower
             .chain(upper)
             .map(|(pos, letter)| (pos.line, letter))
             .filter(|(line, _)| *line >= first && *line <= last)
+            .filter(|(line, _)| !diagnosed.iter().any(|(l, _)| l == line))
             .collect();
         marks.sort_by_key(|&(line, letter)| (line, letter.is_ascii_uppercase(), letter));
         let mut signs: Vec<(LineIdx, String)> = Vec::new();
@@ -268,6 +353,13 @@ impl Editor {
                 _ => signs.push((line, letter.to_string())),
             }
         }
+        // Diagnostics take the lines they are on, before marks (design §8.2).
+        signs.extend(
+            diagnosed
+                .into_iter()
+                .map(|(line, letter)| (line, letter.to_string())),
+        );
+        signs.sort_by_key(|(line, _)| *line);
         signs
     }
 

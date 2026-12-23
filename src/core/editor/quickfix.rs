@@ -1113,7 +1113,7 @@ impl Editor {
     pub(super) fn list_run_waiting(&self) -> bool {
         self.list_runs.iter().any(|run| match run.phase {
             RunPhase::Load(buffer) => self.buffer_loading(buffer),
-            RunPhase::After => self.pending_write.is_some(),
+            RunPhase::After => self.writing(),
             RunPhase::Jump(_) | RunPhase::Command => false,
         })
     }

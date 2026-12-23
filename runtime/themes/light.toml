@@ -53,6 +53,14 @@ PmenuMatch = { fg = "orange", bg = "bg_high", bold = true }
 PmenuMatchSel = { fg = "bg", bg = "blue", bold = true }
 Directory = { fg = "blue" }
 FloatBorder = { fg = "muted", bg = "bg_high" }
+DiagnosticError = { fg = "red" }
+DiagnosticWarn = { fg = "orange" }
+DiagnosticInfo = { fg = "blue" }
+DiagnosticHint = { fg = "comment" }
+DiagnosticUnderlineError = { underline = true }
+DiagnosticUnderlineWarn = { underline = true }
+DiagnosticUnderlineInfo = { underline = true }
+DiagnosticUnderlineHint = { underline = true }
 
 # Syntax.
 Comment = { fg = "comment", italic = true }
