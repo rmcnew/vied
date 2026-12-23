@@ -26,7 +26,7 @@ use crate::core::location::{EnvId, EnvPath, Location};
 use crate::core::text::Text;
 
 /// One running language server: its environment, name, and project root (design §11.1).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ServerKey {
     /// The environment it runs in.
     pub env: EnvId,

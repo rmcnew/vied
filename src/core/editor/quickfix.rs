@@ -36,7 +36,7 @@ use crate::core::layout::{Direction, WindowId};
 use crate::core::location::Location;
 use crate::core::options::LocalOptions;
 use crate::core::quickfix::{
-    Entry, EntryKind, ListStack, QuickfixError, QuickfixList, Step, jump_message,
+    ColumnUnits, Entry, EntryKind, ListStack, QuickfixError, QuickfixList, Step, jump_message,
 };
 use crate::core::text::{ByteCol, LineIdx, Position, Text};
 use crate::core::theme::Group;
@@ -118,6 +118,7 @@ pub(super) struct EntryPosition {
     buffer: BufferId,
     line: usize,
     col: usize,
+    units: ColumnUnits,
     /// The message of the jump, shown after the file's.
     message: String,
 }
@@ -496,10 +497,11 @@ impl Editor {
                 buffer,
                 line: entry.line,
                 col: entry.col,
+                units: entry.units,
                 message,
             });
         } else {
-            self.go_to_entry_line(entry.line, entry.col);
+            self.go_to_entry_line(entry.line, entry.col, entry.units);
             self.info(message);
         }
         self.redraw = true;
@@ -526,7 +528,7 @@ impl Editor {
     /// Puts the cursor where an entry says (Vim's `qf_jump_goto_line()`): on its line, or the
     /// last line if the file is shorter, or the same line without one; on its column, or the
     /// first non-blank without one.
-    fn go_to_entry_line(&mut self, line: usize, col: usize) {
+    fn go_to_entry_line(&mut self, line: usize, col: usize, units: ColumnUnits) {
         let last = self.line_count();
         let line = if line > 0 {
             LineIdx::new(line.min(last) - 1)
@@ -534,9 +536,22 @@ impl Editor {
             self.window.cursor().line
         };
         if col > 0 {
-            self.set_cursor_position(Position::new(line, ByteCol::new(col - 1)));
+            let col = self.byte_column(line, col - 1, units);
+            self.set_cursor_position(Position::new(line, ByteCol::new(col)));
         } else {
             self.move_to_line(line, true);
+        }
+    }
+
+    /// The byte column of column `col` (from 0) on `line` of the current buffer, which
+    /// counts `units`.
+    pub(super) fn byte_column(&self, line: LineIdx, col: usize, units: ColumnUnits) -> usize {
+        match units {
+            ColumnUnits::Bytes => col,
+            ColumnUnits::Utf16 => self.text().and_then(|t| t.line(line)).map_or(col, |l| {
+                crate::core::lsp::position::Utf16Col::new(u32::try_from(col).unwrap_or(u32::MAX))
+                    .to_byte_col(&l.to_string())
+            }),
         }
     }
 
@@ -547,7 +562,7 @@ impl Editor {
             return;
         };
         if self.window.buffer() == buffer {
-            self.go_to_entry_line(position.line, position.col);
+            self.go_to_entry_line(position.line, position.col, position.units);
             self.info(position.message);
         }
     }

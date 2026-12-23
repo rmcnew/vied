@@ -87,8 +87,26 @@ fn env_name(env: EnvId) -> String {
     env.to_string()
 }
 
-/// Returns `true` if `path` is `root` or lies under it.
-fn covers(root: &EnvPath, path: &EnvPath) -> bool {
+/// Returns `true` if `path` is `root` or lies under it: a whole-component prefix, so that
+/// `/work/app` does not cover `/work/app-other`.
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use vied::core::location::EnvPath;
+/// use vied::core::trust::covers;
+///
+/// let root = EnvPath::new("/work/app")?;
+/// assert!(covers(&root, &EnvPath::new("/work/app")?));
+/// assert!(covers(&root, &EnvPath::new("/work/app/src/a.rs")?));
+/// assert!(!covers(&root, &EnvPath::new("/work/app-other")?));
+/// assert!(covers(&EnvPath::new("/")?, &EnvPath::new("/work")?));
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+pub fn covers(root: &EnvPath, path: &EnvPath) -> bool {
     let root = root.as_bytes();
     let path = path.as_bytes();
     path.starts_with(root)
@@ -158,7 +176,9 @@ impl TrustStore {
             .find(|r| r.env == env && r.root_path().as_ref() == Some(root))
     }
 
-    /// Records a decision about `root`, replacing any earlier one for it.
+    /// Records a decision about `root`, replacing any earlier one for it. The new record is
+    /// always newer than the one it replaces, even within the same second, so that merging
+    /// state files keeps the later of two decisions.
     pub fn decide(
         &mut self,
         env: EnvId,
@@ -170,6 +190,9 @@ impl TrustStore {
         let Some(uri) = path_to_uri(root) else {
             return;
         };
+        let time = self
+            .record(env, root)
+            .map_or(time, |r| time.max(r.time.saturating_add(1)));
         let env = env_name(env);
         self.records
             .retain(|r| !(r.env == env && r.root_path().as_ref() == Some(root)));
@@ -269,6 +292,26 @@ mod tests {
         let merged = merge_trust(store.records(), &older);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].decision, TrustDecision::Revoked);
+    }
+
+    #[test]
+    fn a_revocation_in_the_same_second_still_wins_a_merge() {
+        // Review M5 M-2: the clock has whole seconds, and saves may reach the file in either
+        // order; the revocation is still the newer record.
+        let mut store = TrustStore::default();
+        let root = path("/p");
+        store.decide(EnvId::Local, &root, TrustDecision::Trusted, None, 100);
+        let trusted = store.records().to_vec();
+        assert!(store.revoke(EnvId::Local, &root, 100));
+        let revoked = store.records().to_vec();
+        assert!(revoked[0].time > trusted[0].time);
+        for merged in [
+            merge_trust(&trusted, &revoked),
+            merge_trust(&revoked, &trusted),
+        ] {
+            assert_eq!(merged.len(), 1);
+            assert_eq!(merged[0].decision, TrustDecision::Revoked);
+        }
     }
 
     #[test]

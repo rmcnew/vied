@@ -75,7 +75,9 @@ project configuration.
 
 Asks again about the current project, or `dir`: the project of the project configuration, else
 that of the current buffer's language servers, else the working directory. The project
-configuration, if it is that project's, is shown first.
+configuration, if it is that project's, is shown first, in full. Trusting a directory trusts
+the projects inside it too, except those with a "Don't trust" of their own; their servers
+start once the project configuration, if any, has been read.
 
 #### `:Trust show` {#:Trust-show}
 
@@ -83,17 +85,23 @@ Lists the decisions kept.
 
 #### `:Trust revoke [dir]` {#:Trust-revoke}
 
-Takes back the decision about a project: its servers stop, its configuration no longer
-applies, and vied asks again.
+Takes back the decision about a project: its servers, and those of the projects inside it,
+stop, its configuration no longer applies, and vied asks again. A project covered by the
+decision about a directory above it has no decision of its own to take back; the message names
+the directory, whose decision `:Trust revoke` takes back.
 
 ### Project configuration {#project-config} {#.vied/config.toml}
 
 `.vied/config.toml` in a project applies over the user configuration once the project is
-trusted. vied looks for it from the working directory upwards when it starts, and the trust
-question lists every command it sets: `makeprg`, `grepprg`, `equalprg`, `formatprg`, and
-`keywordprg`, the programs of `[grep]` and `[make]`, the language servers it configures or
-names, and mappings that run shell commands. The file's hash is kept with the decision: when
-the file changes, vied ignores it, with a message, until `:Trust` approves it again.
+trusted. vied looks for it from the working directory upwards when it starts, and no language
+server starts before it is read. The trust question lists every command it sets:
+`makeprg`, `grepprg`, `equalprg`, `formatprg`, and `keywordprg`, the programs of `[grep]` and
+`[make]`, the language servers it configures or names, and every mapping, since a mapping can
+run any command (`:!`, or `:set` of an option that names a program); approving the file
+approves them. The file's hash is kept with the decision: when the file changes, vied ignores
+it, with a message, until `:Trust` approves it again. When an approved configuration changes a
+language server's settings, the server restarts with them; one no longer given to a language
+stops.
 
 A project's configuration cannot set the persistence skip list (`[persist]`), the log level
 (`[log]`), `[container]`, or the shell (`shell` and the other `shell` options); nor
@@ -104,7 +112,9 @@ reported and ignored.
 
 In a buffer with a running language server these keys work as in Neovim; elsewhere `K`, `gd`,
 and `gD` keep their usual meaning ([K](#), [gd](#), [gD](#)). A mapping of your own with the
-same keys replaces them, and each is also a named action for `[keymap.<mode>]`:
+same keys replaces them; one of your own that is longer, such as `Kx`, is waited for as any
+longer mapping is, and a `<nowait>` one, such as `gr`, is not kept waiting by them. Each is
+also a named action for `[keymap.<mode>]`:
 
 | Key | Action | What it does |
 |-----|--------|--------------|
@@ -127,7 +137,8 @@ several places, they go to the quickfix list. A popup closes at the next key; in
 `CTRL-F`, `CTRL-B`, `CTRL-E`, and `CTRL-Y` scroll it first.
 
 `:Pick symbols` {#:Pick-symbols} picks among the symbols of the workspace, asking the server
-again as the query changes.
+again as the query changes; the request for the query before is cancelled, and its answer, if
+it still comes, is dropped.
 
 ## Diagnostics {#lsp-diagnostics} {#diagnostics}
 
@@ -147,18 +158,24 @@ window.
 
 `CTRL-X CTRL-O` in Insert mode asks the server for completions at the cursor and selects the
 first, as Vim's omni completion does. Typing one of the server's trigger characters (such as
-`.` or `::`) asks too, and shows the popup without selecting anything. `CTRL-N`, `CTRL-P`,
-`CTRL-Y`, and `CTRL-E` work as for keyword completion ([i_CTRL-N](#)). The popup shows each
-item's kind and detail, and the selected item's documentation beside it. A snippet is inserted
-as plain text, its placeholders replaced by their default text; edits an item adds elsewhere,
-such as an import, are made when it is accepted. A newer request replaces an older one.
+`.` or `::`) asks too, and shows the popup without selecting anything. While nothing is
+selected, typing narrows the matches and `<BS>` widens them again ([popupmenu-keys](#)); the
+popup closes when nothing matches. `CTRL-N`, `CTRL-P`, `CTRL-Y`, and `CTRL-E` work as for
+keyword completion ([i_CTRL-N](#)). Each item replaces the part of the line the server says,
+which may begin before the word (a postfix completion replaces the expression before the `.`)
+or go on after the cursor. The popup shows each item's kind and detail, and the selected
+item's documentation beside it. A snippet is inserted as plain text, its placeholders replaced
+by their default text; edits an item adds elsewhere, such as an import, are made when it is
+accepted, in the same undo step as the typing. A newer request replaces an older one, and a
+list the server calls incomplete is asked for again as typing goes on.
 
 ## Rename and code actions {#lsp-rename} {#lsp-code-action}
 
 `grn` asks for the new name, prefilled with the word under the cursor. The server's edit is all
 or nothing: every file it changes is read (into a hidden buffer if it has none) and every edit
-checked before any buffer changes. Each buffer changes in one undo step, and the files are left
-modified for `:wa` to write.
+checked before any buffer changes. An edit for a version of a buffer the server no longer has,
+or of a buffer changed while other files were read, is refused. Each buffer changes in one undo
+step, and the files are left modified for `:wa` to write.
 
 `gra` offers the server's code actions in the picker; picking one makes its edit, runs its
 command, or both.
@@ -177,7 +194,8 @@ Formats the buffer with its server.
 ['equalprg'](#) are empty ([gq](#), [=](#)). With `format_on_save`, `:w` formats the buffer
 first and then writes it. Formatting applies only to the text it was asked for: if the buffer
 changes while the server works, the edits are dropped, with a message, and a write goes on with
-the text as it is.
+the text as it is. `:wa` and `:wqa` format and write each buffer in turn; another write asked
+for while a buffer is formatted before its write is refused, with a message to try again.
 
 ## Managing servers {#:Lsp}
 

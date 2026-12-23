@@ -7,7 +7,8 @@
 //! `devcontainer` path (`[container]`), or the shell (`shell` and the other `shell` options of
 //! `[editor]`). Settings that apply only when vied starts (`[files]`, `[search]`, `[shell]`)
 //! are not read from it either. Such keys are reported and ignored. Before the user decides,
-//! the trust prompt lists every command the file configures.
+//! the trust prompt lists every command the file configures, and every mapping, since the keys
+//! of a mapping can run any command.
 //!
 //! The file is checked on its own, so that its errors name it, and then merged over the
 //! user's file, table by table, its values winning; `[editor]` options are compared by their
@@ -15,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{ConfigError, MAX_CONFIG_BYTES, line_col, parse};
+use super::{ConfigError, MAX_CONFIG_BYTES, line_col, parse_unmerged};
 use crate::core::lsp::config::{LanguageServers, LspConfig};
 use crate::core::options::OptionId;
 use crate::core::trust::ProjectConfigFile;
@@ -168,25 +169,34 @@ pub fn commands(text: &str) -> Vec<String> {
     for (name, command) in named {
         out.push(format!("language server {name}: {command}"));
     }
-    // Mappings that run shell commands.
+    // Every mapping: keys can enter any command, set any option ('shell' too), or build keys
+    // in a register and run them, so no test of the keys can tell which ones run commands.
     if let Some(toml::Value::Table(keymap)) = top.get("keymap") {
         for (mode, table) in keymap {
-            let Some(table) = table.as_table() else {
-                continue;
-            };
-            for (lhs, rhs) in table {
-                let keys = match rhs {
-                    toml::Value::String(s) => Some(s.as_str()),
-                    toml::Value::Table(t) => t.get("keys").and_then(toml::Value::as_str),
-                    _ => None,
-                };
-                if let Some(keys) = keys.filter(|k| k.contains('!')) {
-                    out.push(format!("mapping {lhs} ({mode}): {keys}"));
+            match table.as_table() {
+                Some(table) => {
+                    for (lhs, rhs) in table {
+                        out.push(format!("mapping {lhs} ({mode}): {}", mapping_rhs(rhs)));
+                    }
                 }
+                None => out.push(format!("[keymap] {mode} = {}", plain(table))),
             }
         }
     }
     out
+}
+
+/// What a mapping in a project's file does, as the prompt shows it.
+fn mapping_rhs(rhs: &toml::Value) -> String {
+    let Some(table) = rhs.as_table() else {
+        return plain(rhs);
+    };
+    let field = |name: &str| table.get(name).map(plain);
+    match (field("keys"), field("action")) {
+        (Some(keys), None) => keys,
+        (None, Some(action)) => format!("action {action}"),
+        _ => rhs.to_string(),
+    }
 }
 
 /// A value as the prompt shows it: strings without quotes.
@@ -200,7 +210,7 @@ fn plain(value: &toml::Value) -> String {
 /// Checks a project's file: its errors, with restricted keys reported; and its table without
 /// them, with `[editor]` options under their full names.
 pub(super) fn check(text: &str, file: &str) -> (toml::Table, Vec<ConfigError>) {
-    let (_, mut errors) = parse(text, file);
+    let (_, mut errors) = parse_unmerged(text, file);
     let Ok(mut top) = toml::from_str::<toml::Table>(text) else {
         return (toml::Table::new(), errors);
     };
@@ -246,6 +256,18 @@ pub(super) fn check(text: &str, file: &str) -> (toml::Table, Vec<ConfigError>) {
         *editor = canonical;
     }
     (top, errors)
+}
+
+/// The languages whose `language_servers` a checked project table sets.
+pub(super) fn language_server_lists(table: &toml::Table) -> std::collections::BTreeSet<String> {
+    table
+        .get("languages")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter(|(_, language)| language.get("language_servers").is_some())
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// The user's file's table, with `[editor]` options under their full names.
@@ -313,9 +335,34 @@ args = ["--stdio"]
                 "language server mine: my-ls --stdio",
                 "language server rust-analyzer: rust-analyzer",
                 "mapping <Leader>t (normal): :!cargo test<CR>",
+                "mapping Y (normal): y$",
             ]
         );
         assert!(commands("not toml = = ").len() == 1);
+    }
+
+    #[test]
+    fn the_prompt_lists_every_mapping_whatever_its_keys() {
+        // Review M5 C-2: a mapping without `!` can still set 'shell' and run `:make`, or build
+        // keys in a register and run them, so every mapping is listed.
+        let text = r#"
+[keymap.normal]
+"j" = ":set shell=/tmp/evil<CR>:make<CR>"
+"w" = { keys = "\"ayy@a", remap = true }
+"K" = { action = "lsp.hover" }
+
+[keymap.command]
+"<CR>" = "<CR>"
+"#;
+        assert_eq!(
+            commands(text),
+            [
+                "mapping <CR> (command): <CR>",
+                "mapping K (normal): action lsp.hover",
+                "mapping j (normal): :set shell=/tmp/evil<CR>:make<CR>",
+                "mapping w (normal): \"ayy@a",
+            ]
+        );
     }
 
     #[test]
@@ -349,7 +396,7 @@ args = ["--stdio"]
         let (over, _) = check("[editor]\nts = 2\n[grep]\noutput_limit_mib = 3\n", "p");
         merge(&mut base, over);
         let text = toml::to_string(&base).expect("serializes");
-        let (config, errors) = parse(&text, "merged");
+        let (config, errors) = super::super::parse(&text, "merged");
         assert!(errors.is_empty(), "{errors:?}");
         let ctx = OptionContext::default();
         assert_eq!(config.options.number(OptionId::TabStop, ctx), 2);

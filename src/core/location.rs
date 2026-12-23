@@ -6,7 +6,7 @@
 use std::fmt;
 
 /// Identifies an environment: the local machine, and later SSH hosts and containers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum EnvId {
     /// The machine vied runs on.
     #[default]

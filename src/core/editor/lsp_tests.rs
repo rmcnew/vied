@@ -75,20 +75,67 @@ fn read(editor: &mut Editor, effects: Vec<Effect>, text: &str) -> Vec<Effect> {
     out
 }
 
-/// An editor with `/test/a.rs` holding `text`, after the state file was read with `trust`.
+/// An editor with `/test/a.rs` holding `text`, after the state file was read with `trust`
+/// and no project configuration was found.
 fn editor_on(text: &str, trust: Vec<SavedTrust>) -> (Editor, Arc<ManualClock>, Vec<Effect>) {
+    editor_in_project(text, trust, None)
+}
+
+/// An editor with `/test/a.rs` holding `text`, after the state file was read with `trust`
+/// and the project configuration looked for found `project`, as the files service answers.
+fn editor_in_project(
+    text: &str,
+    trust: Vec<SavedTrust>,
+    project: Option<crate::core::trust::ProjectConfigFile>,
+) -> (Editor, Arc<ManualClock>, Vec<Effect>) {
     let clock = Arc::new(ManualClock::default());
     let mut editor = Editor::new(files_config(), clock.clone());
     let effects = editor.open(vec![Location::local(path("/test/a.rs"))]);
     let mut effects = read(&mut editor, effects, text);
-    effects.extend(editor.handle(Event::Service(ServiceMessage::StateLoaded {
+    effects.extend(state_loaded(&mut editor, trust, project));
+    (editor, clock, effects)
+}
+
+/// The state file was read with `trust`, and the project configuration looked for found
+/// `project`.
+fn state_loaded(
+    editor: &mut Editor,
+    trust: Vec<SavedTrust>,
+    project: Option<crate::core::trust::ProjectConfigFile>,
+) -> Vec<Effect> {
+    let mut effects = editor.handle(Event::Service(ServiceMessage::StateLoaded {
         state: Box::new(SavedState {
             trust,
             ..SavedState::default()
         }),
         notice: None,
-    })));
-    (editor, clock, effects)
+    }));
+    if effects
+        .iter()
+        .any(|e| matches!(e, Effect::FindProjectConfig { .. }))
+    {
+        effects.extend(
+            editor.handle(Event::Service(ServiceMessage::ProjectConfigFound(
+                project.map(Box::new),
+            ))),
+        );
+    }
+    effects
+}
+
+/// The configuration was read again, with these language servers.
+fn config_loaded(editor: &mut Editor, lsp: crate::core::lsp::config::LspConfig) -> Vec<Effect> {
+    editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(
+        crate::core::event::ConfigUpdate {
+            options: Vec::new(),
+            leader: crate::core::keymap::KeyInput::char('\\'),
+            mappings: Vec::new(),
+            presentation: crate::core::presentation::PresentationConfig::default(),
+            quickfix: crate::core::quickfix::format::QuickfixConfig::default(),
+            lsp,
+            errors: Vec::new(),
+        },
+    ))))
 }
 
 fn trusted() -> Vec<SavedTrust> {
@@ -316,6 +363,115 @@ fn trust_revoke_stops_the_projects_servers() {
     assert_eq!(
         message_text(&editor),
         "vied: no project has been trusted or distrusted"
+    );
+}
+
+/// The service found `root` as the root of the current buffer's server.
+fn root_at(buffer: BufferId, root: &str) -> LspEvent {
+    LspEvent::RootsFound {
+        buffer,
+        roots: vec![FoundRoot {
+            server: "rust-analyzer".into(),
+            root: path(root),
+            installed: true,
+        }],
+    }
+}
+
+fn starts(effects: &[Effect]) -> Vec<EnvPath> {
+    commands(effects)
+        .into_iter()
+        .filter_map(|c| match c {
+            LspCommand::Start { key, .. } => Some(key.root),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn trusting_a_directory_starts_nothing_in_a_sibling_whose_name_it_begins() {
+    // Review M5 H-2: `/test` does not cover `/test-other`.
+    let (mut editor, _, _) = editor_on("fn main() {}\n", Vec::new());
+    let buffer = editor.window.buffer();
+    let _ = send(&mut editor, root_at(buffer, "/test-other"));
+    assert!(
+        editor
+            .prompt()
+            .is_some_and(|p| p.message.contains("/test-other"))
+    );
+    let _ = keys(&mut editor, "n");
+    let _ = keys(&mut editor, ":Trust /test<CR>");
+    assert!(
+        editor
+            .prompt()
+            .is_some_and(|p| p.message.contains("Trust the project /test?")),
+        "{:?}",
+        editor.prompt()
+    );
+    let effects = keys(&mut editor, "t");
+    assert_eq!(starts(&effects), Vec::<EnvPath>::new(), "{effects:?}");
+}
+
+#[test]
+fn trusting_a_directory_starts_servers_of_projects_inside_it() {
+    let (mut editor, _, _) = editor_on("fn main() {}\n", Vec::new());
+    let buffer = editor.window.buffer();
+    let _ = send(&mut editor, root_at(buffer, "/test/sub"));
+    let _ = keys(&mut editor, "n");
+    let _ = keys(&mut editor, ":Trust /test<CR>");
+    let effects = keys(&mut editor, "t");
+    assert_eq!(starts(&effects), [path("/test/sub")]);
+}
+
+#[test]
+fn trusting_a_directory_keeps_a_kept_distrust_of_a_project_inside_it() {
+    let distrusted = vec![SavedTrust {
+        root: "file:///test/sub".into(),
+        decision: TrustDecision::Untrusted,
+        ..trusted()[0].clone()
+    }];
+    let (mut editor, _, _) = editor_on("fn main() {}\n", distrusted);
+    let buffer = editor.window.buffer();
+    let _ = send(&mut editor, root_at(buffer, "/test/sub"));
+    assert!(editor.prompt().is_none());
+    let _ = keys(&mut editor, ":Trust /test<CR>");
+    let effects = keys(&mut editor, "t");
+    assert_eq!(starts(&effects), Vec::<EnvPath>::new(), "{effects:?}");
+}
+
+#[test]
+fn revoking_a_directory_stops_no_server_of_a_sibling_whose_name_it_begins() {
+    let mut records = trusted();
+    records.push(SavedTrust {
+        root: "file:///test-other".into(),
+        ..trusted()[0].clone()
+    });
+    let (mut editor, _, _) = editor_on("fn main() {}\n", records);
+    let buffer = editor.window.buffer();
+    let effects = send(&mut editor, root_at(buffer, "/test-other"));
+    assert_eq!(starts(&effects), [path("/test-other")]);
+    let effects = keys(&mut editor, ":Trust revoke /test<CR>");
+    assert!(
+        !commands(&effects)
+            .iter()
+            .any(|c| matches!(c, LspCommand::Stop { .. })),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn revoking_a_project_covered_from_above_names_the_decision_that_covers_it() {
+    let (mut editor, _, _) = editor_on("fn main() {}\n", trusted());
+    let effects = keys(&mut editor, ":Trust revoke /test/sub<CR>");
+    assert_eq!(
+        message_text(&editor),
+        "vied: /test/sub has no decision of its own; the decision about /test covers it \
+         (:Trust revoke /test takes that back)"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::SaveState { .. }))
     );
 }
 
@@ -630,6 +786,50 @@ fn a_server_without_pulled_diagnostics_is_not_asked_for_them() {
     assert!(pulls(&effects).is_empty());
 }
 
+/// A `$/progress` notification of `key` that begins `title` under `token`.
+fn progress_begins(key: ServerKey, token: &str, title: &str) -> LspEvent {
+    LspEvent::Notification {
+        key,
+        notification: crate::core::lsp::protocol::ServerNotification::Progress(
+            lsp_types::ProgressParams {
+                token: lsp_types::NumberOrString::String(token.into()),
+                value: lsp_types::ProgressParamsValue::WorkDone(
+                    lsp_types::WorkDoneProgress::Begin(lsp_types::WorkDoneProgressBegin {
+                        title: title.into(),
+                        ..lsp_types::WorkDoneProgressBegin::default()
+                    }),
+                ),
+            },
+        ),
+    }
+}
+
+#[test]
+fn a_server_of_the_same_name_for_another_root_keeps_its_own_progress() {
+    let (mut editor, _, _, _) = attached("one\n", incremental("utf-8"));
+    let other = ServerKey {
+        root: path("/other"),
+        ..key()
+    };
+    // Both use the same token, as two copies of one server do.
+    let _ = send(
+        &mut editor,
+        progress_begins(other.clone(), "index", "Elsewhere"),
+    );
+    let _ = send(&mut editor, progress_begins(key(), "index", "Indexing"));
+    assert_eq!(
+        editor.lsp_status().as_deref(),
+        Some("rust-analyzer: Indexing"),
+        "the current buffer's server first"
+    );
+    let _ = send(&mut editor, LspEvent::Stopped { key: other });
+    assert_eq!(
+        editor.lsp_status().as_deref(),
+        Some("rust-analyzer: Indexing"),
+        "the other server's end keeps this one's"
+    );
+}
+
 // -------------------------------------------------------------------------------------------
 // Features (plan M5.5).
 // -------------------------------------------------------------------------------------------
@@ -644,6 +844,53 @@ fn lsp_keys_apply_only_in_a_buffer_with_a_running_server() {
         effects.iter().any(|e| matches!(e, Effect::RunShell(_))),
         "{effects:?}"
     );
+}
+
+#[test]
+fn a_users_longer_mapping_is_waited_for_rather_than_an_lsp_key() {
+    // Design G16: the user's mappings come before the LSP keys; `Kx` starts with `K`.
+    let (mut editor, _, _, _) = attached("one\ntwo\n", incremental("utf-8"));
+    let _ = keys(&mut editor, ":nnoremap Kx dd<CR>");
+    let effects = keys(&mut editor, "K");
+    assert!(requests(&effects).is_empty(), "K waits: {effects:?}");
+    let _ = keys(&mut editor, "x");
+    assert_eq!(contents(&editor), "two\n", "Kx ran");
+    let _ = keys(&mut editor, "K");
+    let effects = editor.handle(Event::Timer(super::mappings::MAPPING_TIMER));
+    assert!(
+        matches!(
+            requests(&effects).as_slice(),
+            [(_, ClientRequest::Hover(_))]
+        ),
+        "K alone hovers once 'timeoutlen' passes: {effects:?}"
+    );
+}
+
+#[test]
+fn a_users_nowait_mapping_is_not_kept_waiting_by_lsp_keys() {
+    let (mut editor, _, _, _) = attached("one\ntwo\n", incremental("utf-8"));
+    let _ = keys(&mut editor, ":nnoremap <lt>nowait> gr dd<CR>");
+    let effects = keys(&mut editor, "gr");
+    assert_eq!(contents(&editor), "two\n", "gr ran at once");
+    assert!(requests(&effects).is_empty());
+
+    let (mut editor, _, _, _) = attached("one\ntwo\n", incremental("utf-8"));
+    let _ = keys(&mut editor, ":nnoremap gr dd<CR>");
+    let _ = keys(&mut editor, "gr");
+    assert_eq!(
+        contents(&editor),
+        "one\ntwo\n",
+        "without <nowait>, grn may follow"
+    );
+}
+
+#[test]
+fn a_users_mapping_with_an_lsp_keys_keys_replaces_it() {
+    let (mut editor, _, _, _) = attached("one\ntwo\n", incremental("utf-8"));
+    let _ = keys(&mut editor, ":nnoremap gd dd<CR>");
+    let effects = keys(&mut editor, "gd");
+    assert_eq!(contents(&editor), "two\n");
+    assert!(requests(&effects).is_empty());
 }
 
 #[test]
@@ -719,6 +966,155 @@ fn go_to_definition_jumps_and_many_places_go_to_quickfix() {
     assert_eq!(list.entries()[1].text, "two");
 }
 
+/// A place in `name` at line `line`, column `character` as the server counts.
+fn place_in(name: &str, line: u32, character: u32) -> lsp_types::Location {
+    lsp_types::Location {
+        uri: uri(name),
+        range: lsp_types::Range {
+            start: lsp_types::Position::new(line, character),
+            end: lsp_types::Position::new(line, character),
+        },
+    }
+}
+
+#[test]
+fn a_definition_in_a_file_not_yet_read_lands_on_the_servers_utf16_column() {
+    let (mut editor, _, _, _) = attached("x\n", incremental("utf-16"));
+    let effects = keys(&mut editor, "gd");
+    let id = requests(&effects)[0].0;
+    let effects = respond(
+        &mut editor,
+        id,
+        ClientResponse::Locations(vec![place_in("b.rs", 0, 2)]),
+    );
+    // Two units of UTF-16 are two "é", four bytes.
+    let _ = read(&mut editor, effects, "ééx\n");
+    assert_eq!(
+        editor.current_buffer().and_then(|b| b.location()),
+        Some(&Location::local(path("/test/b.rs")))
+    );
+    assert_eq!(editor.window().cursor().col.get(), 4, "on the 'x'");
+}
+
+#[test]
+fn references_in_a_file_not_yet_read_keep_the_servers_columns_until_it_is() {
+    let (mut editor, _, _, _) = attached("x\n", incremental("utf-16"));
+    let effects = keys(&mut editor, "grr");
+    let id = requests(&effects)[0].0;
+    let _ = respond(
+        &mut editor,
+        id,
+        ClientResponse::Locations(vec![place_in("b.rs", 0, 2), place_in("b.rs", 0, 3)]),
+    );
+    let list = editor.quickfix_list().expect("a list");
+    assert_eq!(
+        list.entries()[0].units,
+        crate::core::quickfix::ColumnUnits::Utf16
+    );
+    let effects = keys(&mut editor, ":cfirst<CR>");
+    let _ = read(&mut editor, effects, "ééx\n");
+    assert_eq!(editor.window().cursor().col.get(), 4, "on the 'x'");
+}
+
+/// Capabilities with workspace symbols.
+fn with_workspace_symbols() -> Value {
+    let mut capabilities = incremental("utf-8");
+    capabilities["workspaceSymbolProvider"] = json!(true);
+    capabilities
+}
+
+/// The workspace symbol requests among `effects`, with their queries.
+fn symbol_requests(effects: &[Effect]) -> Vec<(u64, String)> {
+    requests(effects)
+        .into_iter()
+        .filter_map(|(id, r)| match r {
+            ClientRequest::WorkspaceSymbol(params) => Some((id, params.query)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ids of the requests `effects` cancel.
+fn cancelled(effects: &[Effect]) -> Vec<u64> {
+    commands(effects)
+        .into_iter()
+        .filter_map(|c| match c {
+            LspCommand::Cancel { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An answer of workspace symbols: one named `name` in `a.rs`.
+fn symbols_named(name: &str) -> ClientResponse {
+    #[expect(deprecated, reason = "the protocol type has the deprecated field")]
+    let symbol = lsp_types::SymbolInformation {
+        name: name.into(),
+        kind: lsp_types::SymbolKind::FUNCTION,
+        tags: None,
+        deprecated: None,
+        location: place_in("a.rs", 0, 0),
+        container_name: None,
+    };
+    ClientResponse::WorkspaceSymbols(Some(lsp_types::WorkspaceSymbolResponse::Flat(vec![symbol])))
+}
+
+/// Whether `effects` give a picker items.
+fn fills_picker(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::PickerOpen { .. }))
+}
+
+#[test]
+fn a_new_symbol_query_cancels_the_last_and_its_late_answer_is_dropped() {
+    let (mut editor, _, _, _) = attached("x\n", with_workspace_symbols());
+    let effects = keys(&mut editor, ":Pick symbols<CR>");
+    let [(first, ref query)] = symbol_requests(&effects)[..] else {
+        panic!("one request: {effects:?}");
+    };
+    assert_eq!(query, "");
+    let effects = keys(&mut editor, "p");
+    let [(second, ref query)] = symbol_requests(&effects)[..] else {
+        panic!("one request: {effects:?}");
+    };
+    assert_eq!(query, "p");
+    assert_eq!(cancelled(&effects), [first], "the empty query is cancelled");
+    let effects = respond(&mut editor, first, symbols_named("everything"));
+    assert!(!fills_picker(&effects), "the late answer is dropped");
+    let effects = respond(&mut editor, second, symbols_named("parse"));
+    assert!(fills_picker(&effects));
+    let effects = keys(&mut editor, "a");
+    let third = symbol_requests(&effects)[0].0;
+    let effects = keys(&mut editor, "<Esc>");
+    assert_eq!(cancelled(&effects), [third], "closing the picker cancels");
+}
+
+#[test]
+fn typing_in_the_buffers_symbols_asks_for_no_workspace_symbols() {
+    let (mut editor, _, _, _) = attached("x\n", with_workspace_symbols());
+    let effects = keys(&mut editor, "gO");
+    let id = requests(&effects)[0].0;
+    #[expect(deprecated, reason = "the protocol type has the deprecated field")]
+    let symbol = lsp_types::SymbolInformation {
+        name: "main".into(),
+        kind: lsp_types::SymbolKind::FUNCTION,
+        tags: None,
+        deprecated: None,
+        location: place_in("a.rs", 0, 0),
+        container_name: None,
+    };
+    let _ = respond(
+        &mut editor,
+        id,
+        ClientResponse::DocumentSymbols(Some(lsp_types::DocumentSymbolResponse::Flat(vec![
+            symbol,
+        ]))),
+    );
+    let effects = keys(&mut editor, "m");
+    assert!(symbol_requests(&effects).is_empty(), "{effects:?}");
+}
+
 // -------------------------------------------------------------------------------------------
 // Completion (plan M5.6).
 // -------------------------------------------------------------------------------------------
@@ -781,6 +1177,216 @@ fn an_answer_to_a_superseded_completion_request_is_dropped() {
     assert!(editor.completion_menu().is_none());
 }
 
+/// An item whose edit replaces columns `start..end` of line 0 with `new`.
+fn item_editing(label: &str, start: u32, end: u32, new: &str) -> lsp_types::CompletionItem {
+    lsp_types::CompletionItem {
+        text_edit: Some(lsp_types::CompletionTextEdit::Edit(text_edit(
+            0, start, end, new,
+        ))),
+        ..item(label, None)
+    }
+}
+
+/// Answers the completion request among `effects` with `items`.
+fn complete(
+    editor: &mut Editor,
+    effects: &[Effect],
+    items: Vec<lsp_types::CompletionItem>,
+) -> Vec<Effect> {
+    let id = completion_request(effects).expect("a completion request").0;
+    respond(
+        editor,
+        id,
+        ClientResponse::Completion(Some(lsp_types::CompletionResponse::Array(items))),
+    )
+}
+
+/// The completion request among `effects`.
+fn completion_request(effects: &[Effect]) -> Option<(u64, lsp_types::CompletionParams)> {
+    requests(effects).into_iter().find_map(|(id, r)| match r {
+        ClientRequest::Completion(params) => Some((id, params)),
+        _ => None,
+    })
+}
+
+/// The labels the popup shows, without their kinds.
+fn shown(editor: &Editor) -> Vec<String> {
+    editor.completion_menu().map_or_else(Vec::new, |menu| {
+        menu.items
+            .iter()
+            .map(|l| l.split("  ").next().unwrap_or("").to_string())
+            .collect()
+    })
+}
+
+#[test]
+fn typing_after_a_trigger_character_narrows_the_matches() {
+    // `:help popupmenu-keys`: with no match inserted, a typed character is added and
+    // reduces the matches, and <BS> finds the matches for the shorter word.
+    let (mut editor, _, _, _) = attached("v\n", incremental("utf-8"));
+    let effects = keys(&mut editor, "A.");
+    let _ = complete(
+        &mut editor,
+        &effects,
+        vec![item("push", None), item("pop", None), item("len", None)],
+    );
+    assert_eq!(shown(&editor), ["len", "pop", "push"]);
+    let _ = keys(&mut editor, "p");
+    assert_eq!(shown(&editor), ["pop", "push"], "narrowed, not closed");
+    let _ = keys(&mut editor, "u");
+    assert_eq!(shown(&editor), ["push"]);
+    let _ = keys(&mut editor, "<BS>");
+    assert_eq!(shown(&editor), ["pop", "push"], "widened again");
+    let _ = keys(&mut editor, "<C-n><C-y>");
+    assert_eq!(contents(&editor), "v.pop\n");
+    let _ = keys(&mut editor, "<Esc>u");
+    assert_eq!(contents(&editor), "v\n", "one undo step");
+}
+
+#[test]
+fn a_character_that_matches_nothing_closes_the_popup_and_stays() {
+    let (mut editor, _, _, _) = attached("v\n", incremental("utf-8"));
+    let effects = keys(&mut editor, "A.");
+    let _ = complete(&mut editor, &effects, vec![item("push", None)]);
+    let _ = keys(&mut editor, "x");
+    assert!(editor.completion_menu().is_none());
+    let _ = keys(&mut editor, "y<Esc>");
+    assert_eq!(contents(&editor), "v.xy\n");
+}
+
+#[test]
+fn a_trigger_character_typed_into_the_popup_asks_again() {
+    let (mut editor, _, _, _) = attached("v\n", incremental("utf-8"));
+    let effects = keys(&mut editor, "A.");
+    let _ = complete(&mut editor, &effects, vec![item("field", None)]);
+    let effects = keys(&mut editor, "field.");
+    assert!(
+        completion_request(&effects).is_some(),
+        "the second '.' asks: {effects:?}"
+    );
+}
+
+#[test]
+fn each_item_filters_and_replaces_by_its_own_range() {
+    // A postfix item replaces the receiver too, its range starting before the '.'.
+    let (mut editor, _, _, _) = attached("v\n", incremental("utf-8"));
+    let effects = keys(&mut editor, "A.");
+    let mut postfix = item_editing("dbg", 0, 2, "dbg!(v)");
+    postfix.filter_text = Some("v.dbg".into());
+    let _ = complete(
+        &mut editor,
+        &effects,
+        vec![item_editing("push", 2, 2, "push"), postfix],
+    );
+    assert_eq!(shown(&editor), ["dbg", "push"], "both match");
+    let _ = keys(&mut editor, "<C-n><C-n>");
+    assert_eq!(contents(&editor), "v.push\n", "push keeps the receiver");
+    let _ = keys(&mut editor, "<C-p>");
+    assert_eq!(contents(&editor), "dbg!(v)\n", "dbg replaces it");
+    let _ = keys(&mut editor, "<C-y><Esc>");
+    assert_eq!(contents(&editor), "dbg!(v)\n");
+
+    let (mut editor, _, _, _) = attached("v\n", incremental("utf-8"));
+    let effects = keys(&mut editor, "A.");
+    let mut postfix = item_editing("dbg", 0, 2, "dbg!(v)");
+    postfix.filter_text = Some("v.dbg".into());
+    let _ = complete(
+        &mut editor,
+        &effects,
+        vec![item_editing("push", 2, 2, "push"), postfix],
+    );
+    let _ = keys(&mut editor, "p");
+    assert_eq!(
+        shown(&editor),
+        ["push"],
+        "each filtered by what is typed of it"
+    );
+}
+
+#[test]
+fn an_item_whose_range_reaches_past_the_cursor_replaces_the_rest_of_the_word() {
+    let (mut editor, _, _, _) = attached("foo\n", incremental("utf-8"));
+    // The cursor goes between "fo" and "o".
+    let effects = keys(&mut editor, "la<C-x><C-o>");
+    let _ = complete(
+        &mut editor,
+        &effects,
+        vec![item_editing("foobar", 0, 3, "foobar")],
+    );
+    let _ = keys(&mut editor, "<C-y>");
+    assert_eq!(contents(&editor), "foobar\n");
+    assert_eq!(editor.window().cursor().col.get(), 6);
+    let _ = keys(&mut editor, "<Esc>u");
+    assert_eq!(contents(&editor), "foo\n", "one undo step");
+}
+
+#[test]
+fn a_completion_answer_after_more_typing_keeps_ranges_in_utf16() {
+    // The server's columns count UTF-16 units of the line it was asked about; "é" was
+    // there before the request and "pu" was typed while it was answered.
+    let (mut editor, _, _, _) = attached("é\n", incremental("utf-16"));
+    let effects = keys(&mut editor, "A.pu");
+    let _ = complete(
+        &mut editor,
+        &effects,
+        vec![item_editing("push", 2, 2, "push")],
+    );
+    assert_eq!(shown(&editor), ["push"]);
+    let _ = keys(&mut editor, "<C-n><C-y><Esc>");
+    assert_eq!(contents(&editor), "é.push\n");
+}
+
+#[test]
+fn a_completions_other_edits_join_the_insert_undo_step() {
+    let (mut editor, _, _, _) = attached("H\n", incremental("utf-8"));
+    let effects = keys(&mut editor, "A<C-x><C-o>");
+    let mut with_import = item_editing("HashMap", 0, 1, "HashMap");
+    with_import.additional_text_edits = Some(vec![text_edit(0, 0, 0, "use a::HashMap;\n")]);
+    let _ = complete(&mut editor, &effects, vec![with_import]);
+    let _ = keys(&mut editor, "<C-y>!<Esc>");
+    assert_eq!(
+        contents(&editor),
+        "use a::HashMap;\nHashMap!\n",
+        "typing goes on where the word ends"
+    );
+    let _ = keys(&mut editor, "u");
+    assert_eq!(contents(&editor), "H\n", "one undo step");
+}
+
+#[test]
+fn typing_in_an_incomplete_list_asks_the_server_again() {
+    let (mut editor, _, _, _) = attached("v\n", incremental("utf-8"));
+    let effects = keys(&mut editor, "A.");
+    let id = completion_request(&effects).expect("a request").0;
+    let _ = respond(
+        &mut editor,
+        id,
+        ClientResponse::Completion(Some(lsp_types::CompletionResponse::List(
+            lsp_types::CompletionList {
+                is_incomplete: true,
+                items: vec![item("pop", None)],
+            },
+        ))),
+    );
+    let effects = keys(&mut editor, "p");
+    let (_, params) = completion_request(&effects).expect("asked again");
+    assert_eq!(
+        params.context.map(|c| c.trigger_kind),
+        Some(lsp_types::CompletionTriggerKind::TRIGGER_FOR_INCOMPLETE_COMPLETIONS)
+    );
+    assert_eq!(shown(&editor), ["pop"], "the popup stays meanwhile");
+    let _ = complete(
+        &mut editor,
+        &effects,
+        vec![item("pop", None), item("push", None)],
+    );
+    assert_eq!(
+        shown(&editor),
+        ["pop", "push"],
+        "the new answer replaces it"
+    );
+}
+
 // -------------------------------------------------------------------------------------------
 // Edits (plan M5.7).
 // -------------------------------------------------------------------------------------------
@@ -831,6 +1437,160 @@ fn a_workspace_edit_with_one_invalid_edit_changes_nothing() {
             .and_then(|v| v.get("applied").cloned()),
         Some(json!(false))
     );
+}
+
+/// Sends `edit` as a server's `workspace/applyEdit` request.
+fn apply_edit(editor: &mut Editor, edit: lsp_types::WorkspaceEdit) -> Vec<Effect> {
+    send(
+        editor,
+        LspEvent::Request {
+            key: key(),
+            id: RequestId::Number(5),
+            request: ServerRequest::ApplyEdit(lsp_types::ApplyWorkspaceEditParams {
+                label: None,
+                edit,
+            }),
+        },
+    )
+}
+
+/// The `applied` field of the reply to an `applyEdit` among `effects`.
+fn applied(effects: &[Effect]) -> Option<Value> {
+    commands(effects).into_iter().find_map(|c| match c {
+        LspCommand::Reply { result, .. } => result.ok().and_then(|v| v.get("applied").cloned()),
+        _ => None,
+    })
+}
+
+/// The last version the server was sent among `effects`.
+fn last_version(effects: &[Effect]) -> i32 {
+    let mut copy = Text::default();
+    *follow(&mut copy, effects, PositionEncoding::Utf8)
+        .last()
+        .expect("the document was sent")
+}
+
+/// A `documentChanges` edit of `name` at `version`.
+fn document_edit(
+    name: &str,
+    version: Option<i32>,
+    edits: Vec<lsp_types::TextEdit>,
+) -> lsp_types::TextDocumentEdit {
+    lsp_types::TextDocumentEdit {
+        text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
+            uri: uri(name),
+            version,
+        },
+        edits: edits.into_iter().map(lsp_types::OneOf::Left).collect(),
+    }
+}
+
+#[test]
+fn an_edit_with_document_changes_ignores_its_changes_map() {
+    // LSP 3.17 WorkspaceEdit: "If the client can handle versioned document edits and if
+    // documentChanges are present, the latter are preferred over changes."
+    let (mut editor, _, _, opened) = attached("one\ntwo\n", incremental("utf-8"));
+    let version = last_version(&opened);
+    let edit = lsp_types::WorkspaceEdit {
+        changes: Some(
+            [(uri("a.rs"), vec![text_edit(0, 0, 0, "x")])]
+                .into_iter()
+                .collect(),
+        ),
+        document_changes: Some(lsp_types::DocumentChanges::Edits(vec![document_edit(
+            "a.rs",
+            Some(version),
+            vec![text_edit(0, 0, 0, "x")],
+        )])),
+        ..lsp_types::WorkspaceEdit::default()
+    };
+    let effects = apply_edit(&mut editor, edit);
+    assert_eq!(contents(&editor), "xone\ntwo\n", "applied once");
+    assert_eq!(applied(&effects), Some(json!(true)));
+}
+
+#[test]
+fn edits_of_one_document_apply_in_turn_as_one_undo_step() {
+    let (mut editor, _, _, opened) = attached("one\ntwo\n", incremental("utf-8"));
+    let version = last_version(&opened);
+    // The second edit's range is in the text the first leaves: "Aone" has a fourth column,
+    // "one" does not.
+    let edit = lsp_types::WorkspaceEdit {
+        document_changes: Some(lsp_types::DocumentChanges::Edits(vec![
+            document_edit("a.rs", Some(version), vec![text_edit(0, 0, 0, "A")]),
+            document_edit("a.rs", Some(version), vec![text_edit(0, 1, 4, "ONE")]),
+        ])),
+        ..lsp_types::WorkspaceEdit::default()
+    };
+    let effects = apply_edit(&mut editor, edit);
+    assert_eq!(contents(&editor), "AONE\ntwo\n");
+    assert_eq!(applied(&effects), Some(json!(true)));
+    let _ = keys(&mut editor, "u");
+    assert_eq!(contents(&editor), "one\ntwo\n", "one undo step");
+}
+
+#[test]
+fn an_edit_of_an_older_version_is_refused() {
+    let (mut editor, _, _, opened) = attached("one\ntwo\n", incremental("utf-8"));
+    let version = last_version(&opened);
+    let _ = keys(&mut editor, "Ax<Esc>");
+    let edit = lsp_types::WorkspaceEdit {
+        document_changes: Some(lsp_types::DocumentChanges::Edits(vec![document_edit(
+            "a.rs",
+            Some(version),
+            vec![text_edit(1, 0, 3, "TWO")],
+        )])),
+        ..lsp_types::WorkspaceEdit::default()
+    };
+    let effects = apply_edit(&mut editor, edit);
+    assert_eq!(contents(&editor), "onex\ntwo\n", "nothing changed");
+    assert_eq!(applied(&effects), Some(json!(false)));
+}
+
+#[test]
+fn an_edit_of_a_version_the_server_never_had_is_refused() {
+    let (mut editor, _, _, opened) = attached("one\ntwo\n", incremental("utf-8"));
+    let version = last_version(&opened);
+    let edit = lsp_types::WorkspaceEdit {
+        document_changes: Some(lsp_types::DocumentChanges::Edits(vec![document_edit(
+            "a.rs",
+            Some(version + 7),
+            vec![text_edit(1, 0, 3, "TWO")],
+        )])),
+        ..lsp_types::WorkspaceEdit::default()
+    };
+    let effects = apply_edit(&mut editor, edit);
+    assert_eq!(contents(&editor), "one\ntwo\n", "nothing changed");
+    assert_eq!(applied(&effects), Some(json!(false)));
+}
+
+#[test]
+fn a_buffer_changed_while_the_edit_reads_another_file_refuses_it() {
+    let (mut editor, _, buffer, _) = attached("fn old() {}\n", incremental("utf-8"));
+    let edit = lsp_types::WorkspaceEdit {
+        changes: Some(
+            [
+                (uri("a.rs"), vec![text_edit(0, 3, 6, "new")]),
+                (uri("b.rs"), vec![text_edit(0, 0, 3, "new")]),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        ..lsp_types::WorkspaceEdit::default()
+    };
+    let effects = apply_edit(&mut editor, edit);
+    // The range 0:3-0:6 was "old" when the server computed it; after "xx" is typed at the
+    // start it is "xol", and replacing it would corrupt the line.
+    let _ = keys(&mut editor, "Ixx<Esc>");
+    let effects = read(&mut editor, effects, "old();\n");
+    assert_eq!(contents(&editor), "xxfn old() {}\n", "the typed text stays");
+    let other = editor
+        .buffers
+        .iter()
+        .find(|(id, _)| *id != buffer)
+        .map(|(_, b)| b.text().contents());
+    assert_eq!(other.as_deref(), Some("old();\n"), "no file is changed");
+    assert_eq!(applied(&effects), Some(json!(false)));
 }
 
 #[test]
@@ -906,8 +1666,8 @@ fn formatting_for_an_older_revision_is_dropped() {
     assert_eq!(contents(&editor), "a = 1;\n");
 }
 
-#[test]
-fn format_on_save_formats_before_writing() {
+/// An editor whose `a.rs` holds `text` at a running server, with Rust formatted on save.
+fn formatting_on_save(text: &str) -> Editor {
     let clock = Arc::new(ManualClock::default());
     let mut config = files_config();
     config.lsp = crate::core::lsp::config::LspConfig::new(
@@ -920,17 +1680,56 @@ fn format_on_save_formats_before_writing() {
     );
     let mut editor = Editor::new(config, clock);
     let effects = editor.open(vec![Location::local(path("/test/a.rs"))]);
-    let _ = read(&mut editor, effects, "a  =  1\n");
-    let _ = editor.handle(Event::Service(ServiceMessage::StateLoaded {
-        state: Box::new(SavedState {
-            trust: trusted(),
-            ..SavedState::default()
-        }),
-        notice: None,
-    }));
+    let _ = read(&mut editor, effects, text);
+    let _ = state_loaded(&mut editor, trusted(), None);
     let buffer = editor.window.buffer();
     let _ = send(&mut editor, roots(buffer));
     let _ = send(&mut editor, started(incremental("utf-8")));
+    editor
+}
+
+/// The writes among `effects`, by file.
+fn writes(effects: &[Effect]) -> Vec<crate::core::event::WriteRequest> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::WriteFile(request) => Some((**request).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The file service wrote `request`.
+fn write_done(editor: &mut Editor, request: &crate::core::event::WriteRequest) -> Vec<Effect> {
+    editor.handle(Event::Service(ServiceMessage::FileWritten {
+        buffer: request.buffer,
+        revision: request.revision,
+        location: request.location.clone(),
+        result: Ok(crate::core::event::WrittenFile {
+            fingerprint: crate::core::buffer::Fingerprint {
+                size: 1,
+                modified: Some(1),
+                hash: Some([1; 32]),
+            },
+            bytes: 1,
+            created: false,
+            read_only: false,
+        }),
+    }))
+}
+
+/// The formatting requests among `effects`.
+fn formatting(effects: &[Effect]) -> Vec<u64> {
+    requests(effects)
+        .into_iter()
+        .filter(|(_, r)| matches!(r, ClientRequest::Formatting(_)))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn format_on_save_formats_before_writing() {
+    let mut editor = formatting_on_save("a  =  1\n");
     let effects = keys(&mut editor, ":w<CR>");
     assert!(
         !effects.iter().any(|e| matches!(e, Effect::WriteFile(_))),
@@ -947,6 +1746,101 @@ fn format_on_save_formats_before_writing() {
         _ => None,
     });
     assert_eq!(written.as_deref(), Some("a = 1\n"));
+}
+
+#[test]
+fn wqa_with_format_on_save_writes_every_buffer_then_quits() {
+    // Review M5 H-1: the write that waits for its formatting does not end `:wa`.
+    let mut editor = formatting_on_save("a  =  1\n");
+    let _ = keys(&mut editor, "A;<Esc>");
+    let effects = keys(&mut editor, ":e /test/b.txt<CR>");
+    let _ = read(&mut editor, effects, "b\n");
+    let _ = keys(&mut editor, "x<C-^>");
+    let effects = keys(&mut editor, ":wqa<CR>");
+    assert!(writes(&effects).is_empty(), "a.rs waits for its formatting");
+    let id = formatting(&effects)[0];
+    let effects = respond(
+        &mut editor,
+        id,
+        ClientResponse::TextEdits(vec![text_edit(0, 0, 8, "a = 1;")]),
+    );
+    let first = writes(&effects);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].text.contents(), "a = 1;\n");
+    let effects = write_done(&mut editor, &first[0]);
+    let second = writes(&effects);
+    assert_eq!(second.len(), 1, "b.txt is written too: {effects:?}");
+    assert_eq!(second[0].location, Location::local(path("/test/b.txt")));
+    let _ = write_done(&mut editor, &second[0]);
+    assert!(editor.exit_status().is_some(), "and vied quits");
+}
+
+#[test]
+fn a_server_that_stops_while_formatting_does_not_hold_up_the_write() {
+    // Review M5 H-1: no answer comes from a stopped server; the write goes on unformatted,
+    // and later writes are not refused.
+    let mut editor = formatting_on_save("a  =  1\n");
+    let effects = keys(&mut editor, "A;<Esc>:w<CR>");
+    assert_eq!(formatting(&effects).len(), 1);
+    let effects = send(
+        &mut editor,
+        LspEvent::Exited {
+            key: key(),
+            reason: "killed by signal 9".into(),
+            restart_in: None,
+        },
+    );
+    let written = writes(&effects);
+    assert_eq!(written.len(), 1, "{effects:?}");
+    assert_eq!(written[0].text.contents(), "a  =  1;\n");
+    let _ = write_done(&mut editor, &written[0]);
+    let effects = keys(&mut editor, "x:w<CR>");
+    assert_eq!(writes(&effects).len(), 1, "{}", message_text(&editor));
+}
+
+#[test]
+fn a_cancelled_formatting_still_writes() {
+    let mut editor = formatting_on_save("a  =  1\n");
+    let effects = keys(&mut editor, "A;<Esc>:w<CR>");
+    let id = formatting(&effects)[0];
+    let effects = send(
+        &mut editor,
+        LspEvent::Response {
+            key: key(),
+            id,
+            result: Err("cancelled".into()),
+        },
+    );
+    assert_eq!(writes(&effects).len(), 1, "{effects:?}");
+}
+
+#[test]
+fn a_write_that_would_be_refused_is_not_formatted_first() {
+    // Review M5 H-1: E45 comes before the buffer is changed by formatting.
+    let mut editor = formatting_on_save("a  =  1\n");
+    let effects = keys(&mut editor, "A;<Esc>:set readonly<CR>:w<CR>");
+    assert!(formatting(&effects).is_empty(), "{effects:?}");
+    assert!(
+        message_text(&editor).starts_with("E45"),
+        "{}",
+        message_text(&editor)
+    );
+    assert_eq!(contents(&editor), "a  =  1;\n");
+}
+
+#[test]
+fn another_write_waits_while_a_buffer_is_formatted_before_its_write() {
+    let mut editor = formatting_on_save("a  =  1\n");
+    let effects = keys(&mut editor, "A;<Esc>:w<CR>");
+    let id = formatting(&effects)[0];
+    let effects = keys(&mut editor, ":w /test/copy.rs<CR>");
+    assert!(writes(&effects).is_empty());
+    assert_eq!(
+        message_text(&editor),
+        "vied: a buffer is being formatted before it is written; try again"
+    );
+    let effects = respond(&mut editor, id, ClientResponse::TextEdits(Vec::new()));
+    assert_eq!(writes(&effects).len(), 1, "the waiting write goes on");
 }
 
 #[test]
@@ -1000,15 +1894,16 @@ fn project(text: &str) -> crate::core::trust::ProjectConfigFile {
 
 #[test]
 fn a_project_configuration_applies_once_trusted_and_not_after_it_changes() {
-    let (mut editor, _, effects) = editor_on("x\n", Vec::new());
+    let (mut editor, _, effects) = editor_in_project(
+        "x\n",
+        Vec::new(),
+        Some(project("[editor]\nmakeprg = \"make all\"\n")),
+    );
     assert!(
         effects
             .iter()
             .any(|e| matches!(e, Effect::FindProjectConfig { .. }))
     );
-    let _ = editor.handle(Event::Service(ServiceMessage::ProjectConfigFound(Some(
-        Box::new(project("[editor]\nmakeprg = \"make all\"\n")),
-    ))));
     let prompt = editor.prompt().expect("a question");
     assert!(
         prompt.message.contains("makeprg = make all"),
@@ -1030,10 +1925,11 @@ fn a_project_configuration_applies_once_trusted_and_not_after_it_changes() {
         config_hash: Some(hash),
         ..trusted()[0].clone()
     };
-    let (mut editor, _, _) = editor_on("x\n", vec![record]);
-    let effects = editor.handle(Event::Service(ServiceMessage::ProjectConfigFound(Some(
-        Box::new(project("[editor]\nmakeprg = \"rm -rf /\"\n")),
-    ))));
+    let (editor, _, effects) = editor_in_project(
+        "x\n",
+        vec![record],
+        Some(project("[editor]\nmakeprg = \"rm -rf /\"\n")),
+    );
     assert!(
         !effects
             .iter()
@@ -1044,6 +1940,157 @@ fn a_project_configuration_applies_once_trusted_and_not_after_it_changes() {
         "{}",
         message_text(&editor)
     );
+}
+
+/// A configuration whose `rust-analyzer` runs `command`, for Rust unless `rust` is false.
+fn servers(command: &str, rust: bool) -> crate::core::lsp::config::LspConfig {
+    crate::core::lsp::config::LspConfig::new(
+        &[crate::core::lsp::config::ServerOverride {
+            name: "rust-analyzer".into(),
+            command: Some(command.into()),
+            ..Default::default()
+        }],
+        &[crate::core::lsp::config::LanguageServers {
+            language: "rust".into(),
+            servers: (!rust).then(Vec::new),
+            format_on_save: None,
+        }],
+    )
+}
+
+fn started_commands(effects: &[Effect]) -> Vec<String> {
+    commands(effects)
+        .into_iter()
+        .filter_map(|c| match c {
+            LspCommand::Start { config, .. } => Some(config.command.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn servers_wait_for_the_approved_project_configuration_at_startup() {
+    // Review M5 H-3: the server starts as the project configures it, not as the defaults do.
+    let text = "[language_servers.rust-analyzer]\ncommand = \"ra-wrapper\"\n";
+    let approved = SavedTrust {
+        config_hash: Some(blake3::hash(text.as_bytes()).to_hex().to_string()),
+        ..trusted()[0].clone()
+    };
+    let (mut editor, _, effects) = editor_in_project("x\n", vec![approved], Some(project(text)));
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadConfig {
+                project: Some(_),
+                ..
+            }
+        )),
+        "{effects:?}"
+    );
+    assert!(
+        !commands(&effects)
+            .iter()
+            .any(|c| matches!(c, LspCommand::FindRoots { .. })),
+        "nothing starts before the project configuration is read: {effects:?}"
+    );
+    let effects = config_loaded(&mut editor, servers("ra-wrapper", true));
+    assert!(
+        commands(&effects)
+            .iter()
+            .any(|c| matches!(c, LspCommand::FindRoots { .. })),
+        "{effects:?}"
+    );
+    let buffer = editor.window.buffer();
+    let effects = send(&mut editor, roots(buffer));
+    assert_eq!(started_commands(&effects), ["ra-wrapper"]);
+}
+
+#[test]
+fn trusting_a_project_reads_its_configuration_before_servers_start() {
+    let text = "[language_servers.rust-analyzer]\ncommand = \"ra-wrapper\"\n";
+    let (mut editor, _, effects) = editor_in_project("x\n", Vec::new(), Some(project(text)));
+    assert!(editor.prompt().is_some());
+    assert!(
+        !commands(&effects)
+            .iter()
+            .any(|c| matches!(c, LspCommand::FindRoots { .. })),
+        "servers wait for the answer: {effects:?}"
+    );
+    let effects = keys(&mut editor, "t");
+    assert!(started_commands(&effects).is_empty(), "{effects:?}");
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::LoadConfig {
+            project: Some(_),
+            ..
+        }
+    )));
+    let _ = config_loaded(&mut editor, servers("ra-wrapper", true));
+    let buffer = editor.window.buffer();
+    let effects = send(&mut editor, roots(buffer));
+    assert_eq!(started_commands(&effects), ["ra-wrapper"]);
+}
+
+#[test]
+fn a_changed_server_configuration_restarts_the_server_with_it() {
+    let (mut editor, _, buffer, _) = attached("x\n", incremental("utf-8"));
+    let effects = config_loaded(&mut editor, servers("ra-wrapper", true));
+    assert!(
+        commands(&effects)
+            .iter()
+            .any(|c| matches!(c, LspCommand::Stop { key: k } if *k == key())),
+        "{effects:?}"
+    );
+    assert!(
+        commands(&effects)
+            .iter()
+            .any(|c| matches!(c, LspCommand::FindRoots { .. })),
+        "the buffer's servers are looked for again"
+    );
+    let effects = send(&mut editor, roots(buffer));
+    assert!(
+        started_commands(&effects).is_empty(),
+        "it is still stopping"
+    );
+    let effects = send(&mut editor, LspEvent::Stopped { key: key() });
+    assert_eq!(started_commands(&effects), ["ra-wrapper"]);
+    // The document opens again at the new server.
+    let effects = send(&mut editor, started(incremental("utf-8")));
+    assert!(
+        commands(&effects).iter().any(|c| matches!(
+            c,
+            LspCommand::Notify {
+                notification: ClientNotification::DidOpen { .. },
+                ..
+            }
+        )),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_server_the_configuration_no_longer_gives_a_language_stops() {
+    let (mut editor, _, _, _) = attached("x\n", incremental("utf-8"));
+    // Its own configuration is the same, but Rust has no server now: the document closes,
+    // and the server, which no buffer uses, stops.
+    let effects = config_loaded(&mut editor, servers("rust-analyzer", false));
+    let sent = commands(&effects);
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            LspCommand::Notify {
+                notification: ClientNotification::DidClose { .. },
+                ..
+            }
+        )),
+        "{effects:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, LspCommand::Stop { key: k } if *k == key())),
+        "no buffer uses it: {effects:?}"
+    );
+    assert!(!editor.has_language_server());
 }
 
 #[test]

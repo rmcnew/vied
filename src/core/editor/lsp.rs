@@ -151,6 +151,14 @@ pub(super) struct BufferLsp {
     pub(super) unattached: Vec<Unattached>,
 }
 
+impl BufferLsp {
+    /// Makes the buffer's servers be looked for again, as the configuration or trust
+    /// changed.
+    pub(super) fn forget_roots(&mut self) {
+        self.asked = None;
+    }
+}
+
 /// A request waiting for its response, with what it was for.
 #[derive(Debug, Clone)]
 pub(super) struct PendingRequest {
@@ -182,7 +190,8 @@ pub(super) struct LspState {
     /// Requests waiting for responses, by the editor's id.
     pub(super) pending: HashMap<u64, PendingRequest>,
     next_request: u64,
-    progress: BTreeMap<(String, String), Progress>,
+    /// Progress, by server and token.
+    progress: BTreeMap<(ServerKey, String), Progress>,
     /// Buffers and servers waiting for a project's trust to be decided.
     pub(super) waiting: HashMap<(EnvId, EnvPath), Vec<(BufferId, ServerKey)>>,
     /// Roots whose trust has been asked about in this session but not answered.
@@ -396,11 +405,14 @@ impl Editor {
     }
 
     fn lsp_stopped(&mut self, key: ServerKey) {
-        let restart = matches!(
-            self.lsp.servers.get(&key).map(|s| &s.status),
-            Some(ServerStatus::Stopping { restart: true })
-        );
+        let status = self.lsp.servers.get(&key).map(|s| s.status.clone());
         self.forget_server_state(&key);
+        if status == Some(ServerStatus::Starting) {
+            // Started again after the stop was asked for: the service starts it once the old
+            // process is gone, and its documents open then.
+            return;
+        }
+        let restart = matches!(status, Some(ServerStatus::Stopping { restart: true }));
         if restart {
             if let Some(server) = self.lsp.servers.get_mut(&key) {
                 server.status = ServerStatus::Starting;
@@ -426,12 +438,23 @@ impl Editor {
             }
         }
         for diagnostics in self.lsp.diagnostics.values_mut() {
-            diagnostics.clear(&key.name);
+            diagnostics.clear(key);
         }
-        self.lsp
-            .progress
-            .retain(|(server, _), _| *server != key.name);
-        self.lsp.pending.retain(|_, p| p.key != *key);
+        self.lsp.progress.retain(|(server, _), _| server != key);
+        let mut dropped = Vec::new();
+        self.lsp.pending.retain(|_, p| {
+            let keep = p.key != *key;
+            if !keep {
+                dropped.push(p.clone());
+            }
+            keep
+        });
+        // No answer comes now: a write waiting for its formatting goes on without it.
+        for p in dropped {
+            if let super::lsp_features::RequestPurpose::Format { before_write: true } = p.purpose {
+                self.format_before_write_failed(p.buffer, "the server stopped");
+            }
+        }
         self.redraw = true;
     }
 
@@ -479,6 +502,45 @@ impl Editor {
                 }
             }
         }
+        // Servers the buffer had that it no longer gets (the configuration changed, or the
+        // project is no longer trusted) close its document.
+        let mut closed = Vec::new();
+        let mut dropped = Vec::new();
+        state.attachments.retain(|a| {
+            let keep = attach.contains(&a.key);
+            if !keep {
+                if a.opened {
+                    closed.push(LspCommand::Notify {
+                        key: a.key.clone(),
+                        notification: ClientNotification::DidClose { uri: a.uri.clone() },
+                    });
+                }
+                if let Some(diagnostics) = self.lsp.diagnostics.get_mut(&buffer) {
+                    diagnostics.clear(&a.key);
+                }
+                dropped.push(a.key.clone());
+            }
+            keep
+        });
+        self.effects
+            .extend(closed.into_iter().map(|c| Effect::Lsp(Box::new(c))));
+        // A server no buffer uses any more stops: the configuration no longer gives it to
+        // any of them.
+        for key in dropped {
+            let used = self
+                .lsp
+                .buffers
+                .values()
+                .any(|s| s.attachments.iter().any(|a| a.key == key));
+            if let Some(server) = self.lsp.servers.get_mut(&key)
+                && !used
+                && !matches!(server.status, ServerStatus::Stopping { .. })
+            {
+                server.status = ServerStatus::Stopping { restart: false };
+                self.effects
+                    .push(Effect::Lsp(Box::new(LspCommand::Stop { key })));
+            }
+        }
         for key in attach {
             self.lsp_attach(buffer, key);
         }
@@ -510,6 +572,14 @@ impl Editor {
         let Some(config) = self.lsp.config.server(&key.name).cloned() else {
             return;
         };
+        // A server that is stopping, because its configuration changed or it was stopped,
+        // starts again, as configured now, once it has stopped.
+        if let Some(server) = self.lsp.servers.get_mut(&key)
+            && let ServerStatus::Stopping { restart } = &mut server.status
+        {
+            *restart = true;
+            server.config = Arc::new(config.clone());
+        }
         let state = self.lsp.buffers.entry(buffer).or_default();
         if state.attachments.iter().any(|a| a.key == key) {
             return;
@@ -607,7 +677,9 @@ impl Editor {
     /// documents of buffers that changed or went away, opens documents at servers that run,
     /// and sends changes.
     pub(super) fn collect_lsp(&mut self) {
-        if !self.lsp.trust_known {
+        // Servers wait for the trust decisions, and for the project's configuration, which
+        // may configure them differently.
+        if !self.lsp.trust_known || self.trust.project_pending {
             return;
         }
         self.lsp_find_roots();
@@ -618,6 +690,7 @@ impl Editor {
 
     fn lsp_find_roots(&mut self) {
         let mut queries = Vec::new();
+        let mut serverless = Vec::new();
         for (id, buf) in &self.buffers {
             if buf.kind() != BufferKind::File
                 || !matches!(buf.load_state(), LoadState::Loaded | LoadState::New)
@@ -640,6 +713,13 @@ impl Editor {
                 })
                 .collect();
             if servers.is_empty() {
+                // The configuration gives the language no server now: any the buffer had go.
+                if let Some(state) = self.lsp.buffers.get_mut(&id)
+                    && !state.attachments.is_empty()
+                {
+                    state.asked = Some((language, location.clone()));
+                    serverless.push(id);
+                }
                 continue;
             }
             let state = self.lsp.buffers.entry(id).or_default();
@@ -656,6 +736,9 @@ impl Editor {
         }
         self.effects
             .extend(queries.into_iter().map(|c| Effect::Lsp(Box::new(c))));
+        for buffer in serverless {
+            self.lsp_roots_found(buffer, Vec::new());
+        }
     }
 
     /// Closes the documents of buffers that were wiped out, unloaded, renamed, or given
@@ -986,6 +1069,27 @@ impl Editor {
             .collect()
     }
 
+    /// Returns `true` if `version` is the version of the buffer's text that a server has
+    /// and the buffer's text is still that text: no change since was made or is waiting to be
+    /// sent. A server that does not have the document read the file, so its version counts
+    /// only while the buffer is unmodified.
+    pub(super) fn lsp_has_version(&self, buffer: BufferId, key: &ServerKey, version: i32) -> bool {
+        let Some(buf) = self.buffers.get(buffer) else {
+            return false;
+        };
+        let attachment = self
+            .lsp
+            .buffers
+            .get(&buffer)
+            .and_then(|s| s.attachments.iter().find(|a| a.key == *key && a.opened));
+        match attachment {
+            Some(a) => {
+                a.version == version && a.log.is_empty() && a.revision == buf.revision().get()
+            }
+            None => !buf.is_modified(),
+        }
+    }
+
     /// Returns `true` if the current buffer has a running language server: its LSP keys
     /// apply (design G16).
     #[must_use]
@@ -1038,7 +1142,7 @@ impl Editor {
                     lsp_types::NumberOrString::Number(n) => n.to_string(),
                     lsp_types::NumberOrString::String(s) => s,
                 };
-                let slot = (key.name.clone(), token);
+                let slot = (key.clone(), token);
                 let ProgressParamsValue::WorkDone(value) = params.value;
                 match value {
                     WorkDoneProgress::Begin(begin) => {
@@ -1130,7 +1234,7 @@ impl Editor {
             .diagnostics
             .entry(buffer)
             .or_default()
-            .set(&key.name, report, converted);
+            .set(key, report, converted);
         if self.is_shown(buffer) {
             self.redraw = true;
         }
@@ -1142,12 +1246,24 @@ impl Editor {
         self.lsp.diagnostics.get(&buffer).filter(|d| !d.is_empty())
     }
 
-    /// What the status line shows for language servers: the progress a server reports, else
-    /// nothing.
+    /// What the status line shows for language servers: the progress a server of the
+    /// current buffer reports, else that of any server, else nothing.
     #[must_use]
     pub fn lsp_status(&self) -> Option<String> {
-        let ((server, _), progress) = self.lsp.progress.iter().next()?;
-        let mut text = format!("{server}: {}", progress.title);
+        let buffer = self.window.buffer();
+        let own = |key: &ServerKey| {
+            self.lsp
+                .buffers
+                .get(&buffer)
+                .is_some_and(|b| b.attachments.iter().any(|a| a.key == *key))
+        };
+        let ((server, _), progress) = self
+            .lsp
+            .progress
+            .iter()
+            .find(|((key, _), _)| own(key))
+            .or_else(|| self.lsp.progress.iter().next())?;
+        let mut text = format!("{}: {}", server.name, progress.title);
         if let Some(message) = &progress.message {
             text.push(' ');
             text.push_str(message);
@@ -1158,6 +1274,41 @@ impl Editor {
         Some(text)
     }
 
+    /// The language-server configuration changed (`:Config reload`, or the project's
+    /// configuration applied or not): servers whose configuration changed, or that are no
+    /// longer configured, stop, and every buffer's servers are looked for again, so that each
+    /// buffer gets the servers the configuration now gives it. A server still wanted starts
+    /// again with its new configuration.
+    pub(super) fn lsp_reconfigured(&mut self) {
+        let changed: Vec<ServerKey> = self
+            .lsp
+            .servers
+            .iter()
+            .filter(|(key, server)| {
+                self.lsp
+                    .config
+                    .server(&key.name)
+                    .is_none_or(|now| *now != *server.config)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in changed {
+            let Some(server) = self.lsp.servers.get_mut(&key) else {
+                continue;
+            };
+            if let ServerStatus::Stopping { restart } = &mut server.status {
+                *restart = false;
+                continue;
+            }
+            server.status = ServerStatus::Stopping { restart: false };
+            self.effects
+                .push(Effect::Lsp(Box::new(LspCommand::Stop { key })));
+        }
+        for state in self.lsp.buffers.values_mut() {
+            state.asked = None;
+        }
+    }
+
     /// Stops every server and forgets every attachment, as the language-server
     /// configuration changed or the project's trust was revoked; documents attach again as
     /// the rules then say.
@@ -1166,7 +1317,7 @@ impl Editor {
             .lsp
             .servers
             .keys()
-            .filter(|k| k.env == env && k.root.as_bytes().starts_with(root.as_bytes()))
+            .filter(|k| k.env == env && crate::core::trust::covers(root, &k.root))
             .cloned()
             .collect();
         for key in keys {

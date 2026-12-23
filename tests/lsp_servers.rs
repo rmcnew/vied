@@ -35,6 +35,8 @@ const PATIENCE: Duration = Duration::from_secs(180);
 struct Harness {
     editor: Editor,
     lsp: LspService,
+    /// The service's task, which stops the servers when cancelled.
+    task: tokio::task::JoinHandle<()>,
     events: mpsc::Receiver<ServiceMessage>,
     cancel: CancellationToken,
     _dir: tempfile::TempDir,
@@ -60,7 +62,7 @@ impl Harness {
         let path = std::env::var_os("PATH")
             .map(|p| vied::lsp::path_dirs(p.as_encoded_bytes()))
             .unwrap_or_default();
-        let (lsp, _task) = LspService::start(
+        let (lsp, task) = LspService::start(
             Arc::new(EnvRegistry::new(env)),
             tx,
             path,
@@ -76,6 +78,7 @@ impl Harness {
         let mut harness = Self {
             editor,
             lsp,
+            task,
             events,
             cancel,
             _dir: dir,
@@ -138,6 +141,13 @@ impl Harness {
                                 }),
                             },
                         )));
+                    }
+                    // The fixtures have no project configuration.
+                    Effect::FindProjectConfig { .. } => {
+                        next.extend(
+                            self.editor
+                                .handle(Event::Service(ServiceMessage::ProjectConfigFound(None))),
+                        );
                     }
                     Effect::ClassifyFile { buffer, location } => {
                         next.extend(self.editor.handle(Event::Service(
@@ -248,9 +258,9 @@ impl Harness {
 
     async fn stop(mut self) {
         self.cancel.cancel();
-        // The service stops the servers; give it the time it allows them.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The service stops the servers (`shutdown`, `exit`, then a kill) before it ends.
         self.events.close();
+        let _ = tokio::time::timeout(PATIENCE, self.task).await;
     }
 }
 

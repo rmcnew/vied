@@ -704,6 +704,12 @@ async fn run_editor(
 
     cancel.cancel();
     if let Some(store) = state {
+        if tokio::time::timeout(STATE_SHUTDOWN, dispatcher.finish_state_writes())
+            .await
+            .is_err()
+        {
+            tracing::warn!("the state file's earlier writes did not finish in time");
+        }
         save_state(store, &editor).await;
     }
     // A clean exit removes this session's recovery data; any other keeps it for recovery.
@@ -768,22 +774,26 @@ fn spawn_state_load(
             () = cancel.cancelled() => return,
             loaded = read => loaded,
         };
-        let loaded = match loaded {
-            Ok(loaded) => loaded,
+        // The editor is told even when there is nothing to load (the first run, an empty or
+        // unreadable file): trust decisions are known only then, and language servers and
+        // the project's configuration wait for them.
+        let message = match loaded {
+            Ok(loaded) => {
+                if let Some(notice) = &loaded.notice {
+                    tracing::warn!(error = %notice, "the state file was not used as it was");
+                }
+                ServiceMessage::StateLoaded {
+                    state: Box::new(loaded.state),
+                    notice: loaded.notice.map(|notice| format!("vied: {notice}")),
+                }
+            }
             Err(error) => {
                 tracing::warn!(%error, "reading the state file failed");
-                return;
+                ServiceMessage::StateLoaded {
+                    state: Box::default(),
+                    notice: None,
+                }
             }
-        };
-        if let Some(notice) = &loaded.notice {
-            tracing::warn!(error = %notice, "the state file was not used as it was");
-        }
-        if loaded.state.is_empty() && loaded.notice.is_none() {
-            return;
-        }
-        let message = ServiceMessage::StateLoaded {
-            state: Box::new(loaded.state),
-            notice: loaded.notice.map(|notice| format!("vied: {notice}")),
         };
         tokio::select! {
             () = cancel.cancelled() => {}
@@ -808,6 +818,40 @@ async fn save_state(store: StateStore, editor: &Editor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The state the loader reports, after it has finished.
+    async fn loaded_state(
+        dir: &std::path::Path,
+    ) -> Option<(crate::core::state::SavedState, Option<String>)> {
+        let (tx, mut rx) = mpsc::channel(4);
+        let task = spawn_state_load(StateStore::new(dir), tx, CancellationToken::new());
+        task.await.ok()?;
+        match rx.try_recv() {
+            Ok(ServiceMessage::StateLoaded { state, notice }) => Some((*state, notice)),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_editor_is_told_the_state_loaded_on_the_first_run_and_with_an_empty_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Trust decisions are known only once the state has loaded; without the message no
+        // language server could ever start (review M5 C-1).
+        let tmp = tempfile::tempdir()?;
+        let (state, notice) = loaded_state(tmp.path())
+            .await
+            .ok_or("no state was reported")?;
+        assert!(state.is_empty() && notice.is_none());
+        let store = StateStore::new(tmp.path());
+        store.save(&crate::core::state::SavedState::default(), 100)?;
+        assert!(store.path().exists());
+        let (state, notice) = loaded_state(tmp.path())
+            .await
+            .ok_or("no state was reported")?;
+        assert!(state.is_empty(), "{state:?}");
+        assert!(notice.is_none(), "{notice:?}");
+        Ok(())
+    }
 
     #[test]
     fn the_recovery_list_names_files_and_owners_visibly() -> Result<(), Box<dyn std::error::Error>>

@@ -475,8 +475,9 @@ pub struct Editor {
     picker: Option<crate::core::picker::PickerState>,
     /// The id the last picker got.
     next_picker: u64,
-    /// Where the cursor goes in a buffer picked from live grep, once its file is read.
-    picked_position: Option<(BufferId, Position)>,
+    /// Where the cursor goes in a buffer picked from live grep or gone to by a language
+    /// server, once its file is read, with what its column counts.
+    picked_position: Option<(BufferId, Position, crate::core::quickfix::ColumnUnits)>,
     /// The language servers, their documents, diagnostics, and requests (design §11).
     lsp: lsp::LspState,
     /// Project trust and the project configuration (design §17.1).
@@ -494,6 +495,8 @@ pub struct Editor {
     lsp_completion_wait: Option<lsp_complete::CompletionWait>,
     /// The serial of the latest completion request.
     lsp_completion_serial: u64,
+    /// The workspace symbols `:Pick symbols` asks for.
+    lsp_symbol_search: Option<lsp_features::SymbolSearch>,
     /// The LSP keys, which apply in buffers with a running server (design G16).
     lsp_keymaps: Keymaps,
     /// A write waiting for formatting to finish (`format_on_save`, design G12).
@@ -656,6 +659,7 @@ impl Editor {
             lsp_code_actions: None,
             lsp_completion_wait: None,
             lsp_completion_serial: 0,
+            lsp_symbol_search: None,
             lsp_keymaps: lsp::default_lsp_keymaps(),
             format_write: None,
             quickfix: ListStack::default(),
@@ -1757,7 +1761,7 @@ impl Editor {
         } else {
             // Nothing was read: the place waiting for the text is forgotten, so that a later
             // read does not move the cursor there.
-            self.picked_position.take_if(|(b, _)| *b == buffer);
+            self.picked_position.take_if(|(b, _, _)| *b == buffer);
             self.forget_entry_position(buffer);
         }
     }

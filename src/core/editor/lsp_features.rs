@@ -17,12 +17,12 @@ use super::Editor;
 use super::lsp::PendingRequest;
 use crate::core::buffer::BufferId;
 use crate::core::keymap::KeyInput;
-use crate::core::location::Location;
+use crate::core::location::{EnvId, Location};
 use crate::core::lsp::diagnostics::Diagnostic;
 use crate::core::lsp::position::{PositionEncoding, from_lsp_clamped, to_lsp};
 use crate::core::lsp::protocol::{ClientRequest, ClientResponse, ServerKey};
 use crate::core::lsp::uri::uri_to_path;
-use crate::core::quickfix::{Entry, EntryKind};
+use crate::core::quickfix::{ColumnUnits, Entry, EntryKind};
 use crate::core::text::{ByteCol, LineIdx, Position, Text};
 
 /// The rows a popup shows at most.
@@ -42,7 +42,7 @@ pub(super) enum RequestPurpose {
     /// `gO`.
     DocumentSymbols,
     /// `:Pick symbols`, for picker `picker` and its query then.
-    WorkspaceSymbols { picker: u64 },
+    WorkspaceSymbols { picker: u64, serial: u64 },
     /// Completion, for the session with this serial.
     Completion { serial: u64 },
     /// The documentation of a completion item.
@@ -185,6 +185,16 @@ impl Editor {
     ) {
         let response = match result {
             Ok(response) => response,
+            // A write waiting for its formatting goes on whatever the answer.
+            Err(error)
+                if matches!(
+                    pending.purpose,
+                    RequestPurpose::Format { before_write: true }
+                ) =>
+            {
+                self.format_before_write_failed(pending.buffer, &error);
+                return;
+            }
             Err(error) if error == "cancelled" => return,
             Err(error) => {
                 // A busy server refuses requests it was not asked for by the user, such as
@@ -195,10 +205,6 @@ impl Editor {
                         | RequestPurpose::CompletionResolve { .. }
                         | RequestPurpose::PullDiagnostics { .. }
                 ) {
-                    return;
-                }
-                if let RequestPurpose::Format { before_write: true } = pending.purpose {
-                    self.format_before_write_failed(pending.buffer, &error);
                     return;
                 }
                 self.error(format!("vied: {}: {error}", pending.key.name));
@@ -229,8 +235,11 @@ impl Editor {
             (RequestPurpose::DocumentSymbols, ClientResponse::DocumentSymbols(symbols)) => {
                 self.pick_document_symbols(&pending, symbols);
             }
-            (RequestPurpose::WorkspaceSymbols { picker }, ClientResponse::WorkspaceSymbols(s)) => {
-                self.workspace_symbols_answered(&pending, picker, s);
+            (
+                RequestPurpose::WorkspaceSymbols { picker, serial },
+                ClientResponse::WorkspaceSymbols(s),
+            ) => {
+                self.workspace_symbols_answered(picker, serial, pending.key.env, s);
             }
             (purpose @ RequestPurpose::Completion { .. }, ClientResponse::Completion(c)) => {
                 self.completion_answered(&pending, purpose, c);
@@ -443,16 +452,16 @@ impl Editor {
         self.lsp_send(t.buffer, &t.key, request, RequestPurpose::Goto(kind));
     }
 
-    /// The place an LSP location names, in buffer positions when the file has a loaded
-    /// buffer, else with the server's column taken as a byte column (exact for servers that
-    /// count in UTF-8).
+    /// The place an LSP location names, in the server's environment `env`: in buffer
+    /// positions when the file has a loaded buffer, else with the server's column, and what
+    /// that counts, to be turned into a byte column once the file is read.
     pub(super) fn lsp_place(
         &self,
         location: &lsp_types::Location,
+        env: EnvId,
         encoding: PositionEncoding,
-    ) -> Option<(Location, Position)> {
-        let path = uri_to_path(&location.uri)?;
-        let target = Location::local(path);
+    ) -> Option<(Location, Position, ColumnUnits)> {
+        let (target, raw) = server_place(location, env)?;
         let loaded = self.buffers.values().find(|b| {
             b.location() == Some(&target)
                 && matches!(
@@ -460,14 +469,14 @@ impl Editor {
                     crate::core::buffer::LoadState::Loaded | crate::core::buffer::LoadState::New
                 )
         });
-        let position = match loaded {
-            Some(buf) => from_lsp_clamped(buf.text(), location.range.start, encoding),
-            None => Position::new(
-                LineIdx::new(usize::try_from(location.range.start.line).unwrap_or(0)),
-                ByteCol::new(usize::try_from(location.range.start.character).unwrap_or(0)),
+        Some(match loaded {
+            Some(buf) => (
+                target,
+                from_lsp_clamped(buf.text(), location.range.start, encoding),
+                ColumnUnits::Bytes,
             ),
-        };
-        Some((target, position))
+            None => (target, raw, units_of(encoding)),
+        })
     }
 
     fn goto_locations(
@@ -480,21 +489,23 @@ impl Editor {
         match locations.as_slice() {
             [] => self.error(format!("vied: no {} found", kind.name())),
             [one] => {
-                let Some((location, position)) = self.lsp_place(one, encoding) else {
+                let Some((location, position, units)) =
+                    self.lsp_place(one, pending.key.env, encoding)
+                else {
                     self.error("vied: the server named a place that is not a local file");
                     return;
                 };
-                self.jump_to(location, position);
+                self.jump_to(location, position, units);
             }
             many => {
                 let title = format!(":Lsp {}", kind.name());
-                self.locations_to_quickfix(&title, many, encoding);
+                self.locations_to_quickfix(&title, many, pending.key.env, encoding);
             }
         }
     }
 
-    /// Goes to a place in a file, as a jump (`''` comes back).
-    pub(super) fn jump_to(&mut self, location: Location, position: Position) {
+    /// Goes to a place in a file, as a jump (`''` comes back); the column counts `units`.
+    pub(super) fn jump_to(&mut self, location: Location, position: Position, units: ColumnUnits) {
         let here = self.current_buffer().and_then(|b| b.location()) == Some(&location);
         self.set_pcmark();
         if !here && !self.open_location(location) {
@@ -509,8 +520,10 @@ impl Editor {
             )
         });
         if loading {
-            self.picked_position = Some((buffer, position));
+            self.picked_position = Some((buffer, position, units));
         } else {
+            let col = self.byte_column(position.line, position.col.get(), units);
+            let position = Position::new(position.line, ByteCol::new(col));
             let position = self.text().map_or(position, |t| clamp(t, position));
             self.set_cursor_position(position);
         }
@@ -550,7 +563,7 @@ impl Editor {
             return;
         }
         let encoding = self.lsp_encoding(&pending.key);
-        self.locations_to_quickfix(":Lsp references", &locations, encoding);
+        self.locations_to_quickfix(":Lsp references", &locations, pending.key.env, encoding);
     }
 
     /// Makes a quickfix list of places, with the text of their lines, and opens its window.
@@ -558,12 +571,13 @@ impl Editor {
         &mut self,
         title: &str,
         locations: &[lsp_types::Location],
+        env: EnvId,
         encoding: PositionEncoding,
     ) {
         let entries: Vec<Entry> = locations
             .iter()
-            .filter_map(|l| self.lsp_place(l, encoding))
-            .map(|(location, position)| {
+            .filter_map(|l| self.lsp_place(l, env, encoding))
+            .map(|(location, position, units)| {
                 let text = self
                     .buffers
                     .values()
@@ -575,6 +589,7 @@ impl Editor {
                     location: Some(location),
                     line: position.line.get() + 1,
                     col: position.col.get() + 1,
+                    units,
                     text,
                     valid: true,
                     ..Entry::default()
@@ -661,6 +676,7 @@ impl Editor {
                         },
                         text: d.summary(),
                         valid: location.is_some(),
+                        ..Entry::default()
                     })
                     .collect()
             })
@@ -763,7 +779,7 @@ impl Editor {
                 }
             })
             .collect();
-        self.open_items_picker(crate::core::picker::PickerSource::Symbols, items);
+        self.open_items_picker(crate::core::picker::PickerSource::Outline, items);
     }
 
     /// `:Pick symbols`: asks the current buffer's server for the workspace symbols that match
@@ -787,6 +803,8 @@ impl Editor {
             })
     }
 
+    /// Asks for the workspace symbols that match `query`, for picker `picker`: the request
+    /// for an earlier query is cancelled, and its answer, if it comes, is dropped.
     pub(super) fn lsp_workspace_symbols(&mut self, picker: u64, query: String) {
         let buffer = self.window.buffer();
         let found = self.lsp_symbols_server();
@@ -794,26 +812,77 @@ impl Editor {
             self.error("vied: no running language server offers workspace symbols");
             return;
         };
+        let serial = match self.lsp_symbol_search.take() {
+            Some(old) => {
+                if let Some(request) = old.request {
+                    self.lsp_cancel(request);
+                }
+                old.serial.wrapping_add(1)
+            }
+            None => 0,
+        };
         let params = lsp_types::WorkspaceSymbolParams {
             query,
             work_done_progress_params: WorkDoneProgressParams::default(),
             partial_result_params: PartialResultParams::default(),
         };
-        self.lsp_send(
+        let units = units_of(self.lsp_encoding(&key));
+        let request = self.lsp_send(
             buffer,
             &key,
             ClientRequest::WorkspaceSymbol(params),
-            RequestPurpose::WorkspaceSymbols { picker },
+            RequestPurpose::WorkspaceSymbols { picker, serial },
         );
+        self.lsp_symbol_search = Some(SymbolSearch {
+            picker,
+            serial,
+            request: Some(request),
+            units,
+        });
+    }
+
+    /// The picker with `picker` closed: its symbol request, if one is in flight, is
+    /// cancelled.
+    pub(super) fn lsp_symbols_closed(&mut self, picker: u64) {
+        if let Some(search) = self.lsp_symbol_search.take_if(|s| s.picker == picker)
+            && let Some(request) = search.request
+        {
+            self.lsp_cancel(request);
+        }
+    }
+
+    /// Returns `true` if picker `picker` shows workspace symbols, which are asked for again
+    /// as its query changes.
+    pub(super) fn lsp_searches_symbols(&self, picker: u64) -> bool {
+        self.lsp_symbol_search
+            .as_ref()
+            .is_some_and(|s| s.picker == picker)
+    }
+
+    /// What the columns of picker `picker`'s items count: the server's units for workspace
+    /// symbols, else bytes.
+    pub(super) fn picker_column_units(&self, picker: u64) -> ColumnUnits {
+        self.lsp_symbol_search
+            .as_ref()
+            .filter(|s| s.picker == picker)
+            .map_or(ColumnUnits::Bytes, |s| s.units)
     }
 
     fn workspace_symbols_answered(
         &mut self,
-        pending: &PendingRequest,
         picker: u64,
+        serial: u64,
+        env: EnvId,
         symbols: Option<lsp_types::WorkspaceSymbolResponse>,
     ) {
-        let encoding = self.lsp_encoding(&pending.key);
+        let Some(search) = self
+            .lsp_symbol_search
+            .as_mut()
+            .filter(|s| s.picker == picker && s.serial == serial)
+        else {
+            return;
+        };
+        search.request = None;
         let mut found: Vec<(String, lsp_types::SymbolKind, Option<lsp_types::Location>)> =
             Vec::new();
         match symbols {
@@ -834,10 +903,12 @@ impl Editor {
                 }));
             }
         }
+        // The columns stay the server's, turned into bytes when one is picked
+        // ([`Editor::picker_column_units`]).
         let items: Vec<crate::core::picker::PickerItem> = found
             .into_iter()
             .filter_map(|(name, kind, location)| {
-                let (target, position) = self.lsp_place(&location?, encoding)?;
+                let (target, position) = server_place(&location?, env)?;
                 let shown = self.location_name(&target);
                 Some(crate::core::picker::PickerItem {
                     text: format!("{name}  {}  {shown}", symbol_kind(kind)),
@@ -851,6 +922,42 @@ impl Editor {
             .collect();
         self.symbols_arrived(picker, items);
     }
+}
+
+/// The workspace symbols `:Pick symbols` asks for: the latest query's request, so that a
+/// request for an earlier one is cancelled and its answer dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SymbolSearch {
+    /// The picker they are for.
+    picker: u64,
+    /// The latest query's number.
+    serial: u64,
+    /// Its request, until it is answered.
+    request: Option<u64>,
+    /// What the columns of the server's answers count.
+    units: ColumnUnits,
+}
+
+/// What a server's columns count.
+fn units_of(encoding: PositionEncoding) -> ColumnUnits {
+    match encoding {
+        PositionEncoding::Utf8 => ColumnUnits::Bytes,
+        PositionEncoding::Utf16 => ColumnUnits::Utf16,
+    }
+}
+
+/// The file and position an LSP location names, in the server's environment, with the
+/// server's line and column as they are.
+fn server_place(location: &lsp_types::Location, env: EnvId) -> Option<(Location, Position)> {
+    let path = uri_to_path(&location.uri)?;
+    let start = location.range.start;
+    Some((
+        Location { env, path },
+        Position::new(
+            LineIdx::new(usize::try_from(start.line).unwrap_or(0)),
+            ByteCol::new(usize::try_from(start.character).unwrap_or(0)),
+        ),
+    ))
 }
 
 /// A diagnostic in full, for the detail popup.

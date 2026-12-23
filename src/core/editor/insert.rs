@@ -14,8 +14,8 @@ use crate::core::keymap::{Key, KeyInput};
 use crate::core::options::OptionId;
 use crate::core::registers::{RegisterKind, RegisterName};
 use crate::core::text::{
-    ByteCol, ByteIdx, DisplayCol, Edit, Graphemes, LineIdx, Position, byte_col_at, display_col_of,
-    first_non_blank, next_grapheme_boundary, prev_grapheme_boundary,
+    Bias, ByteCol, ByteIdx, ChangeSet, DisplayCol, Edit, Graphemes, LineIdx, Position, byte_col_at,
+    display_col_of, first_non_blank, next_grapheme_boundary, prev_grapheme_boundary,
 };
 
 use super::cmdcomplete::{FileQuery, ListingTarget};
@@ -1994,10 +1994,58 @@ impl Editor {
                 self.end_completion();
                 true
             }
+            _ if self.lsp_filtering() => self.lsp_filter_key(key),
             _ => {
                 self.end_completion();
                 false
             }
+        }
+    }
+
+    /// A key typed while a server's popup shows with no match selected
+    /// (`:help popupmenu-keys`): a printable character other than a blank is inserted and
+    /// narrows the matches, and `<BS>` deletes one and widens them; any other key ends
+    /// completion and is handled as usual. Returns `true` if the key was used.
+    fn lsp_filter_key(&mut self, key: KeyInput) -> bool {
+        let m = key.modifiers();
+        let plain = !m.ctrl && !m.alt && !m.super_key;
+        match key.code() {
+            Key::Char(c) if plain && !c.is_whitespace() => {
+                self.record_insert_key(key);
+                self.insert_char(c);
+                if !self.lsp_refilter() {
+                    self.lsp_maybe_trigger(c);
+                }
+                true
+            }
+            Key::Backspace => {
+                self.record_insert_key(key);
+                self.insert_backspace();
+                self.lsp_refilter();
+                true
+            }
+            Key::Char('h') if m.ctrl => {
+                self.record_insert_key(key);
+                self.insert_backspace();
+                self.lsp_refilter();
+                true
+            }
+            _ => {
+                self.end_completion();
+                false
+            }
+        }
+    }
+
+    /// Moves the Insert session's positions after `change`, made elsewhere in its buffer.
+    pub(super) fn map_insert_session(&mut self, change: &ChangeSet) {
+        let Some(session) = self.insert.as_mut() else {
+            return;
+        };
+        session.start = change.map_position(session.start, Bias::Left);
+        if let Some(line) = session.auto_indent {
+            let moved = change.map_position(Position::new(line, ByteCol::new(0)), Bias::Left);
+            session.auto_indent = Some(moved.line);
         }
     }
 
@@ -2110,10 +2158,11 @@ impl Editor {
             return;
         };
         self.popup = None;
-        let extra = completion.lsp.as_ref().and_then(|lsp| {
-            let item = lsp.items.get(completion.selected?)?;
-            Some((lsp.key.clone(), item.additional_text_edits.clone()?))
-        });
+        let accepted = completion
+            .lsp
+            .as_ref()
+            .zip(completion.selected)
+            .and_then(|(lsp, selected)| lsp.accepted(selected));
         // `.` repeats the completed word as typed text.
         let typed_len = completion.original.chars().count();
         let line = self
@@ -2143,8 +2192,8 @@ impl Editor {
             session.typed.push_str(&word);
         }
         self.redraw = true;
-        if let Some((key, edits)) = extra {
-            self.lsp_additional_edits(&key, &edits);
+        if let Some(accepted) = accepted {
+            self.lsp_accept(accepted);
         }
     }
 

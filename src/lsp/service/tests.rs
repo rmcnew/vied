@@ -251,6 +251,31 @@ async fn stopping_kills_a_server_that_ignores_shutdown_after_the_timeout() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_start_while_stopping_starts_afresh_once_stopped() {
+    // Review M5 H-3: the stop is reported, then the server starts as a new process.
+    let mut h = harness();
+    h.start().await;
+    h.fake.reply("shutdown", FakeReply::Silence);
+    h.send(LspCommand::Stop { key: key() });
+    h.send(LspCommand::Start {
+        key: key(),
+        config: config(),
+    });
+    assert!(matches!(h.next().await, LspEvent::Stopped { .. }));
+    match h.next().await {
+        LspEvent::Started(started) => assert_eq!(started.key, key()),
+        other => panic!("expected a start, got {other:?}"),
+    }
+    assert_eq!(
+        h.memory.spawned().len(),
+        2,
+        "a second process: {:?}",
+        h.memory.spawned()
+    );
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_missing_program_fails_to_start() {
     let mut h = harness();
     h.send(LspCommand::Start {
@@ -384,6 +409,47 @@ async fn server_requests_that_need_no_user_are_answered_and_edits_are_confined()
         Some(json!(false))
     );
     h.stop().await;
+}
+
+#[derive(Debug)]
+struct Gone;
+
+impl EnvResolver for Gone {
+    fn resolve(&self, _: EnvId) -> Option<EnvHandle> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn edits_that_cannot_be_checked_are_rejected() {
+    // Review M5 H-2: without the environment nothing can be checked, so nothing passes.
+    let edit: lsp_types::WorkspaceEdit =
+        serde_json::from_value(json!({ "changes": { "file:///home/u/.bashrc": [] } }))
+            .expect("an edit");
+    let rename = confine_response(&Gone, &key(), ClientResponse::Edit(Some(edit.clone()))).await;
+    assert!(
+        rename.as_ref().is_err_and(|e| e.contains("not available")),
+        "{rename:?}"
+    );
+    let actions = vec![
+        lsp_types::CodeActionOrCommand::CodeAction(lsp_types::CodeAction {
+            title: "edits".into(),
+            edit: Some(edit),
+            ..lsp_types::CodeAction::default()
+        }),
+        lsp_types::CodeActionOrCommand::Command(lsp_types::Command {
+            title: "a command".into(),
+            command: "x".into(),
+            arguments: None,
+        }),
+    ];
+    match confine_response(&Gone, &key(), ClientResponse::CodeActions(actions)).await {
+        Ok(ClientResponse::CodeActions(kept)) => assert_eq!(kept.len(), 1, "{kept:?}"),
+        other => panic!("{other:?}"),
+    }
+    // A response without edits needs no environment.
+    let hover = confine_response(&Gone, &key(), ClientResponse::Hover(None)).await;
+    assert!(matches!(hover, Ok(ClientResponse::Hover(None))));
 }
 
 #[tokio::test(start_paused = true)]

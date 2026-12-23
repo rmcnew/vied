@@ -121,8 +121,11 @@ impl Editor {
     }
 
     /// The mapping that `keys` trigger: with `lsp`, the LSP keys of a buffer with a language
-    /// server first (design G16), unless a mapping of the user's has the same keys, which
-    /// replaces them as it replaces vied's other default mappings.
+    /// server (design G16) join the mappings. They replace vied's default mappings with the
+    /// same keys, and a mapping of the user's with the same keys replaces them. As within
+    /// one set of mappings, the longest that the keys start with applies, a longer one that
+    /// could still follow is waited for, and a user's `<nowait>` mapping is not kept waiting
+    /// by LSP keys.
     fn lookup_mapping(
         &self,
         mode: MapMode,
@@ -130,30 +133,49 @@ impl Editor {
         complete: bool,
         lsp: bool,
     ) -> MapLookup<'_> {
-        if lsp {
-            match self.lsp_keymaps.lookup(mode, keys, complete) {
-                MapLookup::Match { len, mapping } => {
-                    let own = keys
-                        .get(..len)
-                        .map(|lhs| self.keymaps.lookup(mode, lhs, true));
-                    if let Some(
-                        found @ MapLookup::Match {
-                            len: own_len,
-                            mapping: own,
-                        },
-                    ) = own
-                        && own_len == len
-                        && own.origin() != MapOrigin::Default
-                    {
-                        return found;
-                    }
-                    return MapLookup::Match { len, mapping };
-                }
-                MapLookup::Wait => return MapLookup::Wait,
-                MapLookup::None => {}
-            }
+        let own = self.keymaps.lookup(mode, keys, complete);
+        if !lsp {
+            return own;
         }
-        self.keymaps.lookup(mode, keys, complete)
+        let server = self.lsp_keymaps.lookup(mode, keys, complete);
+        let users = |mapping: &crate::core::keymap::Mapping| mapping.origin() != MapOrigin::Default;
+        match (server, own) {
+            (MapLookup::None, own) => own,
+            (server, MapLookup::None) => server,
+            (
+                MapLookup::Match {
+                    len: server_len,
+                    mapping: server_mapping,
+                },
+                MapLookup::Match {
+                    len: own_len,
+                    mapping: own_mapping,
+                },
+            ) => {
+                let own_wins =
+                    own_len > server_len || (own_len == server_len && users(own_mapping));
+                if own_wins {
+                    MapLookup::Match {
+                        len: own_len,
+                        mapping: own_mapping,
+                    }
+                } else {
+                    MapLookup::Match {
+                        len: server_len,
+                        mapping: server_mapping,
+                    }
+                }
+            }
+            (MapLookup::Wait, MapLookup::Match { len, mapping })
+                if mapping.nowait() && users(mapping) =>
+            {
+                MapLookup::Match { len, mapping }
+            }
+            (
+                MapLookup::Wait | MapLookup::Match { .. },
+                MapLookup::Wait | MapLookup::Match { .. },
+            ) => MapLookup::Wait,
+        }
     }
 
     /// The mode whose mappings apply to the next key, or `None` where keys are never mapped:
@@ -426,7 +448,13 @@ impl Editor {
         let mut errors = update.errors;
         errors.extend(self.presentation_loaded(update.presentation));
         self.quickfix_config = update.quickfix;
+        // Language servers waited for the project configuration; it is read now.
+        self.trust.project_pending = false;
+        let lsp_changed = self.lsp.config != update.lsp;
         self.lsp.config = update.lsp;
+        if lsp_changed {
+            self.lsp_reconfigured();
+        }
         if errors.is_empty() {
             self.info("Configuration reloaded");
         } else {

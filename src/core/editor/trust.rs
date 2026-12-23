@@ -14,10 +14,7 @@ use super::files::{Prompt, PromptChoice, PromptPurpose};
 use super::{Editor, MessageKind};
 use crate::core::event::Effect;
 use crate::core::location::{EnvId, EnvPath};
-use crate::core::trust::{ProjectConfigFile, SavedTrust, TrustDecision, TrustStore};
-
-/// The most lines of a project configuration the question shows.
-const SHOWN_CONFIG_LINES: usize = 20;
+use crate::core::trust::{ProjectConfigFile, SavedTrust, TrustDecision, TrustStore, covers};
 
 /// The editor's trust state.
 #[derive(Debug, Default)]
@@ -32,18 +29,20 @@ pub(super) struct TrustState {
     pub(super) project: Option<ProjectConfigFile>,
     /// Whether the project configuration applies (it is trusted and approved).
     pub(super) project_applied: bool,
+    /// The project configuration is being looked for, asked about, or read: language
+    /// servers wait, so that they start as the project configures them.
+    pub(super) project_pending: bool,
 }
 
 impl Editor {
     /// The decision that covers `path`: `Some(true)` if trusted, `Some(false)` if not (also
     /// for this session only), `None` if undecided.
     pub(super) fn trust_of(&self, env: EnvId, path: &EnvPath) -> Option<bool> {
-        let declined = self.trust.declined.iter().any(|(e, root)| {
-            *e == env
-                && path.as_bytes().starts_with(root.as_bytes())
-                && (path.as_bytes().len() == root.as_bytes().len()
-                    || path.as_bytes().get(root.as_bytes().len()) == Some(&b'/'))
-        });
+        let declined = self
+            .trust
+            .declined
+            .iter()
+            .any(|(e, root)| *e == env && covers(root, path));
         if declined {
             return Some(false);
         }
@@ -70,6 +69,7 @@ impl Editor {
         self.lsp.trust_known = true;
         if let Some(dir) = self.current_dir().cloned() {
             self.effects.push(Effect::FindProjectConfig { dir });
+            self.trust.project_pending = true;
         }
     }
 
@@ -111,9 +111,11 @@ impl Editor {
         if let Some(project) = self.trust.project.as_ref().filter(|p| p.root == root) {
             message.push_str(&format!("\n{} would apply.", project.path));
             if project.commands.is_empty() {
-                message.push_str(" It sets no commands.");
+                message.push_str(" It sets no commands and no mappings.");
             } else {
-                message.push_str(" It sets these commands:");
+                message.push_str(
+                    " It sets these commands and mappings, each of which can run commands:",
+                );
                 for command in &project.commands {
                     message.push_str(&format!("\n  {command}"));
                 }
@@ -160,11 +162,31 @@ impl Editor {
                     .store
                     .decide(env, &root, TrustDecision::Trusted, hash, time);
                 self.save_state_now(approved);
-                self.trust.declined.retain(|d| *d != (env, root.clone()));
+                // "Not now" about this project or one inside it was for this session only, and
+                // is overruled; a kept decision about a project inside it still holds.
+                self.trust
+                    .declined
+                    .retain(|(e, r)| !(*e == env && covers(&root, r)));
+                // The project configuration, if this is its project, applies first: the
+                // servers start once it is read, as it configures them.
+                let configuring = env == EnvId::Local
+                    && self.trust.project.as_ref().is_some_and(|p| p.root == root)
+                    && self.apply_project_config_if_approved();
+                self.trust.project_pending = configuring;
+                // A server whose own root has a decision of its own (a project inside this
+                // one that is not trusted) still waits for it.
                 for (buffer, key) in waiting {
-                    self.lsp_attach(buffer, key);
+                    if self.trust_of(key.env, &key.root) != Some(true) {
+                        continue;
+                    }
+                    if configuring {
+                        if let Some(state) = self.lsp.buffers.get_mut(&buffer) {
+                            state.forget_roots();
+                        }
+                    } else {
+                        self.lsp_attach(buffer, key);
+                    }
                 }
-                self.apply_project_config_if_approved();
                 self.info(format!("vied: {root} is trusted"));
             }
             2 => {
@@ -174,13 +196,22 @@ impl Editor {
                     .decide(env, &root, TrustDecision::Untrusted, None, time);
                 self.save_state_now(None);
                 self.mark_untrusted(&waiting, &root);
+                self.project_not_applied(env, &root);
             }
             _ => {
                 self.trust.declined.push((env, root.clone()));
                 self.mark_untrusted(&waiting, &root);
+                self.project_not_applied(env, &root);
             }
         }
         self.next_trust_question();
+    }
+
+    /// The project configuration's project was not trusted: servers stop waiting for it.
+    fn project_not_applied(&mut self, env: EnvId, root: &EnvPath) {
+        if env == EnvId::Local && self.trust.project.as_ref().is_some_and(|p| p.root == *root) {
+            self.trust.project_pending = false;
+        }
     }
 
     fn mark_untrusted(
@@ -219,6 +250,9 @@ impl Editor {
 
     /// The project configuration was looked for.
     pub(super) fn project_config_found(&mut self, found: Option<ProjectConfigFile>) {
+        // Language servers wait no longer unless the configuration applies (then until it is
+        // read) or is asked about (until the answer).
+        self.trust.project_pending = false;
         let Some(project) = found else {
             return;
         };
@@ -228,7 +262,9 @@ impl Editor {
         let declined = self.trust_of(EnvId::Local, &root) == Some(false);
         match record {
             Some(r) if r.decision == TrustDecision::Trusted => {
-                if !self.apply_project_config_if_approved() {
+                if self.apply_project_config_if_approved() {
+                    self.trust.project_pending = true;
+                } else {
                     self.set_message(
                         MessageKind::Warning,
                         format!(
@@ -245,7 +281,10 @@ impl Editor {
             }
             _ if declined => {}
             Some(_) => {}
-            None => self.ask_trust(EnvId::Local, &root),
+            None => {
+                self.trust.project_pending = true;
+                self.ask_trust(EnvId::Local, &root);
+            }
         }
     }
 
@@ -267,12 +306,12 @@ impl Editor {
             return false;
         }
         self.trust.project_applied = true;
-        self.reload_config_with_project();
-        true
+        self.reload_config_with_project()
     }
 
-    /// Reads the configuration again, with the project configuration over it if it applies.
-    pub(super) fn reload_config_with_project(&mut self) {
+    /// Reads the configuration again, with the project configuration over it if it applies;
+    /// returns whether it is being read.
+    pub(super) fn reload_config_with_project(&mut self) -> bool {
         let project = self
             .trust
             .project
@@ -280,41 +319,54 @@ impl Editor {
             .filter(|_| self.trust.project_applied)
             .map(Box::new);
         match self.config_file.clone() {
-            Some(path) => self.effects.push(Effect::LoadConfig { path, project }),
-            None if project.is_some() => {
-                // Without a user configuration file, the project configuration alone.
-                if let Some(path) = project.as_ref().map(|p| p.path.clone()) {
-                    self.effects.push(Effect::LoadConfig { path, project });
-                }
+            Some(path) => {
+                self.effects.push(Effect::LoadConfig { path, project });
+                true
             }
-            None => self.error("vied: the configuration file is not known"),
+            None => match project.as_ref().map(|p| p.path.clone()) {
+                // Without a user configuration file, the project configuration alone.
+                Some(path) => {
+                    self.effects.push(Effect::LoadConfig { path, project });
+                    true
+                }
+                None => {
+                    self.error("vied: the configuration file is not known");
+                    false
+                }
+            },
         }
     }
 
-    /// The project root `:Trust` acts on: `dir` if given, else the project of the project
-    /// configuration, else the root of the current buffer's language servers, else the
-    /// working directory.
-    fn trust_target(&mut self, dir: Option<&str>) -> Option<EnvPath> {
+    /// The project root `:Trust` acts on, with its environment: `dir` if given, else the
+    /// project of the project configuration, else the root of the current buffer's language
+    /// servers, else the working directory. The working directory, and so the project
+    /// configuration found from it, are in the local environment.
+    fn trust_target(&mut self, dir: Option<&str>) -> Option<(EnvId, EnvPath)> {
         if let Some(dir) = dir {
-            return self.resolve_file(dir).map(|l| l.path);
+            return self.resolve_file(dir).map(|l| (l.env, l.path));
         }
         if let Some(project) = &self.trust.project {
-            return Some(project.root.clone());
+            return Some((EnvId::Local, project.root.clone()));
         }
         let buffer = self.window.buffer();
+        let env = self
+            .buffers
+            .get(buffer)
+            .and_then(|b| b.location())
+            .map_or(EnvId::Local, |l| l.env);
         if let Some(state) = self.lsp.buffers.get(&buffer) {
             if let Some(a) = state.attachments.first() {
-                return Some(a.key.root.clone());
+                return Some((a.key.env, a.key.root.clone()));
             }
             for u in &state.unattached {
                 if let super::lsp::Unattached::NotTrusted { root, .. }
                 | super::lsp::Unattached::Asking { root, .. } = u
                 {
-                    return Some(root.clone());
+                    return Some((env, root.clone()));
                 }
             }
         }
-        self.current_dir().cloned()
+        self.current_dir().cloned().map(|dir| (EnvId::Local, dir))
     }
 
     /// `:Trust [dir]`, `:Trust show`, `:Trust revoke [dir]` (design §17.1).
@@ -328,58 +380,67 @@ impl Editor {
             "show" if rest.is_none() => self.trust_show(),
             "show" => self.error(format!("E488: Trailing characters: {}", rest.unwrap_or(""))),
             "revoke" => {
-                let Some(root) = self.trust_target(rest) else {
+                let Some((env, root)) = self.trust_target(rest) else {
                     return;
                 };
-                self.trust_revoke(&root);
+                self.trust_revoke(env, &root);
             }
             "" => {
-                let Some(root) = self.trust_target(None) else {
+                let Some((env, root)) = self.trust_target(None) else {
                     return;
                 };
-                self.trust_ask_now(root);
+                self.trust_ask_now(env, root);
             }
             dir => {
                 let target = match rest {
                     Some(more) => format!("{dir} {more}"),
                     None => dir.to_string(),
                 };
-                let Some(root) = self.trust_target(Some(&target)) else {
+                let Some((env, root)) = self.trust_target(Some(&target)) else {
                     return;
                 };
-                self.trust_ask_now(root);
+                self.trust_ask_now(env, root);
             }
         }
     }
 
     /// `:Trust`: shows the project configuration, if it is the project's, and asks.
-    fn trust_ask_now(&mut self, root: EnvPath) {
-        self.trust.declined.retain(|(_, r)| *r != root);
-        if let Some(project) = self.trust.project.as_ref().filter(|p| p.root == root) {
+    fn trust_ask_now(&mut self, env: EnvId, root: EnvPath) {
+        self.trust.declined.retain(|d| *d != (env, root.clone()));
+        let local_project = env == EnvId::Local;
+        if let Some(project) = self
+            .trust
+            .project
+            .as_ref()
+            .filter(|p| local_project && p.root == root)
+        {
+            // The whole file (at most the configuration's size limit), so that nothing it sets
+            // is hidden below a cut.
             let mut lines = vec![format!("{}:", project.path)];
-            let all: Vec<&str> = project.text.lines().collect();
-            lines.extend(
-                all.iter()
-                    .take(SHOWN_CONFIG_LINES)
-                    .map(|l| format!("  {l}")),
-            );
-            if all.len() > SHOWN_CONFIG_LINES {
-                lines.push(format!("  ({} more lines)", all.len() - SHOWN_CONFIG_LINES));
-            }
+            lines.extend(project.text.lines().map(|l| format!("  {l}")));
             self.show_output(lines);
         }
-        // Buffers of that project wait for the answer, as when a server would start.
+        // Buffers of that project, and of projects inside it, wait for the answer, as when a
+        // server would start.
         let mut waiting = Vec::new();
         for (buffer, state) in &self.lsp.buffers {
+            let buffer_env = self
+                .buffers
+                .get(*buffer)
+                .and_then(|b| b.location())
+                .map_or(EnvId::Local, |l| l.env);
+            if buffer_env != env {
+                continue;
+            }
             for u in &state.unattached {
                 if let super::lsp::Unattached::NotTrusted { server, root: r }
                 | super::lsp::Unattached::Asking { server, root: r } = u
-                    && r.as_bytes().starts_with(root.as_bytes())
+                    && covers(&root, r)
                 {
                     waiting.push((
                         *buffer,
                         crate::core::lsp::protocol::ServerKey {
-                            env: EnvId::Local,
+                            env,
                             name: server.clone(),
                             root: r.clone(),
                         },
@@ -387,7 +448,7 @@ impl Editor {
                 }
             }
         }
-        let entry = (EnvId::Local, root.clone());
+        let entry = (env, root.clone());
         let list = self.lsp.waiting.entry(entry.clone()).or_default();
         for item in waiting {
             if !list.contains(&item) {
@@ -395,7 +456,7 @@ impl Editor {
             }
         }
         self.lsp.asking.insert(entry);
-        self.ask_trust(EnvId::Local, &root);
+        self.ask_trust(env, &root);
     }
 
     /// `:Trust show`: the decisions kept.
@@ -433,19 +494,33 @@ impl Editor {
 
     /// `:Trust revoke`: forgets the decision about a project; its servers stop and its
     /// configuration no longer applies.
-    fn trust_revoke(&mut self, root: &EnvPath) {
+    fn trust_revoke(&mut self, env: EnvId, root: &EnvPath) {
         let time = self.wall_time();
-        if !self.trust.store.revoke(EnvId::Local, root, time) {
-            self.error(format!("vied: no decision about {root} to revoke"));
+        if !self.trust.store.revoke(env, root, time) {
+            // The decision that applies may be about a directory above.
+            let covering = self
+                .trust
+                .store
+                .lookup(env, root)
+                .and_then(crate::core::trust::SavedTrust::root_path)
+                .filter(|r| r != root);
+            match covering {
+                Some(above) => self.error(format!(
+                    "vied: {root} has no decision of its own; the decision about {above} \
+                     covers it (:Trust revoke {above} takes that back)"
+                )),
+                None => self.error(format!("vied: no decision about {root} to revoke")),
+            }
             return;
         }
         self.save_state_now(None);
-        self.lsp_detach_root(EnvId::Local, root);
-        let applied_here = self
-            .trust
-            .project
-            .as_ref()
-            .is_some_and(|p| p.root.as_bytes().starts_with(root.as_bytes()));
+        self.lsp_detach_root(env, root);
+        let applied_here = env == EnvId::Local
+            && self
+                .trust
+                .project
+                .as_ref()
+                .is_some_and(|p| covers(root, &p.root));
         if applied_here && self.trust.project_applied {
             self.trust.project_applied = false;
             self.reload_config_with_project();

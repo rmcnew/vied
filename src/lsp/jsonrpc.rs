@@ -85,18 +85,66 @@ fn id_from_json(value: &Value) -> Option<RequestId> {
     }
 }
 
+/// The JSON-RPC code of a message that is not a valid request or response.
+pub const INVALID_REQUEST: i64 = -32600;
+
+/// The most characters of an error's data that [`ResponseError::detail`] shows.
+const DATA_SHOWN: usize = 200;
+
 /// The error a response carries.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResponseError {
     /// The JSON-RPC error code.
     pub code: i64,
     /// The message.
     pub message: String,
+    /// More about the error, if the server says (`data`), where servers often explain a
+    /// generic message.
+    pub data: Option<Value>,
+}
+
+impl ResponseError {
+    /// The message, with the error's data after it: as it is if a string, else as JSON,
+    /// cut to a bounded length.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::lsp::jsonrpc::ResponseError;
+    ///
+    /// let error = ResponseError {
+    ///     code: -32603,
+    ///     message: "request failed".into(),
+    ///     data: Some(serde_json::json!("no such file")),
+    /// };
+    /// assert_eq!(error.detail(), "request failed: no such file");
+    /// ```
+    #[must_use]
+    pub fn detail(&self) -> String {
+        let data = match &self.data {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.trim().to_string(),
+            Some(other) => other.to_string(),
+        };
+        let data: String = if data.chars().count() > DATA_SHOWN {
+            data.chars()
+                .take(DATA_SHOWN)
+                .chain(std::iter::once('…'))
+                .collect()
+        } else {
+            data
+        };
+        match (self.message.is_empty(), data.is_empty()) {
+            (_, true) => self.message.clone(),
+            (true, false) => data,
+            (false, false) => format!("{}: {data}", self.message),
+        }
+    }
 }
 
 impl fmt::Display for ResponseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} ({})", self.message, self.code)
+        write!(f, "{} ({})", self.detail(), self.code)
     }
 }
 
@@ -204,7 +252,15 @@ impl Message {
                 },
             });
         }
-        let result = if let Some(error) = object.remove("error") {
+        let result = if object.contains_key("error") && object.contains_key("result") {
+            // JSON-RPC 2.0: a response has one or the other. Its request fails rather than
+            // trusting either.
+            Err(ResponseError {
+                code: INVALID_REQUEST,
+                message: "the server's response has both a result and an error".into(),
+                data: None,
+            })
+        } else if let Some(mut error) = object.remove("error") {
             Err(ResponseError {
                 code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
                 message: error
@@ -212,6 +268,7 @@ impl Message {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
+                data: error.as_object_mut().and_then(|e| e.remove("data")),
             })
         } else if let Some(result) = object.remove("result") {
             Ok(result)
@@ -252,10 +309,11 @@ impl Message {
                         object.insert("result".into(), value.clone());
                     }
                     Err(error) => {
-                        object.insert(
-                            "error".into(),
-                            json!({ "code": error.code, "message": error.message }),
-                        );
+                        let mut value = json!({ "code": error.code, "message": error.message });
+                        if let (Some(data), Some(fields)) = (&error.data, value.as_object_mut()) {
+                            fields.insert("data".into(), data.clone());
+                        }
+                        object.insert("error".into(), value);
                     }
                 }
             }
@@ -482,6 +540,50 @@ mod tests {
     }
 
     #[test]
+    fn an_errors_data_is_kept_and_shown() {
+        let message = Message::parse(
+            br#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"RequestFailed","data":"no crate for a.rs"}}"#,
+        )
+        .expect("a response");
+        let Message::Response {
+            result: Err(error), ..
+        } = message
+        else {
+            panic!("an error response");
+        };
+        assert_eq!(error.data, Some(json!("no crate for a.rs")));
+        assert_eq!(error.detail(), "RequestFailed: no crate for a.rs");
+        assert_eq!(
+            error.to_string(),
+            "RequestFailed: no crate for a.rs (-32603)"
+        );
+        let long = ResponseError {
+            data: Some(json!("x".repeat(500))),
+            ..error
+        };
+        assert!(long.detail().chars().count() < 250, "the data is cut");
+    }
+
+    #[test]
+    fn a_response_with_both_a_result_and_an_error_fails_its_request() {
+        let message = Message::parse(
+            br#"{"jsonrpc":"2.0","id":5,"result":{"ok":true},"error":{"code":1,"message":"no"}}"#,
+        )
+        .expect("a response");
+        assert_eq!(
+            message,
+            Message::Response {
+                id: Some(RequestId::Number(5)),
+                result: Err(ResponseError {
+                    code: INVALID_REQUEST,
+                    message: "the server's response has both a result and an error".into(),
+                    data: None,
+                }),
+            }
+        );
+    }
+
+    #[test]
     fn messages_parse_and_frame_back() {
         let cases = [
             Message::Request {
@@ -507,6 +609,15 @@ mod tests {
                 result: Err(ResponseError {
                     code: REQUEST_CANCELLED,
                     message: "cancelled".into(),
+                    data: None,
+                }),
+            },
+            Message::Response {
+                id: Some(RequestId::Number(3)),
+                result: Err(ResponseError {
+                    code: -32603,
+                    message: "request failed".into(),
+                    data: Some(json!({ "file": "a.rs" })),
                 }),
             },
             Message::Response {

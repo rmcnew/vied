@@ -5,8 +5,9 @@
 //! The project's directories are watched one by one, as a walk finds them: hidden directories
 //! (`.git` among them) and what `.gitignore` files exclude are left out, and at most
 //! [`MAX_DIRECTORIES`] are watched, so that a large build directory cannot use up the system's
-//! watches. A directory created later is watched too. Changes whose paths match the server's
-//! glob patterns go to it in batches, at most every [`BATCH_DELAY`].
+//! watches. A directory created later is watched too, with those inside it, unless the same
+//! rules leave it out. The walks run on blocking threads, off the async ones. Changes whose
+//! paths match the server's glob patterns go to it in batches, at most every [`BATCH_DELAY`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -108,17 +109,28 @@ impl Patterns {
     }
 }
 
-/// A glob pattern of a watcher, relative to `root`: a string, or a relative pattern with a
-/// base under the root. Patterns for other places are left out.
+/// A glob pattern of a watcher, as a line of an [`Override`] for paths under `root`: a
+/// string, or a relative pattern with a base under the root. An absolute pattern, or one
+/// with a base, matches only from where it starts; one under no part of the root is left
+/// out, as is one that would match nothing.
 fn glob_of(pattern: &Value, root: &Path) -> Option<String> {
     match pattern {
-        Value::String(glob) => {
+        Value::String(glob) if glob.starts_with('/') => {
             let root_text = root.to_str()?;
-            let glob = glob
-                .strip_prefix(root_text)
-                .map_or(glob.as_str(), |rest| rest);
-            Some(glob.trim_start_matches('/').to_string()).filter(|g| !g.is_empty())
+            let rest = glob.strip_prefix(root_text)?;
+            // "/project/x" is not under "/p": the root ends at a separator.
+            let rest = if root_text.ends_with('/') {
+                rest
+            } else {
+                rest.strip_prefix('/')?
+            };
+            anchored(rest)
         }
+        Value::String(glob) if glob.is_empty() => None,
+        // An override line starting with '!' or '#' is a negation or a comment; the
+        // pattern means the character itself.
+        Value::String(glob) if glob.starts_with(['!', '#']) => Some(format!("\\{glob}")),
+        Value::String(glob) => Some(glob.clone()),
         Value::Object(relative) => {
             let base = match relative.get("baseUri")? {
                 Value::String(uri) => uri.clone(),
@@ -127,13 +139,24 @@ fn glob_of(pattern: &Value, root: &Path) -> Option<String> {
             };
             let base = crate::core::lsp::uri::uri_to_path(&base.parse().ok()?)?;
             let base = base.to_local();
-            let under = base.strip_prefix(root).ok()?;
+            let under = base.strip_prefix(root).ok()?.to_str()?;
             let pattern = relative.get("pattern")?.as_str()?;
-            let joined = under.join(pattern);
-            Some(joined.to_string_lossy().into_owned())
+            if pattern.starts_with('/') {
+                return None;
+            }
+            if under.is_empty() {
+                anchored(pattern)
+            } else {
+                anchored(&format!("{under}/{pattern}"))
+            }
         }
         _ => None,
     }
+}
+
+/// `rest`, a pattern relative to the root, as a line that matches only from the root.
+fn anchored(rest: &str) -> Option<String> {
+    (!rest.is_empty()).then(|| format!("/{rest}"))
 }
 
 /// A running watch; dropping it stops it.
@@ -194,20 +217,23 @@ pub fn start(
     };
     let created = notify::recommended_watcher(handler).map_err(|e| e.to_string())?;
     *watcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(created);
-    for entry in ignore::WalkBuilder::new(&root).build().flatten() {
-        if entry.file_type().is_some_and(|t| t.is_dir()) {
-            add_dir(&watcher, &watched, entry.path());
-        }
-        if *watched.lock().unwrap_or_else(PoisonError::into_inner) >= MAX_DIRECTORIES {
-            break;
-        }
-    }
+    // Walking a large project takes a while, so it runs off the async threads; it stops
+    // early when the watch is dropped.
+    let walk = (Arc::downgrade(&watcher), Arc::clone(&watched), root.clone());
+    drop(tokio::task::spawn_blocking(move || {
+        let (watcher, watched, root) = walk;
+        add_dirs(&watcher, &watched, directories(&root));
+    }));
     let batch_root = root.clone();
     let weak = Arc::downgrade(&watcher);
     let batcher = tokio::spawn(async move {
         let add_new = |path: &Path, folder: bool| {
-            if folder && let Some(watcher) = weak.upgrade() {
-                add_dir(&watcher, &watched, path);
+            if folder {
+                let (watcher, watched, path) =
+                    (weak.clone(), Arc::clone(&watched), path.to_owned());
+                drop(tokio::task::spawn_blocking(move || {
+                    add_dirs(&watcher, &watched, created_directories(&path).into_iter());
+                }));
             }
         };
         while let Some((path, change, folder)) = rx.recv().await {
@@ -251,6 +277,52 @@ pub fn start(
         _watcher: watcher,
         _batcher: batcher,
     })
+}
+
+/// The directories of the tree at `dir` that are watched: those a walk finds, leaving out
+/// hidden directories and what `.gitignore` files exclude.
+fn directories(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    ignore::WalkBuilder::new(dir)
+        .build()
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|t| t.is_dir()))
+        .map(ignore::DirEntry::into_path)
+}
+
+/// The directories to watch now that `dir` was created: none if the walk of its parent
+/// leaves it out (it is hidden or ignored), else those of its tree, since `mkdir -p` makes
+/// more of them before the watch sees the first.
+fn created_directories(dir: &Path) -> Vec<PathBuf> {
+    let Some(parent) = dir.parent() else {
+        return Vec::new();
+    };
+    let found = ignore::WalkBuilder::new(parent)
+        .max_depth(Some(1))
+        .build()
+        .flatten()
+        .any(|entry| entry.depth() == 1 && entry.path() == dir);
+    if found {
+        directories(dir).take(MAX_DIRECTORIES).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Watches each of `dirs` while the watch lasts and the limit allows.
+fn add_dirs(
+    watcher: &std::sync::Weak<Mutex<Option<RecommendedWatcher>>>,
+    count: &Mutex<usize>,
+    dirs: impl Iterator<Item = PathBuf>,
+) {
+    for dir in dirs {
+        if *count.lock().unwrap_or_else(PoisonError::into_inner) >= MAX_DIRECTORIES {
+            return;
+        }
+        let Some(watcher) = watcher.upgrade() else {
+            return;
+        };
+        add_dir(&watcher, count, &dir);
+    }
 }
 
 /// Watches one more directory, if the limit allows.
@@ -317,16 +389,146 @@ mod tests {
             let _ = tx.send(events);
         })
         .expect("a watch");
-        std::fs::write(dir.path().join("src/a.rs"), "x").expect("written");
+        let events = written_until_seen(&mut rx, &[dir.path().join("src/a.rs")]).await;
         std::fs::write(dir.path().join("src/b.txt"), "x").expect("written");
-        let events = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .expect("in time")
-            .expect("events");
         assert!(
             events.iter().all(|e| e.uri.as_str().ends_with("src/a.rs")),
             "{events:?}"
         );
+        drop(watch);
+    }
+
+    /// Writes `files` again and again, since the directories are watched in the background,
+    /// until a batch of events arrives; returns it.
+    async fn written_until_seen(
+        rx: &mut mpsc::UnboundedReceiver<Vec<FileEvent>>,
+        files: &[PathBuf],
+    ) -> Vec<FileEvent> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            for file in files {
+                std::fs::write(file, "x").expect("written");
+            }
+            if let Ok(Some(events)) =
+                tokio::time::timeout(Duration::from_millis(100), rx.recv()).await
+            {
+                return events;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "no events in time");
+        }
+    }
+
+    #[test]
+    fn absolute_patterns_count_only_under_the_root_as_a_whole_component() {
+        let root = Path::new("/p");
+        assert_eq!(glob_of(&json!("/project/*.rs"), root), None, "a sibling");
+        assert_eq!(glob_of(&json!("/etc/*.conf"), root), None, "elsewhere");
+        assert_eq!(glob_of(&json!("/p"), root), None, "the root itself");
+        assert_eq!(
+            glob_of(&json!("/p/src/*.rs"), root).as_deref(),
+            Some("/src/*.rs")
+        );
+        assert_eq!(
+            glob_of(&json!("/etc/x"), Path::new("/")).as_deref(),
+            Some("/etc/x"),
+            "everything is under '/'"
+        );
+    }
+
+    #[test]
+    fn a_leading_bang_or_hash_is_part_of_the_name() {
+        let root = Path::new("/p");
+        let mut patterns = Patterns::default();
+        patterns.register(
+            &json!({ "registrations": [{ "id": "w", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [
+                    { "globPattern": "!x.rs" }, { "globPattern": "#y.rs" },
+                ] } }] }),
+            root,
+        );
+        let matcher = patterns.matcher(root).expect("valid patterns");
+        assert!(matcher.matched("/p/!x.rs", false).is_whitelist());
+        assert!(matcher.matched("/p/#y.rs", false).is_whitelist());
+        assert!(
+            !matcher.matched("/p/z.rs", false).is_whitelist(),
+            "not a negation"
+        );
+    }
+
+    #[test]
+    fn a_pattern_with_a_base_matches_only_from_its_base() {
+        let root = Path::new("/p");
+        let mut patterns = Patterns::default();
+        patterns.register(
+            &json!({ "registrations": [{ "id": "w", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [
+                    { "globPattern": { "baseUri": "file:///p", "pattern": "*.toml" } },
+                    { "globPattern": { "baseUri": "file:///p", "pattern": "/etc/*" } },
+                ] } }] }),
+            root,
+        );
+        let matcher = patterns.matcher(root).expect("valid patterns");
+        assert!(matcher.matched("/p/Cargo.toml", false).is_whitelist());
+        assert!(!matcher.matched("/p/sub/Cargo.toml", false).is_whitelist());
+        assert!(!matcher.matched("/p/etc/x", false).is_whitelist());
+    }
+
+    #[test]
+    fn created_directories_leave_out_hidden_and_ignored_ones_and_take_those_inside() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = dir.path();
+        // `.gitignore` files count in a git repository.
+        std::fs::create_dir(root.join(".git")).expect("a directory");
+        std::fs::write(root.join(".gitignore"), "target/\n").expect("written");
+        std::fs::create_dir_all(root.join("target/debug")).expect("directories");
+        std::fs::create_dir_all(root.join(".cache/x")).expect("directories");
+        std::fs::create_dir_all(root.join("src/a/b")).expect("directories");
+        assert_eq!(
+            created_directories(&root.join("target")),
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            created_directories(&root.join(".cache")),
+            Vec::<PathBuf>::new()
+        );
+        let mut made = created_directories(&root.join("src/a"));
+        made.sort();
+        assert_eq!(made, [root.join("src/a"), root.join("src/a/b")]);
+    }
+
+    #[tokio::test]
+    async fn a_directory_tree_made_at_once_is_watched_whole() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = EnvPath::from_local(dir.path()).expect("a path");
+        let mut patterns = Patterns::default();
+        patterns.register(
+            &json!({ "registrations": [{ "id": "w", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [{ "globPattern": "**/*.rs" }] } }] }),
+            dir.path(),
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let watch = start(&root, &patterns, move |events| {
+            let _ = tx.send(events);
+        })
+        .expect("a watch");
+        // The root is watched once a file in it is seen.
+        let _ = written_until_seen(&mut rx, &[dir.path().join("a.rs")]).await;
+        std::fs::create_dir_all(dir.path().join("x/y/z")).expect("directories");
+        let deep = dir.path().join("x/y/z/b.rs");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = written_until_seen(&mut rx, std::slice::from_ref(&deep)).await;
+            if events
+                .iter()
+                .any(|e| e.uri.as_str().ends_with("x/y/z/b.rs"))
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the deepest is watched"
+            );
+        }
         drop(watch);
     }
 }

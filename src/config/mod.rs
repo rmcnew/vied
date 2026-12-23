@@ -241,20 +241,32 @@ pub async fn load_with_project(
     let (mut config, mut errors) = match (&user_text, project) {
         (Ok(text), None) => parse(text, &file),
         (Ok(text), Some(project)) if project.path != *path => {
-            let (_, mut errors) = parse(text, &file);
-            let (over, project_errors) = project::check(&project.text, &project.path.to_string());
+            let project_file = project.path.to_string();
+            let (_, mut errors) = parse_unmerged(text, &file);
+            let (over, project_errors) = project::check(&project.text, &project_file);
             errors.extend(project_errors);
+            let sets = project::language_server_lists(&over);
             let mut merged = project::canonical(text);
             project::merge(&mut merged, over);
             let merged_text = toml::to_string(&merged).unwrap_or_default();
-            // Each file's errors were found above, with its own name and lines.
-            let (config, _) = parse(&merged_text, &file);
+            // Each file's errors were found above, with its own name and lines; a server one
+            // file names may be defined in the other, so only the merged lists are checked.
+            let (config, _) = parse_unmerged(&merged_text, &file);
+            errors.extend(unknown_servers(&config.lsp, |language| {
+                if sets.contains(language) {
+                    project_file.clone()
+                } else {
+                    file.clone()
+                }
+            }));
             (config, errors)
         }
         (Ok(_), Some(project)) => {
-            let (over, errors) = project::check(&project.text, &project.path.to_string());
+            let project_file = project.path.to_string();
+            let (over, mut errors) = project::check(&project.text, &project_file);
             let merged_text = toml::to_string(&over).unwrap_or_default();
-            let (config, _) = parse(&merged_text, &file);
+            let (config, _) = parse_unmerged(&merged_text, &file);
+            errors.extend(unknown_servers(&config.lsp, |_| project_file.clone()));
             (config, errors)
         }
         (Err(error), _) => (Config::default(), vec![error.clone()]),
@@ -426,6 +438,30 @@ const KEYMAP_MODES: &str = "normal, visual, select, operator, insert, or command
 /// ```
 #[must_use]
 pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
+    let (config, mut errors) = parse_unmerged(text, file);
+    errors.extend(unknown_servers(&config.lsp, |_| file.to_string()));
+    (config, errors)
+}
+
+/// Errors for the servers `[languages.<name>]` tables name that no `[language_servers.*]`
+/// table or preset defines; `file_of` names the file that set a language's list.
+fn unknown_servers(lsp: &LspConfig, file_of: impl Fn(&str) -> String) -> Vec<ConfigError> {
+    lsp.unknown_servers()
+        .into_iter()
+        .map(|(language, server)| ConfigError::Invalid {
+            file: file_of(&language),
+            line: 1,
+            column: 1,
+            key: format!("languages.{language}.language_servers"),
+            message: format!("no language server is named `{server}`"),
+        })
+        .collect()
+}
+
+/// Parses and checks one file of a configuration that may be merged with another: language
+/// servers named but not defined are left for the merged configuration to report, since the
+/// other file may define them.
+pub(super) fn parse_unmerged(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
     let mut config = Config::default();
     let mut errors = Vec::new();
     let invalid = |span: std::ops::Range<usize>, key: String, message: String| {
@@ -750,15 +786,6 @@ pub fn parse(text: &str, file: &str) -> (Config, Vec<ConfigError>) {
         })
         .collect();
     config.lsp = LspConfig::new(&servers, &languages);
-    for (language, server) in config.lsp.unknown_servers() {
-        errors.push(ConfigError::Invalid {
-            file: file.to_string(),
-            line: 1,
-            column: 1,
-            key: format!("languages.{language}.language_servers"),
-            message: format!("no language server is named `{server}`"),
-        });
-    }
 
     if top.contains_key("log") {
         match toml::from_str::<LogOnly>(text) {
@@ -1372,6 +1399,44 @@ colour = true
         let (config, errors) = load(&env, &path).await;
         assert_eq!(config, Config::default());
         assert!(errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_server_one_file_defines_may_be_named_in_the_other() {
+        // Review M5 H-3: the project's file names a server the user's file defines, and the
+        // other way round; only names neither defines are errors, against the file naming
+        // them.
+        let mem = MemoryEnv::new();
+        let path = EnvPath::new("/home/u/c.toml").expect("absolute path");
+        mem.add_file(
+            &path,
+            b"[language_servers.mine]\ncommand = \"my-ls\"\n[languages.go]\nlanguage_servers = [\"theirs\", \"gone\"]\n"
+                .to_vec(),
+        );
+        let env = EnvHandle::new(Arc::new(mem));
+        let text = "[language_servers.theirs]\ncommand = \"their-ls\"\n\
+                    [languages.rust]\nlanguage_servers = [\"mine\", \"nope\"]\n";
+        let project = crate::core::trust::ProjectConfigFile {
+            root: EnvPath::new("/p").expect("absolute path"),
+            path: EnvPath::new("/p/.vied/config.toml").expect("absolute path"),
+            text: text.to_string(),
+            hash: String::new(),
+            commands: Vec::new(),
+        };
+        let (config, errors) = load_with_project(&env, &path, Some(&project)).await;
+        assert_eq!(
+            messages(&errors),
+            [
+                "/home/u/c.toml:1:1: languages.go.language_servers: no language server is named `gone`",
+                "/p/.vied/config.toml:1:1: languages.rust.language_servers: no language server is named `nope`",
+            ]
+        );
+        let names: Vec<&str> = config
+            .lsp
+            .servers_for("rust")
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, ["mine"]);
     }
 
     #[tokio::test]

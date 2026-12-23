@@ -148,6 +148,7 @@ impl Editor {
     pub(super) fn close_picker(&mut self) {
         if let Some(picker) = self.picker.take() {
             self.effects.push(Effect::PickerClose { id: picker.id() });
+            self.lsp_symbols_closed(picker.id());
             self.redraw = true;
         }
     }
@@ -468,13 +469,12 @@ impl Editor {
             return;
         }
         let id = picker.id();
-        let source = picker.source();
         picker.set_query(query.clone());
         self.effects.push(Effect::PickerQuery {
             id,
             query: query.clone(),
         });
-        if source == PickerSource::Symbols {
+        if self.lsp_searches_symbols(id) {
             self.lsp_workspace_symbols(id, query);
         }
     }
@@ -566,12 +566,10 @@ impl Editor {
     /// Picks the selected result, opening a file or buffer as `how` says. With no results,
     /// the picker stays open.
     fn pick(&mut self, how: OpenIn) {
-        let Some(target) = self
-            .picker
-            .as_ref()
-            .and_then(|p| p.selected_item())
-            .map(|item| item.item.target.clone())
-        else {
+        let Some((target, units)) = self.picker.as_ref().and_then(|p| {
+            let item = p.selected_item()?;
+            Some((item.item.target.clone(), self.picker_column_units(p.id())))
+        }) else {
             return;
         };
         self.close_picker();
@@ -605,9 +603,10 @@ impl Editor {
                         )
                     });
                     if loading {
-                        self.picked_position = Some((buffer, position));
+                        self.picked_position = Some((buffer, position, units));
                     } else {
-                        self.set_cursor_position(position);
+                        let col = self.byte_column(position.line, position.col.get(), units);
+                        self.set_cursor_position(Position::new(position.line, ByteCol::new(col)));
                     }
                 }
             }
@@ -643,13 +642,16 @@ impl Editor {
         self.redraw = true;
     }
 
-    /// A file picked from live grep was read: the cursor goes to the line picked.
+    /// A file picked from live grep, or gone to by a language server, was read: the cursor
+    /// goes to the place picked, its column turned into bytes in the text read.
     pub(super) fn go_to_picked_position(&mut self, buffer: BufferId) {
-        let Some((_, position)) = self.picked_position.take_if(|(b, _)| *b == buffer) else {
+        let Some((_, position, units)) = self.picked_position.take_if(|(b, _, _)| *b == buffer)
+        else {
             return;
         };
         if self.window.buffer() == buffer {
-            self.set_cursor_position(position);
+            let col = self.byte_column(position.line, position.col.get(), units);
+            self.set_cursor_position(Position::new(position.line, ByteCol::new(col)));
         }
     }
 

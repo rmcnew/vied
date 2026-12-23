@@ -1804,55 +1804,59 @@ fn draw_popup(
     if text_rows < 3 || area.width < 6 {
         return;
     }
-    let shown: Vec<&str> = popup
+    let max_width = POPUP_WIDTH.min(usize::from(area.width).saturating_sub(2));
+    // Sanitized once, to the widest the box may be.
+    let shown: Vec<String> = popup
         .lines
         .iter()
         .skip(popup.top)
         .take(POPUP_ROWS)
-        .map(String::as_str)
+        .map(|l| sanitize_to_width(l, max_width.max(1)))
         .collect();
     let more = popup.lines.len() > popup.top + shown.len();
-    let max_width = POPUP_WIDTH.min(usize::from(area.width).saturating_sub(2));
     let width = shown
         .iter()
-        .map(|l| unicode_width::UnicodeWidthStr::width(sanitize(l).as_ref()))
+        .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
         .max()
         .unwrap_or(0)
         .clamp(1, max_width.max(1));
     let box_width = u16::try_from(width + 2)
         .unwrap_or(area.width)
         .min(area.width);
-    let top = area.y;
-    let bottom = area.y + text_rows;
     let rows = u16::try_from(shown.len()).unwrap_or(0);
-    let (x, y, rows) = match menu {
-        // Beside the completion popup, at its top.
-        Some(menu) => {
-            let right = menu.right() + 1;
-            let x = if right + box_width <= area.right() {
-                right
-            } else {
-                menu.x.saturating_sub(box_width + 1).max(area.x)
-            };
-            let rows = rows.min(bottom.saturating_sub(menu.y + 2));
-            (x, menu.y, rows)
-        }
-        None => {
-            let below = bottom.saturating_sub(cursor.y + 1);
-            let above = cursor.y.saturating_sub(top);
-            if rows + 2 <= below || below >= above {
-                let rows = rows.min(below.saturating_sub(2));
-                (cursor.x, cursor.y + 1, rows)
-            } else {
-                let rows = rows.min(above.saturating_sub(2));
-                (cursor.x, cursor.y.saturating_sub(rows + 2), rows)
-            }
+    // The box starts at the popup's place in the buffer when that is on the cursor's line
+    // before it, as signature help stays at the call's '(' while its arguments are typed.
+    let anchored = {
+        let cursor_pos = editor.window().cursor();
+        let tabstop = usize::try_from(
+            editor
+                .options()
+                .number(OptionId::TabStop, editor.option_context()),
+        )
+        .unwrap_or(8);
+        let back = (popup.anchor.line == cursor_pos.line && popup.anchor.col <= cursor_pos.col)
+            .then(|| {
+                editor
+                    .current_buffer()
+                    .and_then(|b| b.text().line(cursor_pos.line))
+                    .map(|l| {
+                        display_col_of(l, cursor_pos.col, tabstop)
+                            .get()
+                            .saturating_sub(display_col_of(l, popup.anchor.col, tabstop).get())
+                    })
+            })
+            .flatten()
+            .unwrap_or(0);
+        ScreenPos {
+            x: cursor
+                .x
+                .saturating_sub(u16::try_from(back).unwrap_or(u16::MAX)),
+            y: cursor.y,
         }
     };
-    if rows == 0 {
+    let Some((x, y, rows)) = popup_place(area, text_rows, anchored, menu, box_width, rows) else {
         return;
-    }
-    let x = x.min(area.right().saturating_sub(box_width)).max(area.x);
+    };
     let border = look.style(Group::FloatBorder);
     let text = look.style(Group::Pmenu);
     let inner = usize::from(box_width.saturating_sub(2));
@@ -1861,8 +1865,8 @@ fn draw_popup(
     for (i, line) in shown.iter().take(usize::from(rows)).enumerate() {
         let row = y + 1 + u16::try_from(i).unwrap_or(0);
         put_str(buf, x, row, "│", border);
-        let content = sanitize_to_width(line, inner);
-        let pad = inner.saturating_sub(unicode_width::UnicodeWidthStr::width(content.as_str()));
+        let content = fit_to_width(line, inner);
+        let pad = inner.saturating_sub(unicode_width::UnicodeWidthStr::width(content));
         put_str(
             buf,
             x + 1,
@@ -1886,6 +1890,64 @@ fn draw_popup(
         format!("└{rule}┘")
     };
     put_str(buf, x, y + rows + 1, &foot, border);
+}
+
+/// Where a popup box `box_width` wide with `rows` rows of text goes, as its left column, top
+/// row, and the rows that fit: beside the completion menu, at its top, when that is open,
+/// else (or when it fits on neither side of the menu) below `at`, or above it where there
+/// is more room, keeping clear of the menu. `None` if no row fits.
+fn popup_place(
+    area: Rect,
+    text_rows: u16,
+    at: ScreenPos,
+    menu: Option<Rect>,
+    box_width: u16,
+    rows: u16,
+) -> Option<(u16, u16, u16)> {
+    let top = area.y;
+    let bottom = area.y + text_rows;
+    let below = bottom.saturating_sub(at.y + 1);
+    let above = at.y.saturating_sub(top);
+    let fit = |x: u16| x.min(area.right().saturating_sub(box_width)).max(area.x);
+    let beside = menu.and_then(|menu| {
+        let right = menu.right() + 1;
+        let x = if right + box_width <= area.right() {
+            right
+        } else {
+            menu.x.checked_sub(box_width + 1).filter(|&x| x >= area.x)?
+        };
+        Some((x, menu.y, rows.min(bottom.saturating_sub(menu.y + 2))))
+    });
+    let (x, y, rows) = match (beside, menu) {
+        (Some(place), _) => place,
+        // On the other side of the cursor from the menu.
+        (None, Some(menu)) if menu.y > at.y => {
+            let rows = rows.min(above.saturating_sub(2));
+            (fit(at.x), at.y.saturating_sub(rows + 2), rows)
+        }
+        (None, Some(_)) => (fit(at.x), at.y + 1, rows.min(below.saturating_sub(2))),
+        (None, None) if rows + 2 <= below || below >= above => {
+            (fit(at.x), at.y + 1, rows.min(below.saturating_sub(2)))
+        }
+        (None, None) => {
+            let rows = rows.min(above.saturating_sub(2));
+            (fit(at.x), at.y.saturating_sub(rows + 2), rows)
+        }
+    };
+    (rows > 0).then_some((x, y, rows))
+}
+
+/// The start of `text`, already sanitized, that fits `width` columns.
+fn fit_to_width(text: &str, width: usize) -> &str {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > width {
+            return text.get(..i).unwrap_or(text);
+        }
+        used += w;
+    }
+    text
 }
 
 #[cfg(test)]
@@ -3028,6 +3090,59 @@ mod tests {
         assert_eq!(frame.buffer.cell((0, 4)).map(|c| c.fg), Some(Color::Green));
         keys(&mut editor, "y");
         insta::assert_snapshot!("substitute_confirm_second_match", styled_screen(&editor));
+    }
+
+    #[test]
+    fn a_popup_goes_beside_the_completion_menu_or_else_clear_of_it() {
+        let area = Rect::new(0, 0, 40, 20);
+        let at = ScreenPos { x: 4, y: 5 };
+        // The menu below the cursor, with room on its right.
+        let menu = Rect::new(2, 6, 10, 5);
+        assert_eq!(
+            popup_place(area, 20, at, Some(menu), 12, 3),
+            Some((13, 6, 3))
+        );
+        // A box as wide as the screen fits on neither side: it goes above the cursor, away
+        // from the menu below.
+        let (x, y, rows) = popup_place(area, 20, at, Some(menu), 40, 3).expect("a place");
+        assert_eq!((x, y + rows + 2), (0, 5), "it ends at the cursor's row");
+        assert!(y + rows + 1 < menu.y, "clear of the menu");
+        // With the menu above the cursor, below it.
+        let above = Rect::new(2, 1, 10, 4);
+        let (_, y, _) = popup_place(area, 20, at, Some(above), 40, 3).expect("a place");
+        assert_eq!(y, at.y + 1);
+        // No room on the side away from the menu: nothing is drawn over it.
+        let top = ScreenPos { x: 4, y: 0 };
+        let under = Rect::new(2, 1, 10, 5);
+        assert_eq!(popup_place(area, 20, top, Some(under), 40, 3), None);
+    }
+
+    #[test]
+    fn a_popup_without_a_menu_opens_below_or_where_there_is_more_room() {
+        let area = Rect::new(0, 0, 40, 20);
+        assert_eq!(
+            popup_place(area, 20, ScreenPos { x: 3, y: 2 }, None, 10, 4),
+            Some((3, 3, 4))
+        );
+        let (_, y, rows) =
+            popup_place(area, 20, ScreenPos { x: 3, y: 18 }, None, 10, 4).expect("a place");
+        assert_eq!(y + rows + 2, 18, "above, ending at the cursor's row");
+        assert_eq!(
+            popup_place(area, 20, ScreenPos { x: 38, y: 2 }, None, 10, 1),
+            Some((30, 3, 1)),
+            "kept on the screen"
+        );
+    }
+
+    #[test]
+    fn text_already_sanitized_is_cut_to_whole_characters_that_fit() {
+        assert_eq!(fit_to_width("abc", 2), "ab");
+        assert_eq!(
+            fit_to_width("a日b", 2),
+            "a",
+            "a wide character does not half fit"
+        );
+        assert_eq!(fit_to_width("ab", 5), "ab");
     }
 
     #[test]

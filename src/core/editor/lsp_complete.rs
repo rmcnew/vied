@@ -3,11 +3,15 @@
 //! `<C-x><C-o>` asks the current buffer's server for completions at the cursor and selects the
 //! first, as Vim's omni completion does; typing one of the server's trigger characters asks
 //! too, and shows the popup without selecting anything, so that typing goes on undisturbed.
-//! Matches are filtered by the text typed since the word's start, and `<C-n>`, `<C-p>`,
-//! `<C-y>`, and `<C-e>` work as for keyword completion. The popup shows each item's label,
-//! kind, and detail; the selected item's documentation is fetched when needed
-//! (`completionItem/resolve`) and shown beside it. Snippets are inserted as plain text, their
-//! placeholders replaced by their default text (Q10).
+//! Each item replaces its own part of the line: the server's range where it gives one, or
+//! the word before the cursor. Matches are filtered by what is typed of each, and while
+//! nothing is selected, typing a printable character narrows them and `<BS>` widens them
+//! (`:help popupmenu-keys`); for a list the server calls incomplete, typing asks again.
+//! `<C-n>`, `<C-p>`, `<C-y>`, and `<C-e>` work as for keyword completion. The popup shows
+//! each item's label, kind, and detail; the selected item's documentation is fetched when
+//! needed (`completionItem/resolve`) and shown beside it. Snippets are inserted as plain
+//! text, their placeholders replaced by their default text (Q10). An accepted item's edits
+//! elsewhere (`additionalTextEdits`) are part of the Insert session's undo step.
 //!
 //! The latest request wins: a new one cancels the one before (`$/cancelRequest`), and an
 //! answer for an earlier request, or for a cursor that has left the word, is dropped.
@@ -23,20 +27,82 @@ use super::insert::Completion;
 use super::lsp::PendingRequest;
 use super::lsp_features::{RequestPurpose, documentation_text, markdown_lines};
 use crate::core::edit::Mode;
-use crate::core::lsp::position::from_lsp;
+use crate::core::lsp::position::{PositionEncoding, Utf16Col};
 use crate::core::lsp::protocol::{ClientRequest, ServerKey};
-use crate::core::text::ByteCol;
+use crate::core::text::{Bias, ByteCol, ByteIdx, Edit, LineIdx};
 
 /// The most items the popup offers.
 const MAX_ITEMS: usize = 200;
+
+/// A language server's item, with what it inserts and the part of the line it replaces.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LspItem {
+    pub(super) item: CompletionItem,
+    /// The text it inserts, as plain text.
+    text: String,
+    /// What the popup shows for it.
+    label: String,
+    /// Its filter text, in lower case.
+    filter: String,
+    /// Where its edit starts on the line: the start of the server's range, or the word's.
+    start: ByteCol,
+    /// How many bytes after the cursor its edit replaces as well.
+    after: usize,
+}
 
 /// A language server's completions, kept with the matches they gave.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct LspCompletion {
     pub(super) key: ServerKey,
     pub(super) serial: u64,
-    /// The items, in the order of the matches.
-    pub(super) items: Vec<CompletionItem>,
+    /// The line completed.
+    line: LineIdx,
+    /// Every item the server gave, sorted.
+    items: Vec<LspItem>,
+    /// The index in `items` of each match, in their order.
+    shown: Vec<usize>,
+    /// The text after the cursor when the items arrived, as far as any of them replaces it.
+    following: String,
+    /// The server said the list is incomplete: typing asks again.
+    incomplete: bool,
+}
+
+impl LspCompletion {
+    /// The index in all the items of match `shown`.
+    fn index(&self, shown: usize) -> Option<usize> {
+        self.shown.get(shown).copied()
+    }
+
+    /// What accepting match `shown` does besides inserting it.
+    pub(super) fn accepted(&self, shown: usize) -> Option<LspAccepted> {
+        let item = self.items.get(self.index(shown)?)?;
+        Some(LspAccepted {
+            key: self.key.clone(),
+            following: self.following.get(..item.after).unwrap_or("").to_string(),
+            edits: item.item.additional_text_edits.clone().unwrap_or_default(),
+        })
+    }
+}
+
+/// What an accepted server match changes besides the word.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LspAccepted {
+    key: ServerKey,
+    /// The text after the cursor that its edit replaces.
+    following: String,
+    /// Its edits elsewhere (`additionalTextEdits`), such as an import.
+    edits: Vec<TextEdit>,
+}
+
+/// Why completions are asked for (`CompletionTriggerKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    /// `<C-x><C-o>`.
+    Invoked,
+    /// One of the server's trigger characters was typed.
+    Character(char),
+    /// Typing went on after an incomplete list.
+    Incomplete,
 }
 
 /// A completion request in flight.
@@ -46,10 +112,98 @@ pub(super) struct CompletionWait {
     request: u64,
     /// The buffer, line, and the word's start the request was made at.
     buffer: crate::core::buffer::BufferId,
-    line: crate::core::text::LineIdx,
+    line: LineIdx,
     start: ByteCol,
+    /// The cursor's column when it was made.
+    col: ByteCol,
     /// Select the first match (`<C-x><C-o>`), or none (a trigger character).
     select: bool,
+}
+
+/// The byte column of `character` in `line`, counted in `encoding`.
+fn byte_col(line: &str, character: u32, encoding: PositionEncoding) -> usize {
+    match encoding {
+        PositionEncoding::Utf8 => {
+            let col = usize::try_from(character)
+                .unwrap_or(usize::MAX)
+                .min(line.len());
+            (0..=col)
+                .rev()
+                .find(|&c| line.is_char_boundary(c))
+                .unwrap_or(0)
+        }
+        PositionEncoding::Utf16 => Utf16Col::new(character).to_byte_col(line),
+    }
+}
+
+/// The part of the line an item's edit replaces: where it starts, and how many bytes after
+/// the request's cursor it reaches. `line` is the line as it was when the request was made,
+/// with the cursor at `col`; a range on another line, or not around the cursor, counts as
+/// the word's.
+fn span_of(
+    item: &CompletionItem,
+    wait: &CompletionWait,
+    line: Option<&str>,
+    encoding: PositionEncoding,
+) -> (ByteCol, usize) {
+    let range = match &item.text_edit {
+        Some(CompletionTextEdit::Edit(TextEdit { range, .. })) => *range,
+        Some(CompletionTextEdit::InsertAndReplace(e)) => e.insert,
+        None => return (wait.start, 0),
+    };
+    let on_line = |p: lsp_types::Position| {
+        let line = line?;
+        (usize::try_from(p.line).ok()? == wait.line.get())
+            .then(|| byte_col(line, p.character, encoding))
+    };
+    let start = on_line(range.start)
+        .filter(|&s| s <= wait.col.get())
+        .map_or(wait.start, ByteCol::new);
+    let after = on_line(range.end)
+        .and_then(|e| e.checked_sub(wait.col.get()))
+        .unwrap_or(0);
+    (start, after)
+}
+
+/// The items whose filter text begins with what is typed of them, the line from the item's
+/// start to the cursor, as indexes into `items`.
+fn matching(items: &[LspItem], line: &str, cursor: ByteCol) -> Vec<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            item.start <= cursor
+                && line
+                    .get(item.start.get()..cursor.get())
+                    .is_some_and(|typed| item.filter.starts_with(&typed.to_lowercase()))
+        })
+        .map(|(i, _)| i)
+        .take(MAX_ITEMS)
+        .collect()
+}
+
+/// The completion that shows `shown` of `items`: the text from the earliest start to the
+/// cursor is replaced by each match, which keeps the text before its own item's start.
+fn shown_completion(
+    items: &[LspItem],
+    shown: &[usize],
+    line: &str,
+    cursor: ByteCol,
+) -> Option<(ByteCol, String, Vec<String>, Vec<String>)> {
+    let start = shown
+        .iter()
+        .filter_map(|&i| items.get(i))
+        .map(|item| item.start)
+        .min()?;
+    let original = line.get(start.get()..cursor.get())?.to_string();
+    let mut matches = Vec::with_capacity(shown.len());
+    let mut labels = Vec::with_capacity(shown.len());
+    for item in shown.iter().filter_map(|&i| items.get(i)) {
+        let kept = line.get(start.get()..item.start.get()).unwrap_or("");
+        matches.push(format!("{kept}{}", item.text));
+        labels.push(item.label.clone());
+    }
+    Some((start, original, matches, labels))
 }
 
 /// The text a snippet inserts: placeholders become their default text, tab stops nothing,
@@ -193,10 +347,10 @@ fn label_of(item: &CompletionItem) -> String {
 impl Editor {
     /// Asks for completions at the cursor: `manual` for `<C-x><C-o>`.
     pub(super) fn start_lsp_completion(&mut self, manual: bool) {
-        self.start_lsp_completion_with(manual, None);
+        self.start_lsp_completion_with(manual, Trigger::Invoked);
     }
 
-    fn start_lsp_completion_with(&mut self, manual: bool, trigger: Option<char>) {
+    fn start_lsp_completion_with(&mut self, manual: bool, trigger: Trigger) {
         let buffer = self.window.buffer();
         let offered = self
             .lsp_running(buffer)
@@ -232,13 +386,19 @@ impl Editor {
         }
         self.lsp_completion_serial += 1;
         let serial = self.lsp_completion_serial;
-        let context = CompletionContext {
-            trigger_kind: if trigger.is_some() {
-                CompletionTriggerKind::TRIGGER_CHARACTER
-            } else {
-                CompletionTriggerKind::INVOKED
+        let context = match trigger {
+            Trigger::Invoked => CompletionContext {
+                trigger_kind: CompletionTriggerKind::INVOKED,
+                trigger_character: None,
             },
-            trigger_character: trigger.map(String::from),
+            Trigger::Character(c) => CompletionContext {
+                trigger_kind: CompletionTriggerKind::TRIGGER_CHARACTER,
+                trigger_character: Some(String::from(c)),
+            },
+            Trigger::Incomplete => CompletionContext {
+                trigger_kind: CompletionTriggerKind::TRIGGER_FOR_INCOMPLETE_COMPLETIONS,
+                trigger_character: None,
+            },
         };
         let params = CompletionParams {
             text_document_position: TextDocumentPositionParams {
@@ -261,6 +421,7 @@ impl Editor {
             buffer: t.buffer,
             line: cursor.line,
             start: ByteCol::new(start),
+            col: cursor.col,
             select: manual,
         });
     }
@@ -281,8 +442,66 @@ impl Editor {
                 .is_some_and(|chars| chars.iter().any(|t| t.chars().eq(std::iter::once(c))))
         });
         if triggered {
-            self.start_lsp_completion_with(false, Some(c));
+            self.start_lsp_completion_with(false, Trigger::Character(c));
         }
+    }
+
+    /// Returns `true` if a server's popup shows with no match selected: typing narrows its
+    /// matches rather than ending completion (`:help popupmenu-keys`).
+    pub(super) fn lsp_filtering(&self) -> bool {
+        self.insert
+            .as_ref()
+            .and_then(|s| s.completion.as_ref())
+            .is_some_and(|c| c.lsp.is_some() && c.selected.is_none())
+    }
+
+    /// The word before the cursor changed while a server's popup showed with no match
+    /// selected: filters the items again by what is typed of each, or, for an incomplete
+    /// list, asks the server again. Closes the popup when nothing matches or the cursor left
+    /// the line or went before the items' starts; returns `false` then.
+    pub(super) fn lsp_refilter(&mut self) -> bool {
+        let cursor = self.window.cursor();
+        let line = self
+            .text()
+            .and_then(|t| t.line(cursor.line))
+            .map(|l| l.to_string())
+            .unwrap_or_default();
+        let Some(completion) = self.insert.as_mut().and_then(|s| s.completion.as_mut()) else {
+            return false;
+        };
+        let Some(lsp) = completion.lsp.as_mut() else {
+            return false;
+        };
+        let shown = if lsp.line == cursor.line {
+            matching(&lsp.items, &line, cursor.col)
+        } else {
+            Vec::new()
+        };
+        let incomplete = lsp.incomplete;
+        let updated = shown_completion(&lsp.items, &shown, &line, cursor.col);
+        let open = match updated {
+            Some((start, original, matches, labels)) => {
+                lsp.shown = shown;
+                completion.start = start;
+                completion.original = original;
+                completion.matches = matches;
+                completion.labels = labels;
+                true
+            }
+            None => false,
+        };
+        self.popup = None;
+        self.redraw = true;
+        if !open {
+            // Nothing was selected, so the text is as typed: there is nothing to undo.
+            if let Some(session) = self.insert.as_mut() {
+                session.completion = None;
+            }
+        }
+        if incomplete && (open || lsp_line_has_word(&line, cursor.col, &self.keywords())) {
+            self.start_lsp_completion_with(false, Trigger::Incomplete);
+        }
+        open
     }
 
     /// Completions arrived.
@@ -299,68 +518,101 @@ impl Editor {
             return;
         };
         let cursor = self.window.cursor();
+        // A server's popup with nothing selected gives way to the answer for the word typed
+        // since; any other completion is kept.
+        let other =
+            self.insert.as_ref().is_some_and(|s| s.completion.is_some()) && !self.lsp_filtering();
         let stale = wait.serial != serial
             || self.mode != Mode::Insert
             || self.window.buffer() != wait.buffer
             || cursor.line != wait.line
             || cursor.col < wait.start
-            || self.insert.as_ref().is_some_and(|s| s.completion.is_some());
+            || other;
         if stale {
             if wait.serial != serial {
                 self.lsp_completion_wait = Some(wait);
             }
             return;
         }
-        let items = match response {
-            Some(CompletionResponse::Array(items)) => items,
-            Some(CompletionResponse::List(list)) => list.items,
-            None => Vec::new(),
+        let (items, incomplete) = match response {
+            Some(CompletionResponse::Array(items)) => (items, false),
+            Some(CompletionResponse::List(list)) => (list.items, list.is_incomplete),
+            None => (Vec::new(), false),
         };
         let encoding = self.lsp_encoding(&pending.key);
-        let Some(text) = self.text().cloned() else {
+        let Some(line) = self
+            .text()
+            .and_then(|t| t.line(cursor.line))
+            .map(|l| l.to_string())
+        else {
             return;
         };
-        // The word starts where the server's edits start, if they say.
-        let start = items
-            .iter()
-            .find_map(|item| match &item.text_edit {
-                Some(CompletionTextEdit::Edit(TextEdit { range, .. })) => Some(range.start),
-                Some(CompletionTextEdit::InsertAndReplace(e)) => Some(e.insert.start),
-                None => None,
+        // The line as it was when the request was made: what was typed since sits before
+        // the cursor, after the request's column.
+        let then = (cursor.col >= wait.col)
+            .then(|| {
+                let before = line.get(..wait.col.get())?;
+                let after = line.get(cursor.col.get()..)?;
+                Some(format!("{before}{after}"))
             })
-            .and_then(|p| from_lsp(&text, p, encoding).ok())
-            .filter(|p| p.line == cursor.line && p.col <= cursor.col)
-            .map_or(wait.start, |p| p.col);
-        let typed = text
-            .line(cursor.line)
-            .map(|l| l.to_string())
-            .and_then(|l| l.get(start.get()..cursor.col.get()).map(str::to_string))
-            .unwrap_or_default();
-        let lower = typed.to_lowercase();
-        let mut kept: Vec<CompletionItem> = items
+            .flatten();
+        let mut items: Vec<LspItem> = items
             .into_iter()
-            .filter(|item| {
-                let filter = item.filter_text.as_deref().unwrap_or(&item.label);
-                filter.to_lowercase().starts_with(&lower)
+            .map(|item| {
+                let (start, after) = span_of(&item, &wait, then.as_deref(), encoding);
+                let filter = item
+                    .filter_text
+                    .as_deref()
+                    .unwrap_or(&item.label)
+                    .to_lowercase();
+                LspItem {
+                    text: insert_text(&item),
+                    label: label_of(&item),
+                    filter,
+                    start,
+                    after,
+                    item,
+                }
             })
             .collect();
-        kept.sort_by(|a, b| {
-            let key = |i: &CompletionItem| i.sort_text.clone().unwrap_or_else(|| i.label.clone());
+        items.sort_by(|a, b| {
+            let key = |i: &LspItem| {
+                i.item
+                    .sort_text
+                    .clone()
+                    .unwrap_or_else(|| i.item.label.clone())
+            };
             key(a).cmp(&key(b))
         });
-        kept.truncate(MAX_ITEMS);
-        if kept.is_empty() {
+        let shown = matching(&items, &line, cursor.col);
+        let Some((start, original, matches, labels)) =
+            shown_completion(&items, &shown, &line, cursor.col)
+        else {
             if wait.select {
                 self.error("-- Omni completion (^O^N^P) Pattern not found");
             }
+            if let Some(session) = self.insert.as_mut() {
+                session.completion = None;
+            }
+            self.popup = None;
+            self.redraw = true;
             return;
-        }
-        let matches: Vec<String> = kept.iter().map(insert_text).collect();
-        let labels: Vec<String> = kept.iter().map(label_of).collect();
+        };
+        let reach = items.iter().map(|i| i.after).max().unwrap_or(0);
+        let following = line
+            .get(cursor.col.get()..)
+            .map(|rest| {
+                let end = (0..=reach.min(rest.len()))
+                    .rev()
+                    .find(|&e| rest.is_char_boundary(e))
+                    .unwrap_or(0);
+                rest.get(..end).unwrap_or("").to_string()
+            })
+            .unwrap_or_default();
         if let Some(session) = self.insert.as_mut() {
             session.completion = Some(Completion {
                 start,
-                original: typed,
+                original,
                 matches,
                 labels,
                 selected: None,
@@ -368,10 +620,15 @@ impl Editor {
                 lsp: Some(LspCompletion {
                     key: pending.key.clone(),
                     serial,
-                    items: kept,
+                    line: cursor.line,
+                    items,
+                    shown,
+                    following,
+                    incomplete,
                 }),
             });
         }
+        self.popup = None;
         if wait.select {
             self.set_completion(Some(0));
         }
@@ -388,18 +645,17 @@ impl Editor {
             .and_then(|s| s.completion.as_ref())
             .and_then(|c| {
                 let lsp = c.lsp.as_ref()?;
+                let index = lsp.index(selected?)?;
                 Some((
                     lsp.key.clone(),
                     lsp.serial,
-                    lsp.items.get(selected?)?.clone(),
+                    (index, lsp.items.get(index)?.item.clone()),
                 ))
             })
         else {
             return;
         };
-        let Some(index) = selected else {
-            return;
-        };
+        let (index, item) = item;
         if item.documentation.is_some() {
             self.show_completion_documentation(&item);
             return;
@@ -436,7 +692,8 @@ impl Editor {
         let Some(lsp) = completion.lsp.as_mut().filter(|l| l.serial == serial) else {
             return;
         };
-        if let Some(slot) = lsp.items.get_mut(index) {
+        let showing = selected.and_then(|s| lsp.index(s)) == Some(index);
+        if let Some(slot) = lsp.items.get_mut(index).map(|i| &mut i.item) {
             if item.documentation.is_some() {
                 slot.documentation.clone_from(&item.documentation);
             }
@@ -448,7 +705,7 @@ impl Editor {
                     .clone_from(&item.additional_text_edits);
             }
         }
-        if selected == Some(index) {
+        if showing {
             self.show_completion_documentation(&item);
         }
     }
@@ -469,16 +726,49 @@ impl Editor {
         }
     }
 
-    /// The edits an accepted completion adds elsewhere (an import, say).
-    pub(super) fn lsp_additional_edits(&mut self, key: &ServerKey, edits: &[TextEdit]) {
-        let encoding = self.lsp_encoding(key);
-        let buffer = self.window.buffer();
+    /// A server's match was accepted: the text after the cursor that its edit replaces goes,
+    /// and its edits elsewhere (an import, say) are made, all in the Insert session's undo
+    /// step. Their positions are in the text the server was asked about; text typed since
+    /// is at the cursor, after them.
+    pub(super) fn lsp_accept(&mut self, accepted: LspAccepted) {
+        let cursor = self.window.cursor();
+        if !accepted.following.is_empty() {
+            let here = self.text().and_then(|t| {
+                let at = t.position_to_byte(cursor).ok()?;
+                let end = ByteIdx::new(at.get() + accepted.following.len());
+                let line = t.line(cursor.line)?.to_string();
+                let rest = line.get(cursor.col.get()..)?;
+                rest.starts_with(&accepted.following).then_some(at..end)
+            });
+            if let Some(range) = here
+                && self.apply_edits(vec![Edit::new(range, "")]).is_some()
+            {
+                self.set_cursor_position(cursor);
+                if let Some(session) = self.insert.as_mut() {
+                    // `.` deletes the same characters.
+                    let deleted = accepted.following.chars().count();
+                    session.keys.extend(
+                        std::iter::repeat_n(crate::core::keymap::Key::Delete, deleted)
+                            .map(crate::core::keymap::KeyInput::key),
+                    );
+                }
+            }
+        }
+        if accepted.edits.is_empty() {
+            return;
+        }
+        let encoding = self.lsp_encoding(&accepted.key);
         let converted = self
             .text()
-            .map(|text| super::lsp_edit::convert_edits(text, edits, encoding));
+            .map(|text| super::lsp_edit::convert_edits(text, &accepted.edits, encoding));
         match converted {
             Some(Ok(converted)) if !converted.is_empty() => {
-                let _ = self.apply_to_buffer(buffer, converted);
+                let cursor = self.window.cursor();
+                if let Some(change) = self.apply_edits(converted) {
+                    // Text put at the cursor goes before it, as if typed.
+                    self.set_cursor_position(change.map_position(cursor, Bias::Right));
+                    self.map_insert_session(&change);
+                }
             }
             Some(Err(reason)) => {
                 self.error(format!(
@@ -488,6 +778,17 @@ impl Editor {
             _ => {}
         }
     }
+}
+
+/// Returns `true` if a keyword character comes just before `col` in `line`.
+fn lsp_line_has_word(
+    line: &str,
+    col: ByteCol,
+    keywords: &crate::core::edit::word::Keywords,
+) -> bool {
+    line.get(..col.get())
+        .and_then(|before| before.chars().next_back())
+        .is_some_and(|c| keywords.contains(c))
 }
 
 #[cfg(test)]

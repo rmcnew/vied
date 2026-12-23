@@ -204,7 +204,11 @@ impl FakeServer {
                     let reply = self.reply_for(&method);
                     let result = match reply {
                         FakeReply::Result(value) => Ok(value),
-                        FakeReply::Error { code, message } => Err(ResponseError { code, message }),
+                        FakeReply::Error { code, message } => Err(ResponseError {
+                            code,
+                            message,
+                            data: None,
+                        }),
                         FakeReply::Silence => continue,
                         FakeReply::Exit(code) => return code,
                     };

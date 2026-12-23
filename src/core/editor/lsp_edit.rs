@@ -12,7 +12,7 @@
 //! Formatting applies only to the revision it was asked for: if the buffer changed while the
 //! server worked, the edits are dropped, so that text typed meanwhile is never overwritten.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use lsp_types::{
     CodeActionContext, CodeActionOrCommand, CodeActionParams, DocumentChangeOperation,
@@ -56,22 +56,28 @@ pub(super) struct PendingEdit {
     documents: Vec<(BufferId, Vec<TextEdit>, Option<i32>)>,
     /// The buffers still being read.
     waiting: HashSet<BufferId>,
+    /// The revisions of the buffers that were read when the edit came: one changed while
+    /// the others were read no longer has the text the server computed the edit for.
+    revisions: Vec<(BufferId, u64)>,
 }
 
 /// A document a workspace edit changes: its URI, its edits, and the version the server
 /// named, if any.
 type DocumentEdits = (Uri, Vec<TextEdit>, Option<i32>);
 
-/// The documents an edit changes, with their edits and the versions the server named.
+/// The documents an edit changes, with their edits and the versions the server named, in
+/// the order they apply. A client that takes `documentChanges` ignores `changes` when both
+/// are given (LSP 3.17 `WorkspaceEdit`): servers send both for older clients.
 fn document_edits(edit: WorkspaceEdit) -> Result<Vec<DocumentEdits>, String> {
     let mut out: Vec<DocumentEdits> = Vec::new();
-    if let Some(changes) = edit.changes {
-        let mut changes: Vec<_> = changes.into_iter().collect();
-        changes.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        out.extend(changes.into_iter().map(|(uri, edits)| (uri, edits, None)));
-    }
     match edit.document_changes {
-        None => {}
+        None => {
+            if let Some(changes) = edit.changes {
+                let mut changes: Vec<_> = changes.into_iter().collect();
+                changes.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+                out.extend(changes.into_iter().map(|(uri, edits)| (uri, edits, None)));
+            }
+        }
         Some(DocumentChanges::Edits(edits)) => {
             for e in edits {
                 let edits = e.edits.into_iter().map(text_edit).collect();
@@ -182,20 +188,28 @@ impl Editor {
         }
         let mut resolved = Vec::with_capacity(documents.len());
         let mut waiting = HashSet::new();
+        let mut revisions = Vec::new();
         for (uri, edits, version) in documents {
             let Some(path) = uri_to_path(&uri) else {
                 self.edit_refused(&origin, &format!("{} is not a local file", uri.as_str()));
                 return;
             };
-            let location = Location::local(path);
+            // The file is in the server's environment.
+            let location = Location { env: key.env, path };
             let buffer = self.buffer_for_edit(location);
-            if self.buffers.get(buffer).is_some_and(|b| {
-                matches!(
-                    b.load_state(),
-                    LoadState::Loading { .. } | LoadState::NotLoaded
-                )
-            }) {
-                waiting.insert(buffer);
+            match self.buffers.get(buffer) {
+                Some(b)
+                    if matches!(
+                        b.load_state(),
+                        LoadState::Loading { .. } | LoadState::NotLoaded
+                    ) =>
+                {
+                    waiting.insert(buffer);
+                }
+                Some(b) if !revisions.iter().any(|(id, _)| *id == buffer) => {
+                    revisions.push((buffer, b.revision().get()));
+                }
+                Some(_) | None => {}
             }
             resolved.push((buffer, edits, version));
         }
@@ -204,6 +218,7 @@ impl Editor {
             origin,
             documents: resolved,
             waiting,
+            revisions,
         };
         if pending.waiting.is_empty() {
             self.finish_workspace_edit(pending);
@@ -267,64 +282,76 @@ impl Editor {
         }
     }
 
-    /// Checks every edit of a workspace edit whose files are read, then applies them all.
+    /// Checks every edit of a workspace edit whose files are read, then applies them all, or
+    /// none if any does not fit.
     fn finish_workspace_edit(&mut self, pending: PendingEdit) {
+        match self.prepare_workspace_edit(&pending) {
+            Ok(prepared) => {
+                let mut changed = 0;
+                for (buffer, transactions) in prepared {
+                    if !self
+                        .apply_transactions(buffer, transactions, crate::core::text::Bias::Left)
+                        .is_empty()
+                    {
+                        changed += 1;
+                    }
+                }
+                self.edit_done(&pending.origin, changed);
+            }
+            Err(reason) => self.edit_refused(&pending.origin, &reason),
+        }
+    }
+
+    /// The transactions of each buffer a workspace edit changes, in order. A document may be
+    /// edited more than once (`documentChanges` allows it, and two URIs may name one file),
+    /// each time with positions in the text the edits before left; so each is checked
+    /// against a copy of its buffer that takes the edits in turn.
+    fn prepare_workspace_edit(
+        &self,
+        pending: &PendingEdit,
+    ) -> Result<Vec<(BufferId, Vec<Transaction>)>, String> {
         let encoding = self.lsp_encoding(&pending.key);
-        let mut prepared: Vec<(BufferId, Vec<Edit>)> = Vec::new();
+        let mut copies: HashMap<BufferId, Text> = HashMap::new();
+        let mut prepared: Vec<(BufferId, Vec<Transaction>)> = Vec::new();
         for (buffer, edits, version) in &pending.documents {
-            let Some(buf) = self.buffers.get(*buffer) else {
-                self.edit_refused(&pending.origin, "a buffer it changes is gone");
-                return;
-            };
+            let buf = self
+                .buffers
+                .get(*buffer)
+                .ok_or("a buffer it changes is gone")?;
+            let name = buf.display_name();
             let modifiable = match buf.options().get(OptionId::Modifiable) {
                 Some(OptionValue::Bool(b)) => *b,
                 _ => true,
             };
             if !modifiable {
-                let name = buf.display_name();
-                self.edit_refused(&pending.origin, &format!("{name} cannot be changed"));
-                return;
+                return Err(format!("{name} cannot be changed"));
             }
-            if let Some(version) = version {
-                let current = self
-                    .lsp
-                    .buffers
-                    .get(buffer)
-                    .and_then(|s| s.attachments.iter().find(|a| a.key == pending.key))
-                    .map(|a| a.version);
-                if current.is_some_and(|c| c != *version) {
-                    let name = buf.display_name();
-                    self.edit_refused(
-                        &pending.origin,
-                        &format!("{name} changed since the server computed the edit"),
-                    );
-                    return;
-                }
+            let read_then = pending.revisions.iter().find(|(id, _)| id == buffer);
+            if read_then.is_some_and(|(_, revision)| *revision != buf.revision().get()) {
+                return Err(format!(
+                    "{name} changed while the edit waited for other files"
+                ));
             }
-            match convert_edits(buf.text(), edits, encoding) {
-                Ok(converted) => {
-                    let transaction = Transaction::new(converted.clone());
-                    if let Err(fault) = transaction.validate(buf.text()) {
-                        let name = buf.display_name();
-                        self.edit_refused(&pending.origin, &format!("{name}: {fault}"));
-                        return;
-                    }
-                    prepared.push((*buffer, converted));
-                }
-                Err(reason) => {
-                    let name = buf.display_name();
-                    self.edit_refused(&pending.origin, &format!("{name}: {reason}"));
-                    return;
-                }
+            if let Some(version) = version
+                && !self.lsp_has_version(*buffer, &pending.key, *version)
+            {
+                return Err(format!("{name} changed since the server computed the edit"));
+            }
+            let copy = copies.entry(*buffer).or_insert_with(|| buf.text().clone());
+            let converted = convert_edits(copy, edits, encoding)
+                .map_err(|reason| format!("{name}: {reason}"))?;
+            let transaction = Transaction::new(converted);
+            transaction
+                .validate(copy)
+                .map_err(|fault| format!("{name}: {fault}"))?;
+            copy.apply(&transaction)
+                .map_err(|fault| format!("{name}: {fault}"))?;
+            match prepared.iter_mut().find(|(id, _)| id == buffer) {
+                Some((_, list)) => list.push(transaction),
+                None => prepared.push((*buffer, vec![transaction])),
             }
         }
-        let mut changed = 0;
-        for (buffer, edits) in prepared {
-            if self.apply_to_buffer(buffer, edits).is_some() {
-                changed += 1;
-            }
-        }
-        self.edit_done(&pending.origin, changed);
+        Ok(prepared)
     }
 
     /// Applies `edits` to any buffer as one undo step, moving everything that tracks its
@@ -334,42 +361,76 @@ impl Editor {
         buffer: BufferId,
         edits: Vec<Edit>,
     ) -> Option<ChangeSet> {
-        let transaction = Transaction::new(edits);
-        if transaction.is_noop() {
-            return None;
+        self.apply_transactions(
+            buffer,
+            vec![Transaction::new(edits)],
+            crate::core::text::Bias::Left,
+        )
+        .pop()
+    }
+
+    /// Applies `transactions` in turn to any buffer as one undo step of its own, moving
+    /// everything that tracks its positions, and the cursor with `bias`; returns their
+    /// changes. Each must fit the text the ones before leave: one that does not, and those
+    /// after it, are not applied.
+    pub(super) fn apply_transactions(
+        &mut self,
+        buffer: BufferId,
+        transactions: Vec<Transaction>,
+        bias: crate::core::text::Bias,
+    ) -> Vec<ChangeSet> {
+        let transactions: Vec<Transaction> =
+            transactions.into_iter().filter(|t| !t.is_noop()).collect();
+        if transactions.is_empty() {
+            return Vec::new();
         }
         let current = buffer == self.window.buffer();
         let levels = self
             .options
             .number(OptionId::UndoLevels, self.option_context());
         let now = self.clock.now();
-        let buf = self.buffers.get_mut(buffer)?;
-        transaction.validate(buf.text()).ok()?;
-        let cursor = if current {
+        let Some(buf) = self.buffers.get_mut(buffer) else {
+            return Vec::new();
+        };
+        let mut cursor = if current {
             self.window.cursor()
         } else {
             buf.last_cursor().unwrap_or_default()
         };
-        // Edits of the server's start a step of their own.
+        // Edits of the server's are a step of their own.
         buf.undo_tree_mut().commit(levels);
-        let change = buf.apply(&transaction).ok()?;
-        buf.undo_tree_mut().record(&change, cursor, now);
-        buf.undo_tree_mut().commit(levels);
-        self.after_change(buffer, &change, true);
-        if current {
-            let moved = change.map_position(cursor, crate::core::text::Bias::Left);
-            let clamped = self.text().map_or(moved, |t| {
-                let line = moved.line.min(t.last_line());
+        let mut changes = Vec::new();
+        for transaction in transactions {
+            let Some(buf) = self.buffers.get_mut(buffer) else {
+                break;
+            };
+            if transaction.validate(buf.text()).is_err() {
+                break;
+            }
+            let Ok(change) = buf.apply(&transaction) else {
+                break;
+            };
+            buf.undo_tree_mut().record(&change, cursor, now);
+            self.after_change(buffer, &change, true);
+            cursor = change.map_position(cursor, bias);
+            changes.push(change);
+        }
+        if let Some(buf) = self.buffers.get_mut(buffer) {
+            buf.undo_tree_mut().commit(levels);
+        }
+        if current && !changes.is_empty() {
+            let clamped = self.text().map_or(cursor, |t| {
+                let line = cursor.line.min(t.last_line());
                 let len = t.line_len(line).unwrap_or(0);
                 Position::new(
                     line,
-                    crate::core::text::ByteCol::new(moved.col.get().min(len)),
+                    crate::core::text::ByteCol::new(cursor.col.get().min(len)),
                 )
             });
             self.set_cursor_position(clamped);
         }
         self.redraw = true;
-        Some(change)
+        changes
     }
 
     fn edit_refused(&mut self, origin: &EditOrigin, reason: &str) {
@@ -955,8 +1016,14 @@ impl Editor {
             encoding: waiting.encoding,
         };
         self.write_buffer(&spec);
-        if self.in_frame() && !self.writing() {
-            self.resume_commands();
+        // The write started, or was refused with a message: either way nothing waits now.
+        self.format_write = None;
+        if !self.writing() {
+            // Refused: as when a write of `:wa` cannot start, the rest is not written.
+            self.write_queue = None;
+            if self.in_frame() {
+                self.resume_commands();
+            }
         }
     }
 }

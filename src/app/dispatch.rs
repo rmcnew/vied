@@ -34,14 +34,16 @@ use crate::persist::{PersistRequest, RecoveryRegistry};
 use crate::picker::PickerRequest;
 
 /// Keeps a copy of an approved project configuration in the state directory's `trust/`,
-/// named by its hash, private to the user (design §17.1): `:Trust` will show what changed
-/// since it was approved.
+/// named by its hash, private to the user (design §17.1), for the `:Trust` configuration
+/// diff that comes with diff mode (plan A7). A symbolic link, or anything but a file of the
+/// user's, in its place is left alone and reported.
 fn keep_approved_copy(
     store: &crate::persist::StateStore,
     approved: &crate::core::trust::ProjectConfigFile,
 ) -> std::io::Result<()> {
+    use rustix::fs::{Mode, OFlags};
     use std::io::Write as _;
-    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
     let state_file = store.path();
     let dir = state_file
         .parent()
@@ -55,12 +57,21 @@ fn keep_approved_copy(
     if !approved.hash.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(std::io::Error::other("the hash is not hex"));
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(dir.join(format!("{}.toml", approved.hash)))?;
+    // Not following a link, nor waiting for a reader of a FIFO; truncated only once it is
+    // known to be the user's own file.
+    let fd = rustix::fs::open(
+        dir.join(format!("{}.toml", approved.hash)),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let mut file = std::fs::File::from(fd);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err(std::io::Error::other(
+            "the approved copy's place holds something else",
+        ));
+    }
+    file.set_len(0)?;
     file.write_all(approved.text.as_bytes())
 }
 
@@ -157,6 +168,9 @@ pub struct Dispatcher {
     lsp: Option<crate::lsp::LspService>,
     /// The state file, for writes before exit (trust decisions).
     state: Option<crate::persist::StateStore>,
+    /// The latest write of the state file. Each write waits for the one before, so that
+    /// they reach the file in the order they were made.
+    state_write: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Dispatcher {
@@ -180,6 +194,7 @@ impl Dispatcher {
             picker: None,
             lsp: None,
             state: None,
+            state_write: None,
         }
     }
 
@@ -332,6 +347,14 @@ impl Dispatcher {
         }
         self.backlog.push_back(request);
         let _ = self.flush_backlog();
+    }
+
+    /// Waits for the state file's writes to finish, so that the last write at exit comes
+    /// after them.
+    pub async fn finish_state_writes(&mut self) {
+        if let Some(write) = self.state_write.take() {
+            let _ = write.await;
+        }
     }
 
     /// Writes the state file with `store` when the core asks to.
@@ -780,16 +803,27 @@ impl Dispatcher {
                 approved,
             } => {
                 if let Some(store) = self.state.clone() {
-                    // Written in the background; the write at exit merges again.
-                    drop(tokio::task::spawn_blocking(move || {
-                        if let Err(error) = store.save(&state, limit) {
-                            tracing::warn!(%error, "the state file was not written");
+                    // Written in the background, after the writes before; the write at exit
+                    // waits for them and merges again.
+                    let before = self.state_write.take();
+                    self.state_write = Some(tokio::spawn(async move {
+                        if let Some(before) = before {
+                            let _ = before.await;
                         }
-                        if let Some(approved) = approved
-                            && let Err(error) = keep_approved_copy(&store, &approved)
-                        {
-                            tracing::warn!(%error, "the approved project configuration was not kept");
-                        }
+                        let write = tokio::task::spawn_blocking(move || {
+                            if let Err(error) = store.save(&state, limit) {
+                                tracing::warn!(%error, "the state file was not written");
+                            }
+                            if let Some(approved) = approved
+                                && let Err(error) = keep_approved_copy(&store, &approved)
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    "the approved project configuration was not kept"
+                                );
+                            }
+                        });
+                        let _ = write.await;
                     }));
                 }
                 None
@@ -854,6 +888,80 @@ mod tests {
             ..approved
         };
         assert!(keep_approved_copy(&store, &bad).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_approved_copy_is_not_written_through_a_symbolic_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = crate::persist::StateStore::new(dir.path());
+        std::fs::create_dir(dir.path().join("trust"))?;
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, "kept")?;
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join("trust/abc.toml"))?;
+        let approved = crate::core::trust::ProjectConfigFile {
+            root: EnvPath::new("/p")?,
+            path: EnvPath::new("/p/.vied/config.toml")?,
+            text: "[editor]\n".into(),
+            hash: "abc".into(),
+            commands: Vec::new(),
+        };
+        assert!(keep_approved_copy(&store, &approved).is_err());
+        assert_eq!(std::fs::read_to_string(&elsewhere)?, "kept");
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn state_writes_reach_the_file_in_the_order_they_were_made()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Decisions in one second tie, and the later write wins a tie: written out of order,
+        // an earlier decision would replace a later one.
+        let dir = tempfile::tempdir()?;
+        let store = crate::persist::StateStore::new(dir.path());
+        let (tx, _rx) = mpsc::channel(1);
+        let mut dispatcher = Dispatcher::new(tx).with_state(store.clone());
+        // Another instance holds the lock while the writes are made, so that writes not kept
+        // in order would all wait for it and race when it is let go.
+        let other = std::fs::File::create(dir.path().join(crate::persist::STATE_LOCK))?;
+        other.lock()?;
+        let decision = |i: usize| {
+            if i.is_multiple_of(2) {
+                crate::core::trust::TrustDecision::Trusted
+            } else {
+                crate::core::trust::TrustDecision::Revoked
+            }
+        };
+        let last = 41;
+        for i in 0..=last {
+            let state = crate::core::state::SavedState {
+                trust: vec![crate::core::trust::SavedTrust {
+                    env: "local".into(),
+                    root: "file:///p".into(),
+                    decision: decision(i),
+                    config_hash: None,
+                    time: 100,
+                }],
+                ..crate::core::state::SavedState::default()
+            };
+            let mut feedback = Vec::new();
+            let _ = dispatcher.dispatch(
+                Effect::SaveState {
+                    state: Box::new(state),
+                    limit: 100,
+                    approved: None,
+                },
+                &mut feedback,
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        other.unlock()?;
+        tokio::time::timeout(Duration::from_secs(30), dispatcher.finish_state_writes()).await?;
+        let loaded = store.load(100);
+        assert_eq!(
+            loaded.state.trust.first().map(|t| t.decision),
+            Some(decision(last))
+        );
         Ok(())
     }
     use crate::core::location::{EnvPath, Location};

@@ -16,7 +16,9 @@ use crate::env::EnvHandle;
 /// Directories inside a project that no workspace edit may touch.
 const PROTECTED: &[&[u8]] = &[b".git", b".vied", b".devcontainer"];
 
-/// The documents an edit touches, or why it is rejected before any path is looked at.
+/// The documents an edit touches, or why it is rejected before any path is looked at. Both
+/// `changes` and `documentChanges` are checked, although the editor applies only the second
+/// when both are given: whatever a server sends must stay in the project.
 fn documents(edit: &WorkspaceEdit) -> Result<Vec<&Uri>, String> {
     let mut uris: Vec<&Uri> = edit.changes.iter().flat_map(|c| c.keys()).collect();
     match &edit.document_changes {
@@ -53,15 +55,18 @@ fn under<'a>(root: &EnvPath, path: &'a EnvPath) -> Option<&'a [u8]> {
     }
 }
 
-/// Checks one path: under the root and in no protected directory.
+/// Checks one path: under the root and in no protected directory. The names are compared
+/// without regard to ASCII case, because on a case-insensitive file system (macOS, or a
+/// container's mount of one) `.GIT` is `.git`.
 fn check(root: &EnvPath, path: &EnvPath) -> Result<(), String> {
     let Some(rest) = under(root, path) else {
         return Err(format!("{path} is outside the project {root}"));
     };
-    if rest
-        .split(|&b| b == b'/')
-        .any(|component| PROTECTED.contains(&component))
-    {
+    if rest.split(|&b| b == b'/').any(|component| {
+        PROTECTED
+            .iter()
+            .any(|protected| component.eq_ignore_ascii_case(protected))
+    }) {
         return Err(format!("{path} is in a protected directory of the project"));
     }
     Ok(())
@@ -128,6 +133,10 @@ mod tests {
         memory.add_file(&path("/p/src/a.rs"), "");
         memory.add_file(&path("/p/.git/hooks/pre-commit"), "");
         memory.add_file(&path("/p/.vied/config.toml"), "");
+        // On a case-insensitive file system these are the protected directories.
+        memory.add_file(&path("/p/.GIT/hooks/pre-commit"), "");
+        memory.add_file(&path("/p/.Vied/config.toml"), "");
+        memory.add_file(&path("/p/.DevContainer/devcontainer.json"), "");
         memory.add_file(&path("/home/u/.bashrc"), "");
         memory.add_symlink(&path("/p/src/link.rs"), b"/home/u/.bashrc");
         memory.add_symlink(&path("/p/hooks"), b"/p/.git/hooks");
@@ -150,6 +159,10 @@ mod tests {
             "/home/u/.bashrc",
             "/p/.git/hooks/pre-commit",
             "/p/.vied/config.toml",
+            // Review M5 H-2: whatever the case of the protected names.
+            "/p/.GIT/hooks/pre-commit",
+            "/p/.Vied/config.toml",
+            "/p/.DevContainer/devcontainer.json",
             // Symbolic links inside the project that lead out of it or into `.git/`.
             "/p/src/link.rs",
             "/p/hooks/pre-commit",

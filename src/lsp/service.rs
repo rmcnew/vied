@@ -187,6 +187,9 @@ struct Server {
     /// The files it asked to be told about, and the watch that does (local projects).
     patterns: super::watch::Patterns,
     watch: Option<super::watch::Watch>,
+    /// Asked to start while it stopped: it starts afresh, with this configuration, once the
+    /// process being stopped has exited.
+    start_after_stop: Option<Arc<ServerConfig>>,
 }
 
 impl Server {
@@ -210,6 +213,7 @@ impl Server {
             failure: None,
             patterns: super::watch::Patterns::default(),
             watch: None,
+            start_after_stop: None,
         }
     }
 
@@ -386,7 +390,10 @@ impl Manager {
             }
             LspCommand::Reply { key, id, result } => {
                 if let Some(server) = self.servers.get(&key) {
-                    let result = result.map_err(|message| ResponseError { code: 0, message });
+                    let result = result.map_err(|message| ResponseError {
+                        message,
+                        ..ResponseError::default()
+                    });
                     server.write(&Message::Response {
                         id: Some(id),
                         result,
@@ -419,7 +426,13 @@ impl Manager {
                 return;
             }
             Phase::Spawning | Phase::Initializing => return,
-            Phase::Stopping | Phase::Down => {}
+            Phase::Stopping => {
+                // The process being stopped still has its requests and watches: the new one
+                // starts from nothing once it is gone.
+                server.start_after_stop = Some(config);
+                return;
+            }
+            Phase::Down => {}
         }
         server.config = config;
         server.crashes.clear();
@@ -619,7 +632,8 @@ impl Manager {
                     let _ = kill.send(());
                 }
             }
-            Phase::Stopping => {}
+            // A start asked for meanwhile is called off.
+            Phase::Stopping => server.start_after_stop = None,
             Phase::Down => {
                 self.servers.remove(&key);
                 self.emit(LspEvent::Stopped { key }).await;
@@ -830,8 +844,15 @@ impl Manager {
             }
         }
         if phase == Phase::Stopping {
-            self.servers.remove(&key);
-            self.emit(LspEvent::Stopped { key }).await;
+            let again = self
+                .servers
+                .remove(&key)
+                .and_then(|mut s| s.start_after_stop.take());
+            self.emit(LspEvent::Stopped { key: key.clone() }).await;
+            if let Some(config) = again {
+                self.servers.insert(key.clone(), Server::new(config));
+                self.spawn(&key);
+            }
             return;
         }
         if phase != Phase::Running {
@@ -986,36 +1007,11 @@ impl Manager {
             let result = match result {
                 Ok(value) => request.parse_response(value),
                 Err(e) if e.code == REQUEST_CANCELLED => Err("cancelled".to_string()),
-                Err(e) => Err(e.message),
+                Err(e) => Err(e.detail()),
             };
-            let result = match (result, envs.resolve(key.env)) {
-                // A code action whose edit leaves the project is left out of the list.
-                (Ok(ClientResponse::CodeActions(actions)), Some(env)) => {
-                    let mut kept = Vec::with_capacity(actions.len());
-                    for action in actions {
-                        let allowed = match &action {
-                            lsp_types::CodeActionOrCommand::CodeAction(a) => match &a.edit {
-                                Some(edit) => confine(&env, &key.root, edit).await.is_ok(),
-                                None => true,
-                            },
-                            lsp_types::CodeActionOrCommand::Command(_) => true,
-                        };
-                        if allowed {
-                            kept.push(action);
-                        } else {
-                            tracing::info!(server = %key.name, "left out a code action whose edit leaves the project");
-                        }
-                    }
-                    Ok(ClientResponse::CodeActions(kept))
-                }
-                (Ok(response), Some(env)) => match edit_of(&response) {
-                    Some(edit) => match confine(&env, &key.root, edit).await {
-                        Ok(()) => Ok(response),
-                        Err(reason) => Err(format!("vied rejected the edit: {reason}")),
-                    },
-                    None => Ok(response),
-                },
-                (result, _) => result,
+            let result = match result {
+                Ok(response) => confine_response(envs.as_ref(), &key, response).await,
+                Err(error) => Err(error),
             };
             let event = LspEvent::Response { key, id, result };
             let _ = out.send(ServiceMessage::Lsp(Box::new(event))).await;
@@ -1087,6 +1083,7 @@ impl Manager {
                         server.write(&reply(Err(ResponseError {
                             code: INVALID_PARAMS,
                             message: e.to_string(),
+                            data: None,
                         })));
                     }
                 }
@@ -1115,6 +1112,7 @@ impl Manager {
                         server.write(&reply(Err(ResponseError {
                             code: INVALID_PARAMS,
                             message: e.to_string(),
+                            data: None,
                         })));
                     }
                 }
@@ -1123,6 +1121,7 @@ impl Manager {
                 server.write(&reply(Err(ResponseError {
                     code: METHOD_NOT_FOUND,
                     message: format!("vied does not handle {method}"),
+                    data: None,
                 })));
             }
         }
@@ -1311,6 +1310,54 @@ impl Manager {
 }
 
 /// The workspace edit a response carries, which must be confined before the core sees it.
+/// Confines the edits a response carries to the server's project (design G20): a list of
+/// code actions loses those whose edits leave it, and any other edit that leaves it fails the
+/// request. An edit that cannot be checked, because the environment is gone, counts as one
+/// that leaves.
+async fn confine_response(
+    envs: &dyn EnvResolver,
+    key: &ServerKey,
+    response: ClientResponse,
+) -> Result<ClientResponse, String> {
+    let env = envs.resolve(key.env);
+    match response {
+        ClientResponse::CodeActions(actions) => {
+            let mut kept = Vec::with_capacity(actions.len());
+            for action in actions {
+                let allowed = match &action {
+                    lsp_types::CodeActionOrCommand::CodeAction(lsp_types::CodeAction {
+                        edit: Some(edit),
+                        ..
+                    }) => match &env {
+                        Some(env) => confine(env, &key.root, edit).await.is_ok(),
+                        None => false,
+                    },
+                    _ => true,
+                };
+                if allowed {
+                    kept.push(action);
+                } else {
+                    tracing::info!(server = %key.name, "left out a code action whose edit leaves the project");
+                }
+            }
+            Ok(ClientResponse::CodeActions(kept))
+        }
+        response => {
+            let Some(edit) = edit_of(&response) else {
+                return Ok(response);
+            };
+            let checked = match &env {
+                Some(env) => confine(env, &key.root, edit).await,
+                None => Err("its environment is not available".to_string()),
+            };
+            match checked {
+                Ok(()) => Ok(response),
+                Err(reason) => Err(format!("vied rejected the edit: {reason}")),
+            }
+        }
+    }
+}
+
 fn edit_of(response: &ClientResponse) -> Option<&lsp_types::WorkspaceEdit> {
     match response {
         ClientResponse::Edit(edit) => edit.as_ref(),

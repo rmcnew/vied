@@ -341,7 +341,8 @@ impl Editor {
             self.error("vied: a file is being written; try again");
             return;
         }
-        if self.format_before_write(spec) {
+        if self.writing() {
+            self.error("vied: a buffer is being formatted before it is written; try again");
             return;
         }
         let WriteSpec {
@@ -428,6 +429,11 @@ impl Editor {
             ));
             return;
         };
+        // Formatting changes the buffer, so it comes only once nothing above refuses the
+        // write; the write comes back here when the formatting is over.
+        if self.format_before_write(spec) {
+            return;
+        }
         let renaming = !had_name || rename;
         if (renaming || !own_file)
             && let Some(other) = self.buffer_named(&target, buffer)
@@ -582,7 +588,7 @@ impl Editor {
             rename: false,
             encoding: None,
         });
-        if self.pending_write.is_none() {
+        if !self.writing() {
             // The write could not start; the rest is not written either.
             self.write_queue = None;
         }

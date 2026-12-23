@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::position::{PositionEncoding, from_lsp_clamped};
+use super::protocol::ServerKey;
 use crate::core::text::{Bias, ChangeSet, LineIdx, Position, Text};
 
 /// How serious a diagnostic is.
@@ -123,17 +124,18 @@ pub enum Report {
     Pulled,
 }
 
-/// The diagnostics of one buffer, from each server that reported some.
+/// The diagnostics of one buffer, from each server that reported some. Servers of one name
+/// for other project roots are other servers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BufferDiagnostics {
-    by_server: BTreeMap<(String, Report), Vec<Diagnostic>>,
+    by_server: BTreeMap<(ServerKey, Report), Vec<Diagnostic>>,
 }
 
 impl BufferDiagnostics {
     /// Replaces what `server` reported in this way.
-    pub fn set(&mut self, server: &str, report: Report, mut diagnostics: Vec<Diagnostic>) {
+    pub fn set(&mut self, server: &ServerKey, report: Report, mut diagnostics: Vec<Diagnostic>) {
         diagnostics.sort_by_key(|d| (d.start, d.severity));
-        let key = (server.to_string(), report);
+        let key = (server.clone(), report);
         if diagnostics.is_empty() {
             self.by_server.remove(&key);
         } else {
@@ -142,8 +144,8 @@ impl BufferDiagnostics {
     }
 
     /// Forgets everything `server` reported.
-    pub fn clear(&mut self, server: &str) {
-        self.by_server.retain(|(name, _), _| name != server);
+    pub fn clear(&mut self, server: &ServerKey) {
+        self.by_server.retain(|(key, _), _| key != server);
     }
 
     /// Returns `true` if no server reported anything.
@@ -254,11 +256,24 @@ mod tests {
         }
     }
 
+    /// A server named `name` for the project at `/p`.
+    fn server(name: &str) -> ServerKey {
+        ServerKey {
+            env: crate::core::location::EnvId::Local,
+            name: name.into(),
+            root: crate::core::location::EnvPath::new("/p").expect("absolute"),
+        }
+    }
+
     #[test]
     fn diagnostics_move_with_the_text() {
         let mut text = Text::from("ab\ncd\n");
         let mut all = BufferDiagnostics::default();
-        all.set("s", Report::Pushed, vec![diag(1, 1, Severity::Error)]);
+        all.set(
+            &server("s"),
+            Report::Pushed,
+            vec![diag(1, 1, Severity::Error)],
+        );
         let change = text
             .apply(&Transaction::single(Edit::insert(ByteIdx::new(0), "x\n")))
             .expect("applies");
@@ -269,8 +284,16 @@ mod tests {
     #[test]
     fn next_and_previous_go_round() {
         let mut all = BufferDiagnostics::default();
-        all.set("a", Report::Pushed, vec![diag(3, 0, Severity::Warning)]);
-        all.set("b", Report::Pushed, vec![diag(1, 2, Severity::Error)]);
+        all.set(
+            &server("a"),
+            Report::Pushed,
+            vec![diag(3, 0, Severity::Warning)],
+        );
+        all.set(
+            &server("b"),
+            Report::Pushed,
+            vec![diag(1, 2, Severity::Error)],
+        );
         assert_eq!(all.next_after(pos(0, 0)).map(|d| d.start), Some(pos(1, 2)));
         assert_eq!(all.next_after(pos(1, 2)).map(|d| d.start), Some(pos(3, 0)));
         assert_eq!(all.next_after(pos(9, 0)).map(|d| d.start), Some(pos(1, 2)));
@@ -280,23 +303,53 @@ mod tests {
         );
         assert_eq!(all.counts(), [1, 1, 0, 0]);
         assert_eq!(all.worst_on(LineIdx::new(1)), Some(Severity::Error));
-        all.clear("b");
+        all.clear(&server("b"));
         assert_eq!(all.counts(), [0, 1, 0, 0]);
-        all.set("a", Report::Pushed, Vec::new());
+        all.set(&server("a"), Report::Pushed, Vec::new());
         assert!(all.is_empty());
     }
 
     #[test]
     fn pushed_and_pulled_diagnostics_of_a_server_are_kept_apart() {
         let mut all = BufferDiagnostics::default();
-        all.set("ra", Report::Pushed, vec![diag(0, 0, Severity::Warning)]);
-        all.set("ra", Report::Pulled, vec![diag(1, 0, Severity::Error)]);
+        all.set(
+            &server("ra"),
+            Report::Pushed,
+            vec![diag(0, 0, Severity::Warning)],
+        );
+        all.set(
+            &server("ra"),
+            Report::Pulled,
+            vec![diag(1, 0, Severity::Error)],
+        );
         assert_eq!(all.counts(), [1, 1, 0, 0]);
-        all.set("ra", Report::Pulled, Vec::new());
+        all.set(&server("ra"), Report::Pulled, Vec::new());
         assert_eq!(all.counts(), [0, 1, 0, 0], "the pushed ones stay");
-        all.set("ra", Report::Pulled, vec![diag(1, 0, Severity::Error)]);
-        all.clear("ra");
+        all.set(
+            &server("ra"),
+            Report::Pulled,
+            vec![diag(1, 0, Severity::Error)],
+        );
+        all.clear(&server("ra"));
         assert!(all.is_empty(), "clearing a server clears both");
+    }
+
+    #[test]
+    fn servers_of_one_name_for_other_roots_are_kept_apart() {
+        let mut all = BufferDiagnostics::default();
+        let other = ServerKey {
+            root: crate::core::location::EnvPath::new("/q").expect("absolute"),
+            ..server("ra")
+        };
+        all.set(
+            &server("ra"),
+            Report::Pushed,
+            vec![diag(0, 0, Severity::Warning)],
+        );
+        all.set(&other, Report::Pushed, vec![diag(1, 0, Severity::Error)]);
+        assert_eq!(all.counts(), [1, 1, 0, 0], "neither replaces the other");
+        all.clear(&other);
+        assert_eq!(all.counts(), [0, 1, 0, 0], "clearing one keeps the other's");
     }
 
     #[test]
