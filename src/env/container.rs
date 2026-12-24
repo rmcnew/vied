@@ -2045,8 +2045,11 @@ esac
         // `/etc/hosts`) cannot be renamed over, so the container writes it in place.
         use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let mounted = dir.path().join("settings");
-        let backups = dir.path().join("backups");
+        // The mount's destination is the canonical path the write resolves to: on macOS the
+        // temporary directory is under `/var`, a link to `/private/var`.
+        let root = dir.path().canonicalize().expect("canonical");
+        let mounted = root.join("settings");
+        let backups = root.join("backups");
         std::fs::write(&mounted, "old").expect("write");
         std::fs::create_dir(&backups).expect("mkdir");
         let json = serde_json::json!([{

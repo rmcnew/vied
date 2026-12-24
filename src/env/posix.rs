@@ -331,9 +331,14 @@ mod tests {
     #[tokio::test]
     async fn shell_builtins_and_keywords_are_not_programs() {
         // Review M7 M-3: `command -v` found them, so the wrapper reported a start and then
-        // `exec` failed.
+        // `exec` failed. The lookup gets a `PATH` of its own, because some systems install
+        // regular builtins as programs too, as POSIX allows (macOS has `/usr/bin/cd`).
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().expect("tempdir");
+        let path = bin.path().to_string_lossy().into_owned();
+        let in_bin = |name: &str| CommandSpec::new(name).env("PATH", &path);
         for name in ["cd", "if", "export", "vied_no_such_builtin"] {
-            let (marker, _, code) = run(&wrapped(&CommandSpec::new(name)).expect("wraps")).await;
+            let (marker, _, code) = run(&wrapped(&in_bin(name)).expect("wraps")).await;
             assert_eq!(
                 marker.map_err(|e| e.kind()),
                 Err(EnvErrorKind::NotFound),
@@ -342,6 +347,12 @@ mod tests {
             assert_eq!(code, Some(127));
         }
         // A program that is a builtin too is found on `PATH`, where `exec` finds it.
+        let cd = bin.path().join("cd");
+        std::fs::write(&cd, "#!/bin/sh\nexit 0\n").expect("write");
+        std::fs::set_permissions(&cd, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let (marker, _, code) = run(&wrapped(&in_bin("cd")).expect("wraps")).await;
+        assert!(marker.expect("starts").is_some());
+        assert_eq!(code, Some(0));
         let (marker, _, code) = run(&wrapped(&CommandSpec::new("true")).expect("wraps")).await;
         assert!(marker.expect("starts").is_some());
         assert_eq!(code, Some(0));
@@ -377,19 +388,29 @@ mod tests {
 
     #[tokio::test]
     async fn the_program_lookup_finds_only_executable_files() {
-        let found = |program: &'static str| async move {
-            tokio::process::Command::new("sh")
-                .args(["-c", FIND_PROGRAM, "sh", program])
-                .status()
-                .await
-                .expect("runs")
-                .success()
+        use std::os::unix::fs::PermissionsExt;
+        // `PATH` is this test's own where it matters, because some systems install regular
+        // builtins as programs too (macOS has `/usr/bin/cd`).
+        let found = |program: &str, path: Option<&std::path::Path>| {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.args(["-c", FIND_PROGRAM, "sh", program]);
+            if let Some(path) = path {
+                command.env("PATH", path);
+            }
+            async move { command.status().await.expect("runs").success() }
         };
-        assert!(found("sh").await);
-        assert!(found("/bin/sh").await);
-        assert!(!found("cd").await);
-        assert!(!found("vied-no-such-program").await);
-        assert!(!found("/").await);
+        assert!(found("sh", None).await);
+        assert!(found("/bin/sh", None).await);
+        assert!(!found("vied-no-such-program", None).await);
+        assert!(!found("/", None).await);
+        let bin = tempfile::tempdir().expect("tempdir");
+        let program = bin.path().join("program");
+        std::fs::write(&program, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::fs::write(bin.path().join("plain"), "#!/bin/sh\n").expect("write");
+        assert!(found("program", Some(bin.path())).await);
+        assert!(!found("plain", Some(bin.path())).await);
+        assert!(!found("cd", Some(bin.path())).await);
     }
 
     #[tokio::test]
