@@ -116,6 +116,10 @@ vied has default mappings of its own, in Normal mode, which `:map` lists with th
 | `<Leader>r` | [`:Pick recent`](#:Pick) |
 | `<Leader>/` | [`:Pick grep`](#:Pick) |
 | `<Leader>:` | [`:Pick commands`](#:Pick) |
+| `<Leader>hp` | [`:Git hunk preview`](#:Git-hunk-preview) |
+| `<Leader>hr` | [`:Git hunk reset`](#:Git-hunk-reset) |
+| `<Leader>hb` | [`:Git blame`](#:Git-blame) |
+| `<Leader>hd` | [`:Git diff`](#:Git-diff) |
 
 A mapping of the same keys takes the place of a default one, and `:mapclear` removes them
 too. `:Config reload` makes them again with the new leader, except for keys another mapping
@@ -152,6 +156,10 @@ The sections are `normal`, `visual` (Visual and Select), `select`, `operator`, `
 | `picker.grep` | [`:Pick grep`](#:Pick) |
 | `picker.commands` | [`:Pick commands`](#:Pick) |
 | `picker.help` | [`:Pick help`](#:Pick) |
+| `git.hunk_preview` | [`:Git hunk preview`](#:Git-hunk-preview) |
+| `git.hunk_reset` | [`:Git hunk reset`](#:Git-hunk-reset) |
+| `git.blame` | [`:Git blame`](#:Git-blame) |
+| `git.diff` | [`:Git diff`](#:Git-diff) |
 
 An action is listed as `<Action:name>`. Each entry is checked on its own; a wrong one is
 reported with its file, line, and key, and the others still apply. `:Config reload` replaces

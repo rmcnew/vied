@@ -865,7 +865,7 @@ fn final_snapshot_on(signal: &str, answer: &str) -> Result<(String, Vied), Box<d
     let mut vied = Vied::start(home, &["s.txt"], false)?;
     vied.wait_for("E325: ATTENTION")?;
     vied.wait_for("It holds every edit.")?;
-    vied.wait_for("[O]pen without recovering, (R)ecover, (D)elete it:")?;
+    vied.wait_for("[O]pen without recovering, (R)ecover, (D)elete it, (S)how differences:")?;
     vied.type_keys(answer)?;
     Ok((dir.join("s.txt").display().to_string(), vied))
 }

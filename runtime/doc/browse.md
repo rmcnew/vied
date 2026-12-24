@@ -51,6 +51,10 @@ takes an entry back, and the entries of an ignored directory are ignored too. On
 `.gitignore` files of the root and the directories below it are read, through the same
 environment as the files, so that the rules work wherever the files are.
 
+In a trusted project's Git repository, each changed file has its status letter after its
+name, and each directory holding changed files has `•` (`U` when one has conflicts); see
+[git-status](#).
+
 The tree is a buffer named `[Tree]`, which cannot be changed ("E21"): motions, searches, and
 the mouse work in it as in any buffer.
 

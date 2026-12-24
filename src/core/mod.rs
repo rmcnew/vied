@@ -6,10 +6,12 @@
 
 pub mod buffer;
 pub mod clock;
+pub mod diff;
 pub mod edit;
 pub mod editor;
 pub mod event;
 pub mod ex;
+pub mod git;
 pub mod help;
 pub mod keymap;
 pub mod layout;

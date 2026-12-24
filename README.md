@@ -19,7 +19,10 @@ Language Server Protocol client: in a project you trust (`:Trust`), the servers 
 language (rust-analyzer, clangd, gopls, and others) report diagnostics and give hover
 information, go-to definition, references, symbols, completion, rename, code actions, and
 formatting, with Neovim's default keys; a trusted project's `.vied/config.toml` applies over
-your configuration. The rest of the planned features are described in the
+your configuration. It has Vim's diff mode (`vied -d`, `:diffsplit`, `]c`, `do`, `dp`), and in
+a trusted project's Git repository shows the branch, the status of files in the tree, and
+signs for the lines changed since the index, with `]h`, `:Git hunk preview`, `:Git hunk
+reset`, `:Git blame`, and `:Git diff`. The rest of the planned features are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
@@ -34,6 +37,7 @@ vied [OPTIONS] [FILE]...
 | `-b` | Binary: read and write every file byte for byte (as `vim -b`) |
 | `-r` | Recovery: list the recovery data and exit; with files, recover the first (as `vim -r`) |
 | `-o[N]`, `-O[N]`, `-p[N]` | Open a window for each file, stacked or side by side, or a tab page for each (`N` of them if given) |
+| `-d` | Diff mode: compare two to four files side by side (stacked with `-o`), as `vimdiff` |
 | `+{command}` | Run an ex command once the first file has been read; `+` alone goes to the last line, `+N` to line N (at most ten) |
 | `--clean` | Start without reading the configuration file or the saved history, and save no history |
 | `--log-level LEVEL` | Log level: `error`, `warn`, `info`, `debug`, or `trace` |
@@ -130,9 +134,13 @@ than four times `[files] max_file_size_mib` is reported instead of read.
   output is read with Perl-syntax error formats set in the configuration, not with
   `errorformat`, and the formats read only the first 64 KiB of each line. `:cdo` stops at a
   file that cannot be read instead of running its command in an empty buffer.
-- vied has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree, and
-  `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker. A
-  mapping of the same keys replaces them.
+- vied has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree,
+  `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker, and
+  `<Leader>hp`, `<Leader>hr`, `<Leader>hb`, and `<Leader>hd` for Git. A mapping of the same
+  keys replaces them.
+- Diff mode compares with the histogram algorithm by default ('diffopt' has
+  `algorithm:histogram`); Vim's default is Myers. The patience and minimal algorithms,
+  `linematch:`, and `inline:word` are not available.
 - In a buffer with a running language server, `K`, `gd`, `gD`, `]d`, `[d`, `<C-w>d`, the
   `gr` keys (`grn`, `grr`, `gra`, `gri`, `grt`), `gO`, and `<C-s>` in Insert mode work as in
   Neovim; elsewhere `K`, `gd`, and `gD` keep Vim's meaning. vied asks before a project's

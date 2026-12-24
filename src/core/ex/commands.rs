@@ -87,6 +87,18 @@ pub enum CommandId {
     Delete,
     /// `:delmarks`.
     Delmarks,
+    /// `:diffget`.
+    DiffGet,
+    /// `:diffoff`.
+    DiffOff,
+    /// `:diffput`.
+    DiffPut,
+    /// `:diffsplit`.
+    DiffSplit,
+    /// `:diffthis`.
+    DiffThis,
+    /// `:diffupdate`.
+    DiffUpdate,
     /// `:earlier`.
     Earlier,
     /// `:edit`.
@@ -272,6 +284,8 @@ pub enum CommandId {
     Lsp,
     /// `:Trust`.
     Trust,
+    /// `:Git`.
+    Git,
     /// `:DebugPanic`, a test-only hook that panics on purpose.
     #[cfg(feature = "test-util")]
     DebugPanic,
@@ -574,6 +588,12 @@ const COMMANDS: &[CommandSpec] = &[
         RANGE | REGSTR | COUNT | TRLBAR | MODIFY,
     ),
     CommandSpec::new("delmarks", 4, C::Delmarks, BANG | EXTRA | TRLBAR),
+    CommandSpec::new("diffget", 5, C::DiffGet, RANGE | EXTRA | TRLBAR | MODIFY),
+    CommandSpec::new("diffoff", 5, C::DiffOff, BANG | TRLBAR),
+    CommandSpec::new("diffput", 6, C::DiffPut, RANGE | EXTRA | TRLBAR),
+    CommandSpec::new("diffsplit", 5, C::DiffSplit, EXTRA | FILE1 | TRLBAR),
+    CommandSpec::new("diffthis", 5, C::DiffThis, TRLBAR),
+    CommandSpec::new("diffupdate", 5, C::DiffUpdate, BANG | TRLBAR),
     CommandSpec::new("display", 2, C::Registers, EXTRA | NOTRLCOM | TRLBAR),
     CommandSpec::new("earlier", 2, C::Earlier, TRLBAR | EXTRA),
     CommandSpec::new("edit", 1, C::Edit, BANG | FILE1 | CMDARG | ARGOPT | TRLBAR),
@@ -849,6 +869,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("Job", 3, C::Job, EXTRA | TRLBAR),
     CommandSpec::new("Lsp", 3, C::Lsp, EXTRA | TRLBAR),
     CommandSpec::new("Trust", 5, C::Trust, EXTRA | TRLBAR),
+    CommandSpec::new("Git", 3, C::Git, EXTRA | TRLBAR),
     // The commands of Vim's matchparen plugin (`:help matchparen`).
     CommandSpec::new("DoMatchParen", 3, C::MatchParen(true), TRLBAR),
     CommandSpec::new("NoMatchParen", 3, C::MatchParen(false), TRLBAR),

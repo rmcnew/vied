@@ -219,7 +219,7 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 | B3 | M2.10 | A shell-quoting crate, such as `shlex` | Not in design §24.2 (G11); a small, well-tested function is the alternative. Approved in M2.10 with `shlex`. |
 | B4 | M3.0 | `nucleo`, `ignore`, and any grammar crate beyond design §9.2's list | Grammar crates for the design §9.2 languages are approved. Approved 2026-12-22 with `nucleo` 0.5, `ignore` 0.4, and `tree-sitter-gitcommit` under the WTFPL; `tree-sitter-containerfile` covers Dockerfiles, because `tree-sitter-dockerfile` needs tree-sitter 0.20. |
 | B5 | M5.0 | `lsp-types`, `async-lsp` | Approved 2026-12-23 with `lsp-types` 0.97 alone: the spike found `async-lsp` without message limits or bounded queues, and vied frames JSON-RPC itself (D19). |
-| B6 | M6.1 | `imara-diff` | |
+| B6 | M6.1 | `imara-diff` | Approved 2026-12-23: `imara-diff` 0.2 (Apache-2.0), default features off; it brings `hashbrown` and `memchr`. |
 | B7 | M7.3 | `zeroize` | Clears typed passwords and passphrases from memory (G23). |
 | — | M0 review | `rustix` (features `std`, `fs`) | Approved 2026-12-16 for `access(2)` (read-only detection). It was already in the tree through crossterm, at the same version. It also wraps `openat` with `O_NOFOLLOW` and `flock`, so B2 should check which of `nix`'s uses remain. |
 
@@ -272,7 +272,9 @@ budget, cached per revision), and G25. Decided on 2026-12-22 for M4: D30 and G7 
 `:grep` show their output in a window at the bottom and go to the first entry only if no key
 was typed meanwhile (a Vim deviation, see the M4 notes). Decided on 2026-12-23 for M5: D19 with
 vied's own transport over `lsp-types` (see the M5 notes), and A8, G12, G16, G20, G21, G29, and
-Q10 as proposed.
+Q10 as proposed. Decided on 2026-12-23 for M6, as proposed: D18 (the `git` program, in the
+buffer's environment, in trusted projects only) and D22 (`imara-diff`, histogram by default,
+a documented deviation from Vim's `myers`).
 
 ### 3.5 CI evolution
 
@@ -1724,7 +1726,7 @@ change it:
   the project is trusted (A12, M6.3), so opening a file never blocks on a question.
 - Project configuration (priority 3 in design §17.1), approved by its BLAKE3 hash, with a copy
   of the approved file in `$XDG_STATE_HOME/vied/trust/`. A changed file is ignored until the
-  user approves it again; until M6.5 the prompt shows the new file rather than a diff.
+  user approves it again; since M6.5 `:Trust` shows the changes from the approved copy.
 - Project configuration cannot set security-sensitive keys (G21): the persistence skip list,
   agent permission and review settings, the container engine and `devcontainer` path, `shell`,
   and the log level. Such keys are reported and ignored. Before asking, the trust prompt lists
@@ -1850,6 +1852,90 @@ renames undo per buffer.
 `git` CLI.
 
 **Before starting:** batch B6 approved; D18 and D22 confirmed.
+
+**Status:** done on 2026-12-23. Notes on the implementation, recorded in the design where they
+change it:
+
+- The spike (S8) compared `imara-diff` with Vim 9.1's internal diff (`vim -es`, 'diffopt'
+  set to vied's defaults), for each algorithm and ignore item: the fixture files in
+  `tests/diff/` give the same hunks, and of 2,700 diffs of generated texts, whose few short
+  lines repeat so that many diffs of the same size exist, 97 (3.6%) place a change
+  differently, mostly with the histogram algorithm; `tests/diff_vim.rs` keeps the comparison
+  and allows up to one in ten. 'diffopt'
+  defaults to `internal,filler,closeoff,algorithm:histogram` (D22); `algorithm:patience` and
+  `minimal`, `linematch:`, and `inline:word` are refused with a message.
+- Diff mode (M6.1, M6.2): `core::diff` compares two to four texts into aligned blocks, with
+  character changes inside changed lines for `DiffText`. Each tab page has one diff group;
+  the comparison runs in the diff worker (`app::diff`) 50 ms after the last change, the newest
+  request per group winning, and synchronously when a command needs it (`]c`, `do`, `:diffget`).
+  Filler lines are drawn above the line they precede (the window's `top_fill` counts those
+  above its top line, and `CTRL-E` and `CTRL-Y` step through them); unchanged lines more than
+  `context:` lines from a change collapse into one summary line, opened by `zo`, `zv`, or a
+  cursor that lands inside, and per tab page, not per window. 'scrollbind' binds vertical
+  scrolling only; 'cursorbind' moves the cursor to the corresponding line. `vied -d` takes 2
+  to 4 files. The editing cases in `tests/editing/diff.toml` run `]c`, `[c`, `do`, `dp`,
+  `:diffget`, `:diffput`, `:diffoff`, and `:diffsplit` in vied and in Vim on a second file
+  (`other`, `other_after`).
+- The Git service (M6.3, `crate::git`) runs `git` through `Environment::spawn` with
+  `GIT_OPTIONAL_LOCKS=0` (so that `git status` never rewrites the index it watches) and
+  `GIT_TERMINAL_PROMPT=0`, at most four at a time, each with a 10 s timeout; output is limited
+  (64 MiB for `status`, 1 MiB for `blame`, `max_file_size_mib` for an index version, whose
+  size `git cat-file -s` gives first; G28), and the first line of standard error, without
+  control characters, is the message. Repositories are found by looking for `.git` through
+  the environment, which runs nothing; `git` runs only once the project is trusted, and
+  `:Trust revoke` stops it (A12). Local repositories are watched through `notify` (the Git
+  directory, for `index` and `HEAD`); others, and those the watch fails for, are polled every
+  30 s, until M7 brings the remote environments. The `[git]` section (`enabled`, `signs`,
+  `blame`) applies at startup from the user configuration only.
+- Signs, hunks, and blame (M6.4): the index version of each file is compared with the buffer
+  in the diff worker 100 ms after the last change; signs `+`, `~`, `_` (lines deleted below),
+  and `‾` (deleted above the first line) come after diagnostics and before marks. `]h` and `[h`
+  do not wrap. `:Git hunk reset` is one undo step; `:Git blame` and the `[git] blame` option
+  (300 ms after the cursor stops, asked once per line and revision) send the buffer's text.
+  `:Git diff` opens the index version in a `DiffBase` buffer on the left. Conflict markers are
+  highlighted in files that `git status` reports with conflicts. The status line's `git`
+  component joins the default layout after `flags` and is left out before the mode in a
+  narrow window.
+- Diff integrations (M6.5): the recovery prompt's "Show differences" opens the recovered text
+  in a `DiffBase` buffer beside the file. `:Trust` shows a changed project configuration as its
+  changes from the approved copy (`trust/<hash>.toml`, read by the file service), as a unified
+  diff in the output view before the question, which is modal; without the copy it shows the
+  whole file, with why.
+- The code review (`code_reviews/m6-git-and-diff-mode.md`, 2026-12-24) led to these changes,
+  each with regression tests:
+  - `git` works on the repository found and no other: `CommandSpec::env_remove` (a new
+    environment API) keeps `git rev-parse --local-env-vars` and the author and committer
+    variables out of its environment, `GIT_CEILING_DIRECTORIES` stops it at the root's
+    parent, and opening refuses a repository whose top directory is not the root
+    (`GitError::OtherRepository`). Each `git` runs in a process group of its own.
+  - The index version is decoded in the buffer's encoding and line endings (an invalid one is
+    `GitError::Undecodable`), blame gets the buffer encoded as a write would store it, and
+    files are named to `git` by their canonical path in the repository, through symbolic
+    links, for the status, signs, blame, and `:Git diff`.
+  - The watch also covers `packed-refs`, `refs/`, and `reftable/` in the common directory and
+    ignores access events and lock files. The common directory is spelled without symbolic
+    links, as `git` spells the Git directory and as macOS reports the paths of the events;
+    found on macOS, whose temporary directory is under `/var`, a link to `/private/var`. Ignoring access events fixed a loop found while
+    testing: every `git status` opens `HEAD`, which reported a change, which asked for
+    another status. A polled repository reads index versions again when the index changes,
+    and the status refreshes (after a write, on focus, after a shell command) look again at
+    directories found outside every repository, for a `git init` since.
+  - A renamed buffer's signs start over; a `DiffBase` buffer is wiped out when its last window
+    closes, even with 'hidden', so `:Git diff` opens again; 'diffopt' `closeoff` ends diff
+    mode as `:diffoff` does; a fifth buffer gives E96 before `:Git diff` opens a window.
+  - Diff mode: the cursor line stays visible under filler taller than the window (Vim's
+    `check_topfill`), 'cursorbind' scrolls the other window by its own rows, the fold
+    commands use a fresh comparison and put the cursor on the collapsed region, editing or
+    moving along a collapsed region's first line expands it, 'hlsearch' skips collapsed
+    regions, and `icase` compares characters whose lowercase form is several characters (`İ`)
+    as it compares lines.
+  - `:Git blame` and the `[git] blame` option have request slots of their own; the approved
+    copy of a project configuration travels as `Text`, which leaves it out of debug output.
+  - Two findings were left as they are because vied already matches Vim 9.1 (checked with
+    Vim, and pinned by tests): `vied -d -o1 a b` opens one window (as `vim -d -o1` does), and
+    `:diffget` followed by `|` and another command, or inside a macro, is one undo step with
+    it (the editing cases `diffget_and_a_command_after_a_bar_are_one_undo_step` and
+    `a_macro_with_diffget_is_one_undo_step`).
 
 | Phase | Title | Size | Requires |
 |-------|-------|------|----------|
@@ -2401,3 +2487,6 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-22 | M4: shell commands inside `:g` and `:normal`, the "Press ENTER" prompt, and "shell returned N" changed to match Vim; updated the M2 note on shell commands. |
 | 2026-12-23 | M4: fixed the code review findings (`code_reviews/m4-quickfix-and-jobs.md`) and recorded the changes and two agreed Vim deviations in the M4 notes. |
 | 2026-12-23 | M5 implemented. Approved B5 with `lsp-types` alone and recorded D19 (own transport), A8, G12, G16, G20, G21, G29, and Q10 as decided (§3.3, §3.4); added implementation notes and the spike's results to M5, and the `lsp-servers` CI job (§3.5). |
+| 2026-12-23 | M6 implemented. Approved B6 (§3.3) and recorded D18 and D22 as decided (§3.4); added implementation notes and the spike's (S8) results to M6. |
+| 2026-12-24 | M6: fixed the code review findings (`code_reviews/m6-git-and-diff-mode.md`) and recorded the changes, and the two findings where vied already matches Vim, in the M6 notes. |
+| 2026-12-24 | M1.11: fixed two races in `LocalEnv`'s safe write, found through a flaky conformance test: a chunk still being written when an in-place write failed or was cancelled could land after the original was restored, and a write cancelled while its temporary file was being made left the file. |

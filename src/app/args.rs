@@ -25,7 +25,16 @@ pub enum ArgsError {
         /// The argument, with the bytes that are not UTF-8 replaced.
         argument: String,
     },
+    /// `-d` was given with fewer than two files or more than [`MAX_DIFF_FILES`].
+    #[error("-d compares 2 to {max} files, not {count}", max = MAX_DIFF_FILES)]
+    DiffFiles {
+        /// How many files were given.
+        count: usize,
+    },
 }
+
+/// The most files `-d` compares (Vim's limit of buffers in diff mode).
+pub const MAX_DIFF_FILES: usize = crate::core::diff::MAX_BUFFERS;
 
 /// vied: a terminal text editor with Vim key bindings.
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
@@ -62,6 +71,9 @@ pub struct Args {
     /// Open a tab page for each file (as `vim -p`); `-pN` opens N tab pages.
     #[arg(short = 'p', overrides_with_all = ["stacked", "side_by_side"])]
     pub tab_pages: bool,
+    /// Diff mode: compare two to four files side by side, or stacked with `-o` (as `vim -d`).
+    #[arg(short = 'd')]
+    pub diff: bool,
     /// The N of `-oN`, `-ON`, and `-pN`.
     #[arg(long = "window-count", value_name = "N", hide = true)]
     pub window_count: Option<usize>,
@@ -141,7 +153,8 @@ impl Args {
     pub fn arrangement(&self) -> Option<(Arrangement, Option<usize>)> {
         let arrangement = if self.stacked {
             Arrangement::Stacked
-        } else if self.side_by_side {
+        } else if self.side_by_side || self.diff {
+            // Diff mode shows its files in windows of one tab page.
             Arrangement::SideBySide
         } else if self.tab_pages {
             Arrangement::TabPages
@@ -149,6 +162,34 @@ impl Args {
             return None;
         };
         Some((arrangement, self.window_count.filter(|&n| n > 0)))
+    }
+
+    /// Checks that `-d` has files to compare: two to [`MAX_DIFF_FILES`] (Vim also accepts
+    /// one, which is not compared with anything).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArgsError::DiffFiles`] if `-d` was given with another number of files.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use clap::Parser;
+    ///
+    /// let args = vied::app::Args::try_parse_from(["vied", "-d", "a.txt", "b.txt"])?;
+    /// args.check_diff()?;
+    /// let one = vied::app::Args::try_parse_from(["vied", "-d", "a.txt"])?;
+    /// assert!(one.check_diff().is_err());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn check_diff(&self) -> Result<(), ArgsError> {
+        let count = self.paths().count();
+        if self.diff && !(2..=MAX_DIFF_FILES).contains(&count) {
+            return Err(ArgsError::DiffFiles { count });
+        }
+        Ok(())
     }
 
     /// Returns the files to edit: the arguments before `--` that are not `+{command}`, then
@@ -276,6 +317,27 @@ mod tests {
         let args = parse(&["vied", "--", "-o3"])?;
         assert_eq!(args.arrangement(), None);
         assert_eq!(args.paths().collect::<Vec<_>>(), [Path::new("-o3")]);
+        Ok(())
+    }
+
+    /// Review M6 L-3: with `-d`, a count still limits the windows. Vim 9.1 does the same
+    /// (`vim -d -o1 a b` opens one window, in diff mode, with `b` in the argument list),
+    /// checked by hand.
+    #[test]
+    fn a_window_count_limits_the_windows_of_diff_mode_as_in_vim() -> Result<(), clap::Error> {
+        let parse = |argv: &[&str]| Args::try_parse_vim(argv.iter().copied());
+        assert_eq!(
+            parse(&["vied", "-d", "a", "b"])?.arrangement(),
+            Some((Arrangement::SideBySide, None))
+        );
+        assert_eq!(
+            parse(&["vied", "-d", "-o", "a", "b"])?.arrangement(),
+            Some((Arrangement::Stacked, None))
+        );
+        assert_eq!(
+            parse(&["vied", "-d", "-o1", "a", "b"])?.arrangement(),
+            Some((Arrangement::Stacked, Some(1)))
+        );
         Ok(())
     }
 

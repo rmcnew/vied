@@ -6,8 +6,8 @@
 //! invalid (Vim beeps and forgets the keys typed so far).
 
 use super::{
-    Action, Count, FindKind, InsertEntry, Motion, MotionKind, NormalCommand, Operator, PutStyle,
-    Scroll, Side, Target, TextObject, TextObjectKind, VisualKind, WindowCommand,
+    Action, Count, FindKind, FoldCommand, InsertEntry, Motion, MotionKind, NormalCommand, Operator,
+    PutStyle, Scroll, Side, Target, TextObject, TextObjectKind, VisualKind, WindowCommand,
 };
 use crate::core::keymap::{Key, KeyInput};
 use crate::core::registers::RegisterName;
@@ -393,6 +393,18 @@ impl NormalParser {
         }
         if let Some(operator) = self.operator {
             return match c {
+                // `do` and `dp` are commands of their own; the count before `d` names the
+                // other buffer (Vim's nv_diffgetput() with `opcount`).
+                'o' | 'p' if operator == Operator::Delete && self.force.is_none() => {
+                    self.operator = None;
+                    self.count = self.operator_count.take();
+                    let action = if c == 'o' {
+                        Action::DiffGet
+                    } else {
+                        Action::DiffPut
+                    };
+                    self.complete_action(action)
+                }
                 'i' => self.wait(State::TextObject { inner: true }),
                 'a' => self.wait(State::TextObject { inner: false }),
                 'v' => self.force(MotionKind::Exclusive),
@@ -591,6 +603,17 @@ impl NormalParser {
         if self.operator.is_some() {
             return ParseStep::Invalid;
         }
+        let fold = match key.plain_char() {
+            Some('o' | 'O' | 'v') => Some(FoldCommand::Open),
+            Some('c' | 'C') => Some(FoldCommand::Close),
+            Some('a' | 'A') => Some(FoldCommand::Toggle),
+            Some('R') => Some(FoldCommand::OpenAll),
+            Some('M') => Some(FoldCommand::CloseAll),
+            _ => None,
+        };
+        if let Some(fold) = fold {
+            return self.complete_action(Action::Fold(fold));
+        }
         let scroll = match key.code() {
             Key::Enter if key.modifiers().is_empty() => Scroll::CursorTop {
                 first_non_blank: true,
@@ -643,6 +666,10 @@ impl NormalParser {
             (']', ']') => Some(Motion::SectionForward),
             ('[', ']') => Some(Motion::SectionEndBackward),
             (']', '[') => Some(Motion::SectionEndForward),
+            (']', 'c') => Some(Motion::DiffChange { forward: true }),
+            ('[', 'c') => Some(Motion::DiffChange { forward: false }),
+            (']', 'h') => Some(Motion::GitHunk { forward: true }),
+            ('[', 'h') => Some(Motion::GitHunk { forward: false }),
             _ => None,
         };
         if let Some(motion) = motion {

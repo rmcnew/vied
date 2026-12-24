@@ -9,12 +9,16 @@
 //! the file examined before, and does everything else through that handle, so that a path
 //! swapped meanwhile is never written. Guards undo a half-finished write when the future is
 //! dropped (cancellation), at once, because work handed to the runtime then may never run.
+//! A step still running on the blocking pool when the write fails or is cancelled must not
+//! land after the clean-up: the guards share a lock with the steps that make the temporary
+//! file and that write in place, and take what those steps work on out of it.
 
 use std::fs::Permissions;
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
@@ -101,27 +105,108 @@ async fn resolve_links(path: &Path) -> Result<PathBuf, ResolveError> {
     Err(ResolveError::Loop)
 }
 
-/// Removes a temporary file if the write does not finish, including on cancellation.
-struct TempGuard(Option<PathBuf>);
+/// Where the temporary file of a write stands, shared by the step that makes it and the guard
+/// that removes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TempState {
+    /// Not made yet.
+    Pending,
+    /// Made: the guard removes it if the write does not finish.
+    Made,
+    /// The write was given up, so the file is not made.
+    Abandoned,
+}
+
+/// Removes a temporary file if the write does not finish, including on cancellation, and also
+/// when the write is cancelled while the file is being made.
+struct TempGuard {
+    path: PathBuf,
+    state: Arc<Mutex<TempState>>,
+    armed: bool,
+}
 
 impl TempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            state: Arc::new(Mutex::new(TempState::Pending)),
+            armed: true,
+        }
+    }
+
     fn disarm(&mut self) {
-        self.0 = None;
+        self.armed = false;
     }
 }
 
 impl Drop for TempGuard {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            // At once: work spawned while the runtime shuts down may never run.
-            let _ = std::fs::remove_file(path);
+        if !self.armed {
+            return;
         }
+        // At once: work spawned while the runtime shuts down may never run. The lock waits
+        // for a file being made, which is then removed too.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *state == TempState::Made {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        *state = TempState::Abandoned;
     }
+}
+
+/// Makes the temporary file `path`, unless its write was given up meanwhile.
+fn make_temp(path: &Path, mode: u32, state: &Mutex<TempState>) -> io::Result<std::fs::File> {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    if *state == TempState::Abandoned {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "the write was given up",
+        ));
+    }
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    *state = TempState::Made;
+    Ok(file)
+}
+
+/// The target of an in-place write, shared by the steps that write it on the blocking pool and
+/// the restore. The restore takes the file out, so that a step still on its way when the write
+/// fails or is cancelled finds nothing to write.
+type SharedTarget = Arc<Mutex<Option<std::fs::File>>>;
+
+/// Runs `work` on the blocking pool with the target of an in-place write, unless the original
+/// was restored meanwhile.
+async fn with_target<T: Send + 'static>(
+    target: &SharedTarget,
+    work: impl FnOnce(&std::fs::File) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let target = Arc::clone(target);
+    blocking(move || {
+        let file = target.lock().unwrap_or_else(PoisonError::into_inner);
+        match file.as_ref() {
+            Some(file) => work(file),
+            None => Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "the write was given up",
+            )),
+        }
+    })
+    .await
+}
+
+/// Takes the target of an in-place write, once any step writing it is done, and restores the
+/// original into it from `backup`.
+fn restore_target(backup: &Path, target: &SharedTarget) -> io::Result<()> {
+    let file = target.lock().unwrap_or_else(PoisonError::into_inner).take();
+    file.map_or(Ok(()), |file| restore(backup, &file))
 }
 
 /// Restores the original from the backup through the target's open handle if an in-place
 /// write does not finish.
-struct InPlaceGuard(Option<(std::fs::File, PathBuf)>);
+struct InPlaceGuard(Option<(SharedTarget, PathBuf)>);
 
 impl InPlaceGuard {
     fn disarm(&mut self) {
@@ -134,7 +219,7 @@ impl Drop for InPlaceGuard {
         if let Some((target, backup)) = self.0.take() {
             // At once, although it blocks: work spawned while the runtime shuts down may
             // never run, and the user's file must not be left half written.
-            if let Err(error) = restore(&backup, &target) {
+            if let Err(error) = restore_target(&backup, &target) {
                 tracing::error!(
                     backup = %backup.display(),
                     %error,
@@ -300,14 +385,13 @@ async fn replace(
     // A new file gets the usual 0666 less the umask; an existing file's mode is copied after
     // the data is written, so the temporary file starts private.
     let mode = if existing.is_some() { 0o600 } else { 0o666 };
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&temp)
+    // The guard comes first: a write cancelled while the file is being made removes it too.
+    let mut guard = TempGuard::new(temp.clone());
+    let (path, state) = (temp.clone(), Arc::clone(&guard.state));
+    let file = blocking(move || make_temp(&path, mode, &state))
         .await
         .map_err(io_err)?;
-    let mut guard = TempGuard(Some(temp.clone()));
+    let mut file = tokio::fs::File::from_std(file);
     let result = async {
         let bytes = write_chunks(&mut file, data, target).await?;
         let std_file = file.into_std().await;
@@ -403,23 +487,30 @@ async fn write_in_place(
     .await;
     copied.map_err(|e| EnvError::io(EnvOp::Write, Some(&backup), e))?;
 
-    let mut guard = InPlaceGuard(Some((
-        file.try_clone().map_err(io_err)?,
-        backup_local.clone(),
-    )));
+    let file: SharedTarget = Arc::new(Mutex::new(Some(file)));
+    let mut guard = InPlaceGuard(Some((Arc::clone(&file), backup_local.clone())));
+    // Each step is awaited on the blocking pool, unlike `tokio::fs::File`, whose writes may
+    // still be on their way when it returns: none is left running when the data fails.
     let result = async {
-        let writer = file.try_clone().map_err(io_err)?;
-        let writer = blocking(move || {
-            let mut writer = writer;
-            writer.set_len(0)?;
-            writer.seek(SeekFrom::Start(0))?;
-            Ok(writer)
+        with_target(&file, |mut file| {
+            file.set_len(0)?;
+            file.seek(SeekFrom::Start(0)).map(drop)
         })
         .await
         .map_err(io_err)?;
-        let mut writer = tokio::fs::File::from_std(writer);
-        let bytes = write_chunks(&mut writer, data, target).await?;
-        writer.sync_all().await.map_err(io_err)?;
+        let mut data = data;
+        let mut bytes = 0u64;
+        while let Some(chunk) = data.next().await {
+            let chunk = chunk?;
+            let size = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+            with_target(&file, move |mut file| file.write_all(&chunk))
+                .await
+                .map_err(io_err)?;
+            bytes = bytes.saturating_add(size);
+        }
+        with_target(&file, std::fs::File::sync_all)
+            .await
+            .map_err(io_err)?;
         Ok::<u64, EnvError>(bytes)
     }
     .await;
@@ -431,7 +522,7 @@ async fn write_in_place(
         }
         Err(error) => {
             let from = backup_local.clone();
-            if let Err(restore_error) = blocking(move || restore(&from, &file)).await {
+            if let Err(restore_error) = blocking(move || restore_target(&from, &file)).await {
                 tracing::error!(%restore_error, "could not restore a file after a failed write");
             }
             Err(error.with_backup(backup))
@@ -443,7 +534,7 @@ async fn write_in_place(
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use futures::stream;
+    use futures::{FutureExt, stream};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -545,6 +636,126 @@ mod tests {
         Ok(())
     }
 
+    /// A chunk big enough that writing it takes a while.
+    static BIG: [u8; 1 << 20] = [b'x'; 1 << 20];
+
+    /// A file named `name` with a second hard link, so that it is written in place, and the
+    /// directory for its backups.
+    fn shared_file(
+        root: &Path,
+        name: &str,
+    ) -> Result<(PathBuf, WriteOptions), Box<dyn std::error::Error>> {
+        let backups = root.join(format!("{name}.backups"));
+        std::fs::create_dir(&backups)?;
+        let file = root.join(name);
+        std::fs::write(&file, "original")?;
+        std::fs::hard_link(&file, root.join(format!("{name}.link")))?;
+        Ok((file, options(&backups)?))
+    }
+
+    /// Checks that `file` holds its original text, without showing megabytes when it does not.
+    fn assert_original(file: &Path) -> TestResult {
+        let text = std::fs::read(file)?;
+        assert!(
+            text == b"original",
+            "{} bytes, starting {:?}",
+            text.len(),
+            String::from_utf8_lossy(text.get(..20).unwrap_or(&text))
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_in_place_write_restores_the_original_after_its_last_chunk() -> TestResult {
+        // Regression: a chunk was still being written when the data failed, and it landed
+        // after the original was restored. Writers side by side make that likely.
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let mut writers = tokio::task::JoinSet::new();
+        for n in 0..8 {
+            let (file, options) = shared_file(&root, &format!("shared{n}.txt"))?;
+            let path = env_path(&file)?;
+            writers.spawn(async move {
+                for _ in 0..25 {
+                    let data = stream::iter([
+                        Ok(Bytes::from_static(&BIG)),
+                        Ok(Bytes::from_static(b"half")),
+                        Err(EnvError::new(
+                            EnvOp::Write,
+                            None,
+                            EnvErrorKind::Other,
+                            "the data failed",
+                        )),
+                    ])
+                    .boxed();
+                    let error = write(&path, data, &options)
+                        .await
+                        .expect_err("the data failed");
+                    assert!(error.backup().is_some());
+                    assert_original(&file).map_err(|e| e.to_string())?;
+                }
+                Ok::<(), String>(())
+            });
+        }
+        while let Some(done) = writers.join_next().await {
+            done??;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_in_place_write_restores_the_original_after_its_last_chunk() -> TestResult {
+        // Regression: a chunk was still being written when the write was cancelled, and it
+        // landed after the guard restored the original.
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let (file, options) = shared_file(&root, "shared.txt")?;
+        for _ in 0..10 {
+            let endless = stream::repeat_with(|| Ok(Bytes::from_static(&BIG))).boxed();
+            let cancelled = tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                write(&env_path(&file)?, endless, &options),
+            )
+            .await;
+            assert!(cancelled.is_err(), "the write cannot finish");
+            assert_original(&file)?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_write_cancelled_at_any_point_leaves_no_temporary_file() -> TestResult {
+        // Regression: a write cancelled while its temporary file was being created left the
+        // file, because the guard that removes it was made only once it was created.
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let file = root.join("f.txt");
+        std::fs::write(&file, "original")?;
+        let path = env_path(&file)?;
+        let none = WriteOptions::default();
+        for polls in 0..400 {
+            let stalled = stream_of(vec![Ok("partial")])
+                .chain(stream::pending())
+                .boxed();
+            let mut writing = std::pin::pin!(write(&path, stalled, &none));
+            for _ in 0..polls {
+                assert!(
+                    (&mut writing).now_or_never().is_none(),
+                    "the write cannot finish"
+                );
+                tokio::task::yield_now().await;
+            }
+        }
+        // A file created after its write was cancelled would show up meanwhile.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let names: Vec<_> = std::fs::read_dir(&root)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(names, ["f.txt"]);
+        assert_eq!(std::fs::read(&file)?, b"original");
+        Ok(())
+    }
+
     #[test]
     fn an_in_place_target_swapped_meanwhile_is_not_opened() -> TestResult {
         // Regression: the target was opened again by path for the copy and the write, so a
@@ -595,22 +806,44 @@ mod tests {
     }
 
     #[test]
+    fn a_temporary_file_is_removed_only_when_its_write_made_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        // A guard that ran before the file was made: the file is not made.
+        let late = dir.path().join(".late.tmp");
+        let guard = TempGuard::new(late.clone());
+        let state = Arc::clone(&guard.state);
+        drop(guard);
+        let error = make_temp(&late, 0o600, &state).expect_err("the write was given up");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(!late.exists());
+        // A file of the same name that the write did not make stays.
+        let other = dir.path().join(".other.tmp");
+        std::fs::write(&other, "someone else's")?;
+        let guard = TempGuard::new(other.clone());
+        assert!(make_temp(&other, 0o600, &guard.state).is_err());
+        drop(guard);
+        assert_eq!(std::fs::read_to_string(&other)?, "someone else's");
+        Ok(())
+    }
+
+    #[test]
     fn guards_clean_up_when_the_runtime_shuts_down() -> TestResult {
         // Regression: clean-up handed to the blocking pool during shutdown could never run.
         let dir = tempfile::tempdir()?;
         let temp = dir.path().join(".file.vied-1.1.tmp");
-        std::fs::write(&temp, "partial")?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .build()?;
         let (started_tx, started) = tokio::sync::oneshot::channel();
         let path = temp.clone();
         runtime.spawn(async move {
-            let _guard = TempGuard(Some(path));
-            let _ = started_tx.send(());
+            let guard = TempGuard::new(path);
+            let made = make_temp(&guard.path, 0o600, &guard.state).is_ok();
+            let _ = started_tx.send(made);
             std::future::pending::<()>().await;
         });
-        runtime.block_on(started)?;
+        assert!(runtime.block_on(started)?, "the temporary file is made");
+        assert!(temp.exists());
         drop(runtime);
         assert!(!temp.exists(), "the temporary file is removed");
         Ok(())

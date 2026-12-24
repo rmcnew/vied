@@ -250,6 +250,15 @@ pub enum NamedAction {
     DiagnosticPrevious,
     /// `diagnostic.show`: the diagnostics of the line in a popup (`<C-w>d`).
     DiagnosticShow,
+    /// `git.hunk_preview`: the hunk at the cursor in a popup, as `:Git hunk preview` does.
+    GitHunkPreview,
+    /// `git.hunk_reset`: puts back the index's lines of the hunk at the cursor, as `:Git
+    /// hunk reset` does.
+    GitHunkReset,
+    /// `git.blame`: who last changed the cursor line, as `:Git blame` does.
+    GitBlame,
+    /// `git.diff`: compares the buffer with its index version, as `:Git diff` does.
+    GitDiff,
 }
 
 impl NamedAction {
@@ -280,6 +289,10 @@ impl NamedAction {
         Self::DiagnosticNext,
         Self::DiagnosticPrevious,
         Self::DiagnosticShow,
+        Self::GitHunkPreview,
+        Self::GitHunkReset,
+        Self::GitBlame,
+        Self::GitDiff,
     ];
 
     /// The name configuration uses for the action.
@@ -311,6 +324,10 @@ impl NamedAction {
             Self::DiagnosticNext => "diagnostic.next",
             Self::DiagnosticPrevious => "diagnostic.previous",
             Self::DiagnosticShow => "diagnostic.show",
+            Self::GitHunkPreview => "git.hunk_preview",
+            Self::GitHunkReset => "git.hunk_reset",
+            Self::GitBlame => "git.blame",
+            Self::GitDiff => "git.diff",
         }
     }
 

@@ -1,0 +1,32 @@
+---
+source: src/ui/render.rs
+expression: style_map(&editor)
+---
+one                |one                 
+2wo                |two                 
+three              |three               
+extra              |--------------------
+more               |--------------------
+four               |four                
+five               |five                
+~                  |~                   
+<est/b.txt 1,1 All  <test/a.txt 1,1 All 
+"/test/b.txt" 7L, 34B                   
+cursor: 20,0
+...................a....................
+bccccccccccccccccccabccccccccccccccccccc
+...................a....................
+dddddddddddddddddddaeeeeeeeeeeeeeeeeeeee
+dddddddddddddddddddaeeeeeeeeeeeeeeeeeeee
+...................a....................
+...................a....................
+f..................af...................
+aaaaaaaaaaaaaaaaaaaagggggggggggggggggggg
+........................................
+a: fg Reset bg Reset REVERSED
+b: fg Reset bg Red BOLD
+c: fg Reset bg Magenta NONE
+d: fg Reset bg Blue NONE
+e: fg LightBlue bg Cyan BOLD
+f: fg Blue bg Reset NONE
+g: fg Reset bg Reset BOLD | REVERSED

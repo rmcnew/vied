@@ -28,6 +28,22 @@ pub struct Window {
     options: LocalOptions,
     jumps: JumpList,
     tags: TagStack,
+    /// The filler lines of diff mode shown above the top line (Vim's `w_topfill`).
+    top_fill: usize,
+    /// The window-local values diff mode replaced, which `:diffoff` restores.
+    diff_saved: Option<DiffSaved>,
+}
+
+/// The window-local option values that diff mode sets, as they were before (Vim's
+/// `w_p_scb_save` and the like, `:help :diffoff`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct DiffSaved {
+    /// 'scrollbind'.
+    pub scrollbind: bool,
+    /// 'cursorbind'.
+    pub cursorbind: bool,
+    /// 'wrap'.
+    pub wrap: bool,
 }
 
 impl Window {
@@ -48,6 +64,8 @@ impl Window {
             options: LocalOptions::default(),
             jumps: JumpList::default(),
             tags: TagStack::default(),
+            top_fill: 0,
+            diff_saved: None,
         }
     }
 
@@ -85,6 +103,18 @@ impl Window {
     #[must_use]
     pub fn top_line(&self) -> LineIdx {
         self.top_line
+    }
+
+    /// Returns the number of diff mode's filler lines shown above the top line.
+    #[must_use]
+    pub fn top_fill(&self) -> usize {
+        self.top_fill
+    }
+
+    /// Returns the option values diff mode replaced, while the window is in diff mode.
+    #[must_use]
+    pub fn diff_saved(&self) -> Option<DiffSaved> {
+        self.diff_saved
     }
 
     /// Returns the first display column shown when lines do not wrap.
@@ -168,6 +198,7 @@ impl Window {
         self.cursor = Position::default();
         self.curswant = DisplayCol::ZERO;
         self.top_line = LineIdx::ZERO;
+        self.top_fill = 0;
         self.left_col = DisplayCol::ZERO;
     }
 
@@ -185,6 +216,16 @@ impl Window {
     /// Sets the first buffer line shown.
     pub(crate) fn set_top_line(&mut self, top: LineIdx) {
         self.top_line = top;
+    }
+
+    /// Sets the number of filler lines shown above the top line.
+    pub(crate) fn set_top_fill(&mut self, fill: usize) {
+        self.top_fill = fill;
+    }
+
+    /// Records or forgets the option values diff mode replaced.
+    pub(crate) fn set_diff_saved(&mut self, saved: Option<DiffSaved>) {
+        self.diff_saved = saved;
     }
 
     /// Sets the first display column shown.

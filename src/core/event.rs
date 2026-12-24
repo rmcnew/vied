@@ -428,11 +428,23 @@ pub enum ServiceMessage {
     /// The syntax worker highlighted lines that a frame had no time for
     /// ([`Effect::Highlight`]).
     Highlighted(Box<crate::core::syntax::HighlightResult>),
+    /// The result of an [`Effect::Diff`].
+    DiffDone(Box<crate::core::diff::DiffDone>),
+    /// An answer or a notice from the Git service.
+    Git(Box<crate::core::git::GitEvent>),
     /// News from the LSP service: a server started or stopped, a response, a notification,
     /// or a request (design §11).
     Lsp(Box<crate::core::lsp::protocol::LspEvent>),
     /// The answer to [`Effect::FindProjectConfig`]: the project configuration found, if any.
     ProjectConfigFound(Option<Box<crate::core::trust::ProjectConfigFile>>),
+    /// The answer to [`Effect::ReadApprovedConfig`]: the copy's text, or why it could not be
+    /// read.
+    ApprovedConfigRead {
+        /// The hash the copy is named by.
+        hash: String,
+        /// Its text, a [`Text`] so that debug output and logs show only its size.
+        result: Result<Text, String>,
+    },
     /// The answer to [`Effect::LoadTheme`].
     ThemeLoaded {
         /// The theme's name.
@@ -849,6 +861,11 @@ pub enum Effect {
     Parse(Box<crate::core::syntax::ParseJob>),
     /// Highlight lines in the syntax worker; the answer is [`ServiceMessage::Highlighted`].
     Highlight(Box<crate::core::syntax::HighlightJob>),
+    /// Diff texts in the background; a newer job with the same key replaces it. The answer
+    /// is [`ServiceMessage::DiffDone`].
+    Diff(Box<crate::core::diff::DiffJob>),
+    /// Asks the Git service to run `git` or look for a repository (design §12).
+    Git(Box<crate::core::git::GitCommand>),
     /// Read a theme file (`:colorscheme`); the answer is [`ServiceMessage::ThemeLoaded`].
     LoadTheme {
         /// The theme's name.
@@ -886,6 +903,13 @@ pub enum Effect {
         /// A project configuration just approved, of which a copy is kept in the state
         /// directory's `trust/`, named by its hash (design §17.1).
         approved: Option<Box<crate::core::trust::ProjectConfigFile>>,
+    },
+    /// Read the approved copy of a project configuration, kept in the state directory's
+    /// `trust/` as `<hash>.toml`, for `:Trust`'s differences; the answer is
+    /// [`ServiceMessage::ApprovedConfigRead`].
+    ReadApprovedConfig {
+        /// The hash the copy is named by.
+        hash: String,
     },
     /// Run a shell command; the answer is [`ServiceMessage::ShellDone`].
     RunShell(Box<ShellJob>),
@@ -968,4 +992,22 @@ pub enum Effect {
     Lsp(Box<crate::core::lsp::protocol::LspCommand>),
     /// Shut down and exit.
     Exit(ExitStatus),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review M6 L-2: the approved copy of a project configuration stays out of debug output
+    /// and logs, as the configuration itself does.
+    #[test]
+    fn debug_output_leaves_out_the_approved_configuration() {
+        let message = ServiceMessage::ApprovedConfigRead {
+            hash: "ab12".into(),
+            result: Ok("makeprg = \"secret-command\"\n".into()),
+        };
+        let shown = format!("{message:?}");
+        assert!(shown.contains("ab12"), "{shown}");
+        assert!(!shown.contains("secret-command"), "{shown}");
+    }
 }

@@ -229,3 +229,20 @@ fn a_journal_record_numbered_zero_is_refused_and_logged() {
     assert!(out.is_empty());
     log.take_violation("format::encode_record");
 }
+
+#[test]
+fn diff_queries_about_buffers_not_compared_answer_safely_and_log() {
+    use vied::core::diff::{DiffOptions, DiffView, LineStatus, compare_lines};
+    let log = Captured::default();
+    let _guard = log.install();
+    let comparison = compare_lines(&[vec!["a", "b"], vec!["a", "c"]], &DiffOptions::default())
+        .expect("compares");
+    assert_eq!(comparison.corresponding(0, 5, 2), 0);
+    log.take_violation("Comparison::corresponding");
+    assert_eq!(comparison.align_top(4, 1, 2, 0), (1, 0));
+    log.take_violation("Comparison::align_top");
+    let view = DiffView::new(&comparison, 2, Vec::new());
+    log.take_violation("DiffView::new");
+    assert_eq!(view.status(1), LineStatus::Same);
+    assert_eq!(view.filler_above(1), 0);
+}

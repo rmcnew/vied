@@ -208,6 +208,9 @@ impl Environment for LocalEnv {
         async move {
             let (stdin, stdout, stderr) = command.stdio();
             let mut cmd = tokio::process::Command::new(command.program());
+            for key in command.removed_env_vars() {
+                cmd.env_remove(key);
+            }
             cmd.args(command.arguments())
                 .envs(command.env_vars().iter().map(|(k, v)| (k, v)))
                 .stdin(stdio(stdin))
@@ -325,5 +328,28 @@ mod tests {
         assert!(is_read_only(0o444, true));
         // Write bits for someone else only (finding M0-1.6): read-only.
         assert!(is_read_only(0o644, false));
+    }
+
+    /// Review M6 H-1: the Git service keeps variables such as `GIT_DIR` from `git`.
+    #[tokio::test]
+    async fn removed_variables_are_kept_from_the_process_and_added_ones_win() {
+        use tokio::io::AsyncReadExt as _;
+        let spec = CommandSpec::new("/usr/bin/env")
+            .env_remove("PATH")
+            .env_remove("VIED_TEST_ADDED")
+            .env("VIED_TEST_ADDED", "yes")
+            .stdout(StdioSpec::Piped);
+        let mut child = LocalEnv::new().spawn(&spec).await.expect("env runs");
+        let mut out = Vec::new();
+        child
+            .take_stdout()
+            .expect("piped")
+            .read_to_end(&mut out)
+            .await
+            .expect("output");
+        assert!(child.wait().await.expect("exits").success());
+        let out = String::from_utf8_lossy(&out);
+        assert!(!out.lines().any(|l| l.starts_with("PATH=")), "{out}");
+        assert!(out.lines().any(|l| l == "VIED_TEST_ADDED=yes"), "{out}");
     }
 }

@@ -14,6 +14,7 @@ use super::files::{Prompt, PromptChoice, PromptPurpose};
 use super::{Editor, MessageKind};
 use crate::core::event::Effect;
 use crate::core::location::{EnvId, EnvPath};
+use crate::core::text::Text;
 use crate::core::trust::{ProjectConfigFile, SavedTrust, TrustDecision, TrustStore, covers};
 
 /// The editor's trust state.
@@ -32,6 +33,9 @@ pub(super) struct TrustState {
     /// The project configuration is being looked for, asked about, or read: language
     /// servers wait, so that they start as the project configures them.
     pub(super) project_pending: bool,
+    /// `:Trust` waits for the approved copy of the project configuration, named by this
+    /// hash, to show what changed before it asks about this project.
+    config_diff: Option<(EnvId, EnvPath, String)>,
 }
 
 impl Editor {
@@ -414,11 +418,26 @@ impl Editor {
             .as_ref()
             .filter(|p| local_project && p.root == root)
         {
-            // The whole file (at most the configuration's size limit), so that nothing it sets
-            // is hidden below a cut.
-            let mut lines = vec![format!("{}:", project.path)];
-            lines.extend(project.text.lines().map(|l| format!("  {l}")));
-            self.show_output(lines);
+            // A file approved before and changed since is shown as its changes (design
+            // §17.1), once the approved copy is read; else the whole file (at most the
+            // configuration's size limit), so that nothing it sets is hidden below a cut.
+            let approved = self
+                .trust
+                .store
+                .lookup(env, &root)
+                .filter(|r| r.root_path().as_ref() == Some(&root))
+                .and_then(|r| r.config_hash.clone())
+                .filter(|hash| *hash != project.hash);
+            match approved {
+                Some(hash) => {
+                    self.trust.config_diff = Some((env, root.clone(), hash.clone()));
+                    self.effects.push(Effect::ReadApprovedConfig { hash });
+                }
+                None => {
+                    let lines = whole_file(project);
+                    self.show_output(lines);
+                }
+            }
         }
         // Buffers of that project, and of projects inside it, wait for the answer, as when a
         // server would start.
@@ -456,6 +475,35 @@ impl Editor {
             }
         }
         self.lsp.asking.insert(entry);
+        if self.trust.config_diff.is_none() {
+            self.ask_trust(env, &root);
+        }
+    }
+
+    /// The approved copy of the project configuration was read: shows how the file changed
+    /// since, or the whole file if the copy could not be read, and asks.
+    pub(super) fn approved_config_read(&mut self, hash: &str, result: Result<Text, String>) {
+        let Some((env, root, wanted)) = self.trust.config_diff.take() else {
+            return;
+        };
+        if wanted != hash {
+            self.trust.config_diff = Some((env, root, wanted));
+            return;
+        }
+        if let Some(project) = self.trust.project.as_ref().filter(|p| p.root == root) {
+            let lines = match result {
+                Ok(approved) => config_changes(project, &approved.contents()),
+                Err(error) => {
+                    let mut lines = vec![format!(
+                        "vied: the approved copy of {} could not be read: {error}",
+                        project.path
+                    )];
+                    lines.extend(whole_file(project));
+                    lines
+                }
+            };
+            self.show_output(lines);
+        }
         self.ask_trust(env, &root);
     }
 
@@ -527,4 +575,91 @@ impl Editor {
         }
         self.info(format!("vied: the decision about {root} is revoked"));
     }
+}
+
+/// The project configuration in full, indented under its name.
+fn whole_file(project: &ProjectConfigFile) -> Vec<String> {
+    let mut lines = vec![format!("{}:", project.path)];
+    lines.extend(project.text.lines().map(|l| format!("  {l}")));
+    lines
+}
+
+/// How the project configuration changed since the approved copy `approved`: each change
+/// with up to three unchanged lines around it, removed lines marked `-` and added ones `+`,
+/// as `diff -u` shows them.
+fn config_changes(project: &ProjectConfigFile, approved: &str) -> Vec<String> {
+    const CONTEXT: usize = 3;
+    let before: Vec<&str> = approved.lines().collect();
+    let after: Vec<&str> = project.text.lines().collect();
+    let mut lines = vec![format!("{} changed since it was approved:", project.path)];
+    let Ok(hunks) =
+        crate::core::diff::diff_lines(&before, &after, &crate::core::diff::DiffOptions::default())
+    else {
+        lines.extend(whole_file(project).into_iter().skip(1));
+        return lines;
+    };
+    // Changes closer than twice the context share one group of lines.
+    let mut groups: Vec<Vec<&crate::core::diff::Hunk>> = Vec::new();
+    for hunk in &hunks {
+        match groups.last_mut() {
+            Some(group)
+                if group
+                    .last()
+                    .is_some_and(|last| hunk.after.start - last.after.end <= 2 * CONTEXT) =>
+            {
+                group.push(hunk);
+            }
+            _ => groups.push(vec![hunk]),
+        }
+    }
+    for group in groups {
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let start = first.after.start.saturating_sub(CONTEXT);
+        let end = (last.after.end + CONTEXT).min(after.len());
+        // The unchanged lines around the changes are the same in both versions.
+        let before_start = first.before.start.saturating_sub(first.after.start - start);
+        let before_end = last.before.end + (end - last.after.end);
+        lines.push(format!(
+            "@@ -{},{} +{},{} @@",
+            before_start + 1,
+            before_end.saturating_sub(before_start),
+            start + 1,
+            end - start
+        ));
+        let mut at = start;
+        for hunk in group {
+            lines.extend(
+                after
+                    .get(at..hunk.after.start)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|l| format!("  {l}")),
+            );
+            lines.extend(
+                before
+                    .get(hunk.before.clone())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|l| format!("- {l}")),
+            );
+            lines.extend(
+                after
+                    .get(hunk.after.clone())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|l| format!("+ {l}")),
+            );
+            at = hunk.after.end;
+        }
+        lines.extend(
+            after
+                .get(at..end)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| format!("  {l}")),
+        );
+    }
+    lines
 }

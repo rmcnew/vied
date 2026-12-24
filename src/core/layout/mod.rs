@@ -8,4 +8,4 @@ pub use frame::{
     ClosePreference, Direction, Layout, LayoutError, MAX_EXTENT, Removed, SizeOptions,
     SplitRequest, StatusLines, WindowArea, WindowId,
 };
-pub use window::Window;
+pub use window::{DiffSaved, Window};

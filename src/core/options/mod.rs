@@ -157,6 +157,8 @@ enum Rule {
     KeyedItems(&'static [&'static str]),
     /// List items of the form `x:y` with single characters (`matchpairs`).
     CharPairs,
+    /// The items of 'diffopt' (`crate::core::diff::DiffOptions::parse`).
+    DiffOpt,
 }
 
 /// A default value, as written in the table.
@@ -216,6 +218,7 @@ impl OptionDef {
     pub fn values(&self) -> &'static [&'static str] {
         match self.rule {
             Rule::OneOf(values) | Rule::Items(values) | Rule::KeyedItems(values) => values,
+            Rule::DiffOpt => crate::core::diff::ITEMS,
             Rule::Any | Rule::Range(..) | Rule::Flags(_) | Rule::CharPairs => &[],
         }
     }
@@ -314,6 +317,11 @@ impl OptionDef {
                     Some(bad) => Err(invalid(format!("`{bad}` is not a pair like `(:)`"))),
                     None => Ok(()),
                 }
+            }
+            (Rule::DiffOpt, OptionValue::StringList(items)) => {
+                crate::core::diff::DiffOptions::parse(items)
+                    .map(|_| ())
+                    .map_err(|err| invalid(format!("{}: {}", err.item, err.reason)))
             }
             (Rule::Flags(allowed), OptionValue::FlagList(flags)) => {
                 match flags.chars().find(|c| !allowed.contains(*c)) {
@@ -418,17 +426,21 @@ options! {
     CommentString { name: "commentstring", short: Some("cms"), kind: String, scope: Buffer,
         default: DefaultValue::Str("/* %s */"), rule: Rule::Any,
         description: "Template for a comment; %s stands for the text." },
+    CursorBind { name: "cursorbind", short: Some("crb"), kind: Bool, scope: Window,
+        default: DefaultValue::Bool(false), rule: Rule::Any,
+        description: "Move the cursor in step with the other windows that have it set." },
     CursorLine { name: "cursorline", short: Some("cul"), kind: Bool, scope: Window,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Highlight the line of the cursor." },
     DiagnosticText { name: "diagnostictext", short: Some("dgt"), kind: Bool, scope: Window,
         default: DefaultValue::Bool(false), rule: Rule::Any,
         description: "Show the first diagnostic of a line after its text." },
+    Diff { name: "diff", short: None, kind: Bool, scope: Window,
+        default: DefaultValue::Bool(false), rule: Rule::Any,
+        description: "The window is in diff mode: its buffer is compared with the others'." },
     DiffOpt { name: "diffopt", short: Some("dip"), kind: StringList, scope: Global,
         default: DefaultValue::Str("internal,filler,closeoff,algorithm:histogram"),
-        rule: Rule::Items(&["filler", "context", "iblank", "icase", "iwhite", "iwhiteall",
-            "iwhiteeol", "horizontal", "vertical", "closeoff", "hiddenoff", "foldcolumn",
-            "followwrap", "internal", "indent-heuristic", "algorithm", "linematch"]),
+        rule: Rule::DiffOpt,
         description: "Options for diff mode." },
     Display { name: "display", short: Some("dy"), kind: StringList, scope: Global,
         default: DefaultValue::Str(""), rule: Rule::Items(&["lastline", "truncate", "uhex"]),
@@ -547,6 +559,9 @@ options! {
     Scroll { name: "scroll", short: Some("scr"), kind: Number, scope: Window,
         default: DefaultValue::Number(0), rule: Rule::Range(0, i64::MAX),
         description: "Lines scrolled by CTRL-D and CTRL-U; 0 means half the window." },
+    ScrollBind { name: "scrollbind", short: Some("scb"), kind: Bool, scope: Window,
+        default: DefaultValue::Bool(false), rule: Rule::Any,
+        description: "Scroll in step with the other windows that have it set." },
     ScrollOff { name: "scrolloff", short: Some("so"), kind: Number, scope: GlobalWindow,
         default: DefaultValue::Number(5), rule: Rule::Range(0, i64::MAX),
         description: "Minimum number of lines kept above and below the cursor." },

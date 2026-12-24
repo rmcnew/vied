@@ -1,0 +1,19 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
++-- 11 lines: line 1-----|+-- 11 lines: line 1----
+line 12                  |line 12                 
+line 13                  |line 13                 
+line 14                  |line 14                 
+line 15                  |line 15                 
+line 16                  |line 16                 
+line 17                  |line 17                 
+line eighteen            |line 18                 
+line 19                  |line 19                 
+line 20                  |line 20                 
+~                        |~                       
+~                        |~                       
+ /test/b.txt     1,1 All   /test/a.txt    1,1 All 
+"/test/b.txt" 20L, 156B                           
+cursor: 26,0

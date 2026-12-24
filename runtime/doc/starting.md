@@ -74,6 +74,7 @@ level = "info"
 | `[syntax]` | When syntax highlighting stops; see [config-syntax](#) |
 | `[theme]` | The theme and changes to it; see [config-theme](#) |
 | `[statusline]` | The components of the status line; see [config-statusline](#) |
+| `[git]` | Whether vied uses Git, shows change signs, and shows the cursor line's blame; see [config-git](#) |
 | `[log] level` | The log level |
 
 #### `:Config edit` {#:Config} {#:Config-edit}

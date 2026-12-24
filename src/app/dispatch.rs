@@ -75,6 +75,47 @@ fn keep_approved_copy(
     file.write_all(approved.text.as_bytes())
 }
 
+/// The answer the core gets when the Git service cannot take a command, so that it does not
+/// wait for one forever.
+fn git_busy(command: crate::core::git::GitCommand) -> Option<crate::core::git::GitEvent> {
+    use crate::core::git::{GitCommand, GitError, GitEvent};
+    let busy = || GitError::Env {
+        message: "the Git service is busy".to_string(),
+    };
+    Some(match command {
+        GitCommand::Discover { request, .. } => GitEvent::Discovered {
+            request,
+            result: Err(busy()),
+        },
+        GitCommand::Open { env, root } => GitEvent::Opened {
+            env,
+            root,
+            result: Err(busy()),
+        },
+        GitCommand::Status { env, root } => GitEvent::Status {
+            env,
+            root,
+            result: Err(busy()),
+        },
+        GitCommand::IndexText {
+            buffer,
+            serial,
+            path,
+            ..
+        } => GitEvent::IndexText {
+            buffer,
+            serial,
+            path,
+            result: Err(busy()),
+        },
+        GitCommand::Blame { request, .. } => GitEvent::Blame {
+            request,
+            result: Err(busy()),
+        },
+        GitCommand::Close { .. } => return None,
+    })
+}
+
 /// What the core learns when an LSP command cannot be queued (design §4.7): a document
 /// change makes the document go whole with its next change, a request fails as busy, and a
 /// start fails; the others are dropped.
@@ -158,6 +199,10 @@ pub struct Dispatcher {
     search: Option<super::search::SearchWorker>,
     /// The syntax worker.
     syntax: Option<super::syntax::SyntaxWorker>,
+    /// The diff worker.
+    diff: Option<super::diff::DiffWorker>,
+    /// The Git service.
+    git: Option<crate::git::GitService>,
     /// Runs captured shell commands.
     jobs: Option<super::jobs::JobRunner>,
     /// Runs background jobs.
@@ -189,6 +234,8 @@ impl Dispatcher {
             backlog: VecDeque::new(),
             search: None,
             syntax: None,
+            diff: None,
+            git: None,
             jobs: None,
             background: None,
             picker: None,
@@ -230,6 +277,20 @@ impl Dispatcher {
     #[must_use]
     pub fn with_search(mut self, worker: super::search::SearchWorker) -> Self {
         self.search = Some(worker);
+        self
+    }
+
+    /// Sends Git's commands to the Git service.
+    #[must_use]
+    pub fn with_git(mut self, service: crate::git::GitService) -> Self {
+        self.git = Some(service);
+        self
+    }
+
+    /// Sends diff mode's comparisons and Git's change signs to the diff worker.
+    #[must_use]
+    pub fn with_diff(mut self, worker: super::diff::DiffWorker) -> Self {
+        self.diff = Some(worker);
         self
     }
 
@@ -714,6 +775,25 @@ impl Dispatcher {
                 }
                 None
             }
+            Effect::Git(command) => {
+                let refused = match &self.git {
+                    Some(git) => git.send(*command).err(),
+                    None => Some(command),
+                };
+                if let Some(command) = refused
+                    && let Some(event) = git_busy(*command)
+                {
+                    feedback.push(Event::Service(ServiceMessage::Git(Box::new(event))));
+                }
+                None
+            }
+            // Without a worker (in tests), the comparison is made when a command needs it.
+            Effect::Diff(job) => {
+                if let Some(worker) = &self.diff {
+                    worker.submit(*job);
+                }
+                None
+            }
             Effect::RunShell(job) => {
                 match (&mut self.jobs, &job.mode) {
                     (Some(jobs), ShellMode::Captured { .. }) => jobs.start(*job),
@@ -785,6 +865,19 @@ impl Dispatcher {
             // The event loop suspends; a dispatcher has no terminal.
             Effect::Suspend => {
                 feedback.push(Event::Service(ServiceMessage::Resumed));
+                None
+            }
+            Effect::ReadApprovedConfig { hash } => {
+                if let Err(error) = self
+                    .files
+                    .try_send(FileRequest::ReadApprovedConfig { hash: hash.clone() })
+                {
+                    tracing::warn!(%error, "could not queue reading the approved configuration");
+                    feedback.push(Event::Service(ServiceMessage::ApprovedConfigRead {
+                        hash,
+                        result: Err("the file service is busy".to_string()),
+                    }));
+                }
                 None
             }
             Effect::FindProjectConfig { dir } => {

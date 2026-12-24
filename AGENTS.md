@@ -101,8 +101,8 @@ shortcoming.
 ### 2.4 Project status
 
 The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
-commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), and M5
-(language server protocol) of the
+commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), M5
+(language server protocol), and M6 (Git and diff mode) of the
 [implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
 thin binary; the environment abstraction, file loading, and configuration; the terminal UI
 and the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the
@@ -114,8 +114,10 @@ highlighting for twenty languages, themes, the status line and gutter, the mouse
 tree, and the fuzzy finder (the picker); and quickfix and location lists, filled by `:grep`
 and `:make`, which run as background jobs and read their output with regex error formats;
 and a Language Server Protocol client over vied's own JSON-RPC transport, with project trust
-and project configuration. Of the features above beyond Vim's core, the file browser, the
-fuzzy finder, and LSP support are implemented; the others are planned. The core technology
+and project configuration; and Vim's diff mode, and Git integration through the `git`
+program (the status, change signs, hunks, blame, and conflicts) in trusted projects. Of the
+features above beyond Vim's core, the file browser, the fuzzy finder, LSP support, and Git
+integration are implemented; the others are planned. The core technology
 stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
 first code that needs them is written.
@@ -139,7 +141,7 @@ Consequences for agents:
 | [`clippy.toml`](clippy.toml) | Clippy configuration (allows `.unwrap()` / `.expect()` in tests while banning them in production code). |
 | [`src/`](src/) | The library ([`src/lib.rs`](src/lib.rs), one module per subsystem) and the thin binary ([`src/main.rs`](src/main.rs)). Rendering snapshots live in [`src/ui/snapshots/`](src/ui/snapshots/). |
 | [`runtime/`](runtime/) | Files built into the binary: the help pages in [`runtime/doc/`](runtime/doc/), Markdown with `{#tag}` targets, which `:help` shows, and the built-in themes in [`runtime/themes/`](runtime/themes/). |
-| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), file-change scenarios, end-to-end tests in a pseudo-terminal, and tests against real language servers (ignored by default). |
+| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), the line diff checked against Vim's ([`tests/diff_vim.rs`](tests/diff_vim.rs), with fixtures in [`tests/diff/`](tests/diff/)), file-change scenarios, end-to-end tests in a pseudo-terminal, and tests against real language servers (ignored by default). |
 | [`proptest-regressions/`](proptest-regressions/) | Inputs that once failed a property test; `proptest` runs them again before new cases. Committed. |
 | [`benches/`](benches/) | Benchmarks (`divan`): the performance baseline in [`benches/baseline.rs`](benches/baseline.rs). |
 | [`.devcontainer/`](.devcontainer/) | Development container: its definition (`devcontainer.json`), image (`Containerfile`), and configuration for Podman inside it (`containers.conf`). |
@@ -157,12 +159,15 @@ The layout follows `rust-instructions.md` and design §24.1:
 - `src/main.rs`: a thin binary that parses arguments, starts the runtime, and calls
   `vied::app::run`, which sets up and restores the terminal.
 - `src/<module>/mod.rs`: one module per subsystem (see [§8](#8-architecture-principles)):
-  `core/` (pure editor logic, including syntax highlighting in `core/syntax/`), `ui/`, `env/`,
-  `files/`, `config/`, `clipboard/`, `persist/`, `picker/`, `lsp/` (the LSP service: the
-  JSON-RPC transport and the language servers' processes), and `app/`. The pure side of LSP
+  `core/` (pure editor logic, including syntax highlighting in `core/syntax/` and the line
+  diff in `core/diff/`), `ui/`, `env/`, `files/`, `config/`, `clipboard/`, `persist/`,
+  `picker/`, `lsp/` (the LSP service: the JSON-RPC transport and the language servers'
+  processes), `git/` (the Git service, which runs `git`), and `app/`. The pure side of LSP
   (positions, document synchronization, diagnostics, server configuration, and the messages
-  between core and service) is `core/lsp/`, and project trust is `core/trust.rs`. Workers that run pure
-  core code in the background, such as the syntax worker (`app/syntax.rs`), live in `app/`.
+  between core and service) is `core/lsp/`, and project trust is `core/trust.rs`; likewise the
+  pure side of Git (the parsers of `git`'s output and the messages) is `core/git/`. Workers
+  that run pure core code in the background, such as the syntax worker (`app/syntax.rs`) and
+  the diff worker (`app/diff.rs`), live in `app/`.
   Modules are created when first needed.
 - `src/testing/`: test fakes and shared test suites (see [§13](#13-testing)).
 - `tests/`: integration tests with descriptive file names.
@@ -516,7 +521,7 @@ contract-guarded public interface. Create them as they are needed, not in advanc
   `src/core/` uses `tokio`, `ratatui`, `crossterm`, `std::fs`, `std::process`, `std::net`,
   `std::env`, `std::time::Instant`, `std::time::SystemTime`, `crate::ui`, `crate::app`, or a
   service module; if `src/ui/` uses a service module or `crate::app`; or if a service module
-  (`env`, `files`, `config`, `clipboard`, `persist`, `picker`, `lsp`, `testing`) uses `crate::ui`,
+  (`env`, `files`, `config`, `clipboard`, `persist`, `picker`, `lsp`, `git`, `testing`) uses `crate::ui`,
   `crate::app`, `ratatui`, or `crossterm`. The core reads time only through `core::clock::Clock`. Plain
   data that both layers need, such as `EnvId`, `EnvPath`, and `Location`, lives in the core
   (`core::location`).
@@ -831,12 +836,23 @@ AI providers. Treat every boundary as hostile.
   which must agree unless `tests/editing/vim_deviations.toml` lists the case. Cases that Vim
   cannot run (`vim = false`) say why in a comment. A case can load a quickfix or location
   list (`quickfix`, `loclist`), which vied sets directly and Vim through `setqflist()` and
-  `setloclist()`, and check the current entries (`qfidx`, `llidx`). Captured shell commands
+  `setloclist()`, and check the current entries (`qfidx`, `llidx`). A case can compare the
+  file with a second one in diff mode (`other`, checked afterwards with `other_after`), which
+  both open with `:vert diffsplit`. Captured shell commands
   (filters, `:r !`, `:w !`) run with `sh -c` on both sides, so cases use only commands every
   system has, such as `tr`; `:!` is not run, and `vim -es` shows no "Press ENTER" prompt.
   Without `vim`, local runs skip the
   comparison with a notice; CI fails instead. Behavior checked against interactive Vim by
   hand, where `vim -es` differs, gets a comment naming the Vim version.
+- **Diff and Git against the real programs.** [`tests/diff_vim.rs`](tests/diff_vim.rs)
+  compares the line diff with Vim's on the fixtures in [`tests/diff/`](tests/diff/) and on
+  generated texts. The Git service's tests (`src/git/tests.rs`) run the real `git` in
+  temporary repositories, isolated from the user's and the system's configuration through
+  `GitConfig::env` (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `HOME`), and from the
+  `GIT_*` variables that a Git hook running the tests passes on: the service removes them
+  from `git`'s environment with `CommandSpec::env_remove`, and the tests' own `git` commands
+  do the same. A test reruns the module in a child process with such variables set. Without
+  `vim` or `git`, local runs skip them with a notice; CI fails instead.
 - **Environment conformance.** Every `Environment` implementation passes the shared suite in
   `src/testing/conformance.rs`, run by [`tests/env_conformance.rs`](tests/env_conformance.rs).
   For writes, `MemoryEnv::fail_write_at` injects a failure at each step of a safe write; the

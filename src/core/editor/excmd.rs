@@ -469,6 +469,7 @@ impl Editor {
             CommandId::Job => self.ex_job(&call),
             CommandId::Lsp => self.ex_lsp(&call.command.args),
             CommandId::Trust => self.ex_trust(&call.command.args),
+            CommandId::Git => self.ex_git(&call.command.args),
             CommandId::Recover => {
                 if let Ok(file) = self.ex_file_arg(&call) {
                     self.recover_command(bang, file.as_deref());
@@ -486,6 +487,12 @@ impl Editor {
             CommandId::Mark => self.ex_mark(&call),
             CommandId::Marks => self.ex_marks(&call),
             CommandId::Delmarks => self.ex_delmarks(&call),
+            CommandId::DiffGet => self.ex_diffgetput(&call, false),
+            CommandId::DiffPut => self.ex_diffgetput(&call, true),
+            CommandId::DiffOff => self.ex_diffoff(call.command.bang),
+            CommandId::DiffSplit => self.ex_diffsplit(&call),
+            CommandId::DiffThis => self.ex_diffthis(),
+            CommandId::DiffUpdate => self.ex_diffupdate(call.command.bang),
             CommandId::Registers => self.ex_registers(&call),
             CommandId::Jumps => self.ex_jumps(),
             CommandId::History => self.ex_history(&call.command.args),

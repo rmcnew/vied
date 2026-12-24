@@ -196,7 +196,7 @@ impl Editor {
     /// `%`, `#`, or a file pattern (`*` and `?` are wildcards) that matches the whole name,
     /// its start, its end, or anywhere in it, tried in that order. Buffers in the list are
     /// tried first, then, with `unlisted`, the others.
-    fn find_buffer(&mut self, arg: &str, unlisted: bool) -> Option<BufferId> {
+    pub(super) fn find_buffer(&mut self, arg: &str, unlisted: bool) -> Option<BufferId> {
         if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_digit()) {
             let number = arg.parse::<usize>().unwrap_or(usize::MAX);
             return match self.buffer_by_number(number) {

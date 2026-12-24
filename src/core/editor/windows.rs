@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::core::buffer::{Buffer, BufferId, LoadState};
+use crate::core::buffer::{Buffer, BufferId, BufferKind, LoadState};
 use crate::core::edit::Mode;
 use crate::core::event::Effect;
 use crate::core::layout::{
@@ -39,6 +39,8 @@ pub(super) struct TabPage {
     pub(super) cwd: Option<EnvPath>,
     /// The buffer of the tab page's file tree, once it has one.
     pub(super) tree: Option<BufferId>,
+    /// The tab page's diff mode (`:help diff`: each tab page has its own).
+    pub(super) diff: super::diff::DiffGroup,
 }
 
 impl TabPage {
@@ -50,6 +52,7 @@ impl TabPage {
             windows: BTreeMap::new(),
             cwd: None,
             tree: None,
+            diff: super::diff::DiffGroup::default(),
         }
     }
 }
@@ -902,8 +905,14 @@ impl Editor {
     /// stays, as Vim's quickfix buffer does ('bufhidden' is "hide"), so that a job's output is
     /// never lost.
     pub(super) fn abandon_buffer(&mut self, buffer: BufferId, leave: Leave) {
+        // The other text of a diff (`:Git diff`, "Show differences") is made anew each time;
+        // hidden, it would stay in the diff of the tab page (review M6 H-3).
+        let scratch = self
+            .buffers
+            .get(buffer)
+            .is_some_and(|b| b.kind() == BufferKind::DiffBase);
         if self.windows_showing(buffer) > 0
-            || leave == Leave::Hide
+            || (leave == Leave::Hide && !scratch)
             || self.keeps_list_buffer(buffer)
         {
             return;

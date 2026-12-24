@@ -234,6 +234,7 @@ impl Editor {
         ('a'..='z').any(|letter| buf.marks().get(letter).is_some())
             || self.file_marks.iter().flatten().any(|(b, _)| *b == buffer)
             || self.diagnostics(buffer).is_some()
+            || self.has_git_signs(buffer)
     }
 
     /// The group of the sign of the worst diagnostic on `line`, if it has one.
@@ -303,9 +304,9 @@ impl Editor {
         }
     }
 
-    /// The signs on the lines `first..=last` of `buffer`, for the sign column: the marks on
-    /// each line, at most two, letters before capitals (design §8.2; diagnostics and Git
-    /// changes take precedence once they exist).
+    /// The signs on the lines `first..=last` of `buffer`, for the sign column (design §8.2):
+    /// the worst diagnostic on a line, else its change against the Git index (`+`, `~`, `_`,
+    /// `‾`), else its marks, at most two, letters before capitals.
     #[must_use]
     pub fn signs(&self, buffer: BufferId, first: LineIdx, last: LineIdx) -> Vec<(LineIdx, String)> {
         let Some(buf) = self.buffers.get(buffer) else {
@@ -335,11 +336,17 @@ impl Editor {
                 lines
             })
             .unwrap_or_default();
+        let changed: Vec<(LineIdx, char)> = self
+            .git_signs(buffer, first, last)
+            .into_iter()
+            .filter(|(line, _)| !diagnosed.iter().any(|(l, _)| l == line))
+            .collect();
         let mut marks: Vec<(LineIdx, char)> = lower
             .chain(upper)
             .map(|(pos, letter)| (pos.line, letter))
             .filter(|(line, _)| *line >= first && *line <= last)
             .filter(|(line, _)| !diagnosed.iter().any(|(l, _)| l == line))
+            .filter(|(line, _)| !changed.iter().any(|(l, _)| l == line))
             .collect();
         marks.sort_by_key(|&(line, letter)| (line, letter.is_ascii_uppercase(), letter));
         let mut signs: Vec<(LineIdx, String)> = Vec::new();
@@ -353,10 +360,12 @@ impl Editor {
                 _ => signs.push((line, letter.to_string())),
             }
         }
-        // Diagnostics take the lines they are on, before marks (design §8.2).
+        // Diagnostics, then Git changes, take the lines they are on, before marks (design
+        // §8.2).
         signs.extend(
             diagnosed
                 .into_iter()
+                .chain(changed)
                 .map(|(line, letter)| (line, letter.to_string())),
         );
         signs.sort_by_key(|(line, _)| *line);

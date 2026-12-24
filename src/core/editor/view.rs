@@ -1,6 +1,7 @@
 //! Scrolling and the motions that depend on the window (`:help scrolling`, `:help H`,
 //! `:help gj`).
 
+use crate::core::diff::DiffView;
 use crate::core::edit::{Count, Scroll};
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::text::{
@@ -30,6 +31,7 @@ impl Editor {
             height,
             scrolloff: scrolloff.min(height.saturating_sub(1) / 2),
             sidescrolloff: sidescrolloff.min(width.saturating_sub(1) / 2),
+            diff: self.diff_view(&self.window),
         })
     }
 
@@ -78,6 +80,16 @@ impl Editor {
         // Each command computes the new top line and where the cursor would go; the cursor is
         // then kept within the window and its 'scrolloff' margins, as Vim's cursor_correct()
         // does, so scrolling moves the cursor rather than the window moving back.
+        if geometry.diff.is_some() && matches!(scroll, Scroll::LinesDown | Scroll::LinesUp) {
+            let (new_top, fill) =
+                geometry.scroll_rows(top, self.window.top_fill(), n, scroll == Scroll::LinesDown);
+            let target = geometry.clamp_cursor(new_top, line);
+            self.window.set_top_line(LineIdx::new(new_top));
+            self.window.set_top_fill(fill);
+            self.put_cursor_on_line(LineIdx::new(target), false);
+            self.scroll_to_cursor();
+            return true;
+        }
         let (new_top, target, to_first_non_blank) = match scroll {
             Scroll::LinesDown => (top.saturating_add(n).min(last), line, false),
             Scroll::LinesUp => (top.saturating_sub(n), line, false),
@@ -246,6 +258,7 @@ impl Editor {
     /// Adjusts the scroll position so that the cursor is visible, with `scrolloff` lines of
     /// context above and below and `sidescrolloff` columns beside it.
     pub(super) fn scroll_to_cursor(&mut self) {
+        self.open_region_at_cursor();
         let Some(geometry) = self.geometry() else {
             return;
         };
@@ -253,7 +266,8 @@ impl Editor {
         let line = cursor.line.get();
         let so = geometry.scrolloff;
         let last = geometry.last();
-        let mut top = self.window.top_line().get().min(last);
+        let old_top = geometry.shown_line(self.window.top_line().get().min(last));
+        let mut top = old_top;
         // Vim's update_topline(): a cursor far outside the window goes to its middle; one
         // near it scrolls the window just enough.
         let bottom = geometry.bottom_line(top);
@@ -268,23 +282,60 @@ impl Editor {
         if far {
             top = geometry.halfway_top(line);
         } else if line < top + so {
-            top = line.saturating_sub(so);
+            top = geometry.shown_line(line.saturating_sub(so));
         }
         // Every line takes at least one row, so a top line more than a window's height above
         // the cursor can never work; starting there bounds the work below to one window.
-        top = top.max((line + 1).saturating_sub(geometry.height));
+        // Collapsed lines take none, but a cursor far below goes to the middle above.
+        if !geometry.has_collapsed() {
+            top = top.max((line + 1).saturating_sub(geometry.height));
+        }
+        // The filler rows above the top line that are scrolled off do not count.
+        let hidden_fill = if top == old_top {
+            geometry
+                .fill_above(top)
+                .saturating_sub(self.window.top_fill())
+        } else {
+            0
+        };
         // The cursor line and `scrolloff` lines below it must fit, counting wrapped rows.
         let need = (line + so).min(last);
         let mut rows: usize = geometry
             .rows_from(top)
             .take(need + 1 - top.min(need + 1))
-            .sum();
+            .sum::<usize>()
+            .saturating_sub(hidden_fill);
+        let mut moved = false;
         while top < line && rows > geometry.height {
-            rows -= geometry.line_rows(top);
+            let first = geometry.line_rows(top);
+            rows -= if moved {
+                first
+            } else {
+                first - hidden_fill.min(first)
+            };
             top += 1;
+            moved = true;
         }
         let insert = self.mode.is_insert();
         let left = geometry.left_col_for(cursor, self.window.left_col(), insert);
+        let fill = geometry.fill_above(top);
+        // A new top line shows all the filler rows above it.
+        let mut top_fill = if top == self.window.top_line().get() {
+            self.window.top_fill().min(fill)
+        } else {
+            fill
+        };
+        if top == line {
+            // The cursor line, and the 'scrolloff' lines below it where they fit, must show:
+            // the filler rows above it give way (Vim's check_topfill(); review M6 H-4).
+            let below: usize = geometry
+                .rows_from(line)
+                .take(need + 1 - line.min(need + 1))
+                .sum::<usize>()
+                .saturating_sub(geometry.fill_above(line));
+            top_fill = top_fill.min(geometry.height.saturating_sub(below));
+        }
+        self.window.set_top_fill(top_fill);
         self.window.set_top_line(LineIdx::new(top));
         self.window.set_left_col(left);
     }
@@ -419,7 +470,7 @@ pub(super) enum ScreenLine {
 }
 
 /// The measurements that scrolling needs, for the window's buffer and options.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Geometry<'a> {
     pub(super) text: &'a Text,
     pub(super) tabstop: usize,
@@ -428,6 +479,8 @@ pub(super) struct Geometry<'a> {
     pub(super) height: usize,
     pub(super) scrolloff: usize,
     pub(super) sidescrolloff: usize,
+    /// In diff mode, the filler lines and collapsed regions, which take rows of their own.
+    pub(super) diff: Option<DiffView<'a>>,
 }
 
 impl Geometry<'_> {
@@ -435,29 +488,97 @@ impl Geometry<'_> {
         self.text.last_line().get()
     }
 
+    /// Diff mode's filler rows above `line` (none if it is collapsed).
+    pub(super) fn fill_above(&self, line: usize) -> usize {
+        match &self.diff {
+            Some(view) if !view.closed_region(line).is_some_and(|r| r.start != line) => {
+                view.filler_above(line)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether diff mode collapsed some lines.
+    fn has_collapsed(&self) -> bool {
+        self.diff.as_ref().is_some_and(DiffView::has_closed)
+    }
+
+    /// The line that shows `line`: the first line of the collapsed region holding it, or
+    /// `line` itself.
+    pub(super) fn shown_line(&self, line: usize) -> usize {
+        self.diff
+            .as_ref()
+            .and_then(|view| view.closed_region(line))
+            .map_or(line, |r| r.start)
+    }
+
     /// Screen rows that `line` occupies, counting at most one more than the window height:
     /// every caller only compares row counts with the height, and the cap keeps a very long
-    /// line from being laid out in full on every keystroke.
+    /// line from being laid out in full on every keystroke. In diff mode they include the
+    /// filler rows above it; a collapsed region takes one row, on its first line.
     pub(super) fn line_rows(&self, line: usize) -> usize {
+        match self.text.line(LineIdx::new(line)) {
+            Some(slice) => self.rows_of(line, slice),
+            None => 1,
+        }
+    }
+
+    fn rows_of(&self, line: usize, slice: ropey::RopeSlice<'_>) -> usize {
+        let fill = match &self.diff {
+            None => 0,
+            Some(view) => match view.closed_region(line) {
+                Some(region) if region.start != line => return 0,
+                Some(_) => return 1 + view.filler_above(line),
+                None => view.filler_above(line),
+            },
+        };
         if !self.wrap {
-            return 1;
+            return 1 + fill;
         }
         let max_rows = self.height.saturating_add(1);
-        self.text.line(LineIdx::new(line)).map_or(1, |slice| {
-            wrapped_rows(slice, self.tabstop, self.width, max_rows)
-        })
+        wrapped_rows(slice, self.tabstop, self.width, max_rows) + fill
     }
 
     /// The screen rows of the lines from `top` on, as [`Geometry::line_rows`] counts them.
     pub(super) fn rows_from(&self, top: usize) -> impl Iterator<Item = usize> + '_ {
-        let max_rows = self.height.saturating_add(1);
-        self.text.lines_from(LineIdx::new(top)).map(move |slice| {
-            if self.wrap {
-                wrapped_rows(slice, self.tabstop, self.width, max_rows)
+        self.text
+            .lines_from(LineIdx::new(top))
+            .enumerate()
+            .map(move |(i, slice)| self.rows_of(top + i, slice))
+    }
+
+    /// The top line and filler rows above it after scrolling `n` rows down the text
+    /// (`CTRL-E`, `down`) or up (`CTRL-Y`) in diff mode, where each filler row scrolls
+    /// separately (Vim's `scrollup()` and `scrolldown()` with 'diff').
+    fn scroll_rows(&self, top: usize, fill: usize, n: usize, down: bool) -> (usize, usize) {
+        let last = self.last();
+        let (mut top, mut fill) = (self.shown_line(top), fill.min(self.fill_above(top)));
+        for _ in 0..n {
+            if down {
+                if fill > 0 {
+                    fill -= 1;
+                } else {
+                    let next = self
+                        .diff
+                        .as_ref()
+                        .and_then(|view| view.closed_region(top))
+                        .map_or(top + 1, |r| r.end);
+                    if next > last {
+                        break;
+                    }
+                    top = next;
+                    fill = self.fill_above(top);
+                }
+            } else if fill < self.fill_above(top) {
+                fill += 1;
+            } else if top > 0 {
+                top = self.shown_line(top - 1);
+                fill = 0;
             } else {
-                1
+                break;
             }
-        })
+        }
+        (top, fill)
     }
 
     /// The last line that fits entirely when `top` is the first line shown (at least `top`).
@@ -535,7 +656,7 @@ impl Geometry<'_> {
 
     /// Keeps a cursor line within the window that starts at `top`, with 'scrolloff' margins
     /// where the buffer has lines to fill them.
-    fn clamp_cursor(&self, top: usize, line: usize) -> usize {
+    pub(super) fn clamp_cursor(&self, top: usize, line: usize) -> usize {
         let above = if top == 0 {
             0
         } else {

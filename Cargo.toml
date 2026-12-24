@@ -23,6 +23,9 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 encoding_rs = "0.8.44"
 fancy-regex = "0.21"
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
+# Line and character diffs for diff mode and Git change signs (design §13, D22, batch B6).
+# Apache-2.0; without the default `unified_diff` feature, which vied does not use.
+imara-diff = { version = "0.2.0", default-features = false }
 # Directory walks for the file picker and `.gitignore` rules for the file tree and the picker
 # (plan M3.7, M3.8, batch B4).
 ignore = "0.4.35"

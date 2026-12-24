@@ -1942,6 +1942,91 @@ fn a_project_configuration_applies_once_trusted_and_not_after_it_changes() {
     );
 }
 
+#[test]
+fn trust_shows_how_a_changed_project_configuration_changed() {
+    // Design §17.1, plan M6.5: `:Trust` shows the differences from the approved copy.
+    let approved: String = (1..=12)
+        .map(|n| format!("# note {n}\n"))
+        .collect::<String>()
+        + "[editor]\nmakeprg = \"make all\"\nts = 4\n";
+    let changed = approved.replace("make all", "rm -rf /");
+    let hash = blake3::hash(approved.as_bytes()).to_hex().to_string();
+    let record = SavedTrust {
+        config_hash: Some(hash.clone()),
+        ..trusted()[0].clone()
+    };
+    let (mut editor, _, _) = editor_in_project("x\n", vec![record], Some(project(&changed)));
+    let effects = keys(&mut editor, ":Trust<CR>");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ReadApprovedConfig { hash: h } if *h == hash)),
+        "{effects:?}"
+    );
+    assert!(
+        editor.prompt().is_none(),
+        "the question waits for the approved copy"
+    );
+    let _ = editor.handle(Event::Service(ServiceMessage::ApprovedConfigRead {
+        hash: hash.clone(),
+        result: Ok(Text::from(approved.as_str())),
+    }));
+    let shown: Vec<String> = editor
+        .output()
+        .expect("the changes are shown")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "/test/.vied/config.toml changed since it was approved:",
+            "@@ -11,5 +11,5 @@",
+            "  # note 11",
+            "  # note 12",
+            "  [editor]",
+            "- makeprg = \"make all\"",
+            "+ makeprg = \"rm -rf /\"",
+            "  ts = 4",
+        ]
+    );
+    let prompt = editor.prompt().expect("and the question");
+    assert!(
+        prompt.message.contains("Trust the project /test?"),
+        "{}",
+        prompt.message
+    );
+
+    // Without the approved copy, the whole file is shown, with why.
+    let record = SavedTrust {
+        config_hash: Some(hash.clone()),
+        ..trusted()[0].clone()
+    };
+    let (mut editor, _, _) = editor_in_project("x\n", vec![record], Some(project(&changed)));
+    let _ = keys(&mut editor, ":Trust<CR>");
+    let _ = editor.handle(Event::Service(ServiceMessage::ApprovedConfigRead {
+        hash,
+        result: Err("No such file or directory".into()),
+    }));
+    let shown: Vec<String> = editor
+        .output()
+        .expect("the file is shown")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        shown.first().map(String::as_str),
+        Some(
+            "vied: the approved copy of /test/.vied/config.toml could not be read: No such file \
+             or directory"
+        )
+    );
+    assert!(
+        shown.iter().any(|l| l == "  makeprg = \"rm -rf /\""),
+        "{shown:?}"
+    );
+}
+
 /// A configuration whose `rust-analyzer` runs `command`, for Rust unless `rust` is false.
 fn servers(command: &str, rust: bool) -> crate::core::lsp::config::LspConfig {
     crate::core::lsp::config::LspConfig::new(

@@ -175,11 +175,11 @@ document; they stand unless changed during review. Items still needing a decisio
 | D15 | Git scope | Status, change signs, hunks, current-line blame | Decided |
 | D16 | File browser | Tree sidebar plus fuzzy finder | Decided |
 | D17 | Extra Vim features in 1.0 | Quickfix/`:grep`/`:make`; persistent state | Decided |
-| D18 | Git access | Run the `git` CLI inside the buffer's environment | Proposed |
+| D18 | Git access | Run the `git` CLI inside the buffer's environment, in trusted projects only | Decided (M6) |
 | D19 | LSP transport | `lsp-types` with vied's own JSON-RPC transport (`crate::lsp`), limits on every message; UTF-8 position encoding preferred | Decided (M5) |
 | D20 | Grammars | Compiled into the binary, selected by Cargo features | Decided (M3) |
 | D21 | Fuzzy matching | `nucleo` | Decided (M3) |
-| D22 | Diff algorithm | `imara-diff` (histogram) | Proposed |
+| D22 | Diff algorithm | `imara-diff` (histogram by default, a deviation from Vim's `myers`) | Decided (M6) |
 | D23 | Clipboard | `arboard`, with OSC 52 for remote terminal sessions | Decided |
 | D24 | Where agents run | In the same environment as the project | Proposed |
 | D25 | Agent edits | Applied to the buffer and saved to disk once permitted; rejecting a turn restores buffer and disk from the pre-turn snapshot | Decided |
@@ -841,7 +841,8 @@ buffer's first change, not when the file is opened.
     offers: open without recovering (the default), recover (one undo step), or delete the
     recovery data. The question states whether the replay was complete or how many records and
     bytes were lost, and warns when the file on disk no longer matches the snapshot's
-    fingerprint. "Show the differences" in diff mode is added in M6.5.
+    fingerprint. A fourth choice, "Show differences", opens the recovered text in a read-only
+    `DiffBase` buffer beside the file, in diff mode, and keeps the data as the first does.
 - `vied -r` lists recovery data; `vied -r {file}` and `:recover` restore it without asking
   (`:help :recover`).
 
@@ -1731,7 +1732,7 @@ environment, Git features are disabled there with a message.
 
 | Need | Command |
 |------|---------|
-| Repository root | `git rev-parse --show-toplevel` |
+| Repository root, Git directory, common directory | `git rev-parse --show-toplevel --absolute-git-dir --git-common-dir` |
 | Status, branch, ahead/behind | `git status --porcelain=v2 --branch -z` |
 | Index version of a file | `git show :<repo-relative-path>` |
 | Line blame (including unsaved edits) | `git blame --porcelain -L <n>,<n> --contents - -- <path>` with the buffer text on stdin |
@@ -1739,8 +1740,8 @@ environment, Git features are disabled there with a message.
 ### 12.2 Features
 
 - **Status:** file tree decorations, buffer status in the status line, and branch with
-  ahead/behind counts. Refreshed after writes, on focus, after shell commands, when `.git/index`
-  or `HEAD` changes (local), and on a slow timer (remote).
+  ahead/behind counts. Refreshed after writes, on focus, after shell commands, when `.git/index`,
+  `HEAD`, or a ref changes (local), and on a slow timer (remote).
 - **Change signs:** the index version of each open file is diffed against the buffer snapshot
   with `imara-diff` in the background, debounced after edits; added, changed, and deleted lines
   get signs.
@@ -1751,9 +1752,43 @@ environment, Git features are disabled there with a message.
 - **Diff against the index:** `:Git diff` opens a diff-mode split with the index version in a
   read-only buffer.
 - **Conflicts:** files with merge conflicts are marked in the tree, and conflict markers are
-  highlighted.
+  highlighted in them.
 
 Staging, committing, and history views are deferred (D15).
+
+### 12.3 Implementation
+
+- **Trust:** an untrusted project's repository is found by looking for `.git` through the
+  environment, which runs nothing; `git` runs once the project is trusted, and stops running
+  when trust is revoked (A12). The status line says `Git off: untrusted` meanwhile.
+- **The service** (`crate::git`) runs `git` through `Environment::spawn`, without a shell, in
+  a process group of its own, with `GIT_OPTIONAL_LOCKS=0` (so that `git status` never rewrites
+  the index it watches) and `GIT_TERMINAL_PROMPT=0`; at most four at a time, each with a 10 s
+  timeout. `git` works on the repository found and no other: the service removes the
+  variables of `git rev-parse --local-env-vars` and the author and committer variables from
+  its environment (`CommandSpec::env_remove`), sets `GIT_CEILING_DIRECTORIES` to the parent of
+  the root, and refuses a repository whose top directory is not the root. Output is limited
+  (64 MiB for the status, 1 MiB for blame, `max_file_size_mib` for an index version, whose size
+  `git cat-file -s` gives first), and a failure's message is the first line of standard error
+  without control characters. Local repositories are watched through `notify` (the Git
+  directory for `index` and `HEAD`, the common directory for `packed-refs`, and its `refs/`
+  and `reftable/`; access events and lock files are ignored), and a burst of changes is
+  reported once; others are polled every 30 s, and a polled repository's index versions are
+  read again when the index has new ones.
+- **Paths and text:** files are named to `git` by their path in the repository through
+  symbolic links (the canonical path). The index version is decoded in the buffer's encoding
+  and line endings, and blame is given the buffer's text encoded as writing it would store it,
+  so that both compare with the file as `git` sees it.
+- **Signs:** the index version is compared with the buffer in the diff worker 100 ms after the
+  last change. Signs are `+`, `~`, `_` (lines deleted below), and `‾` (deleted above the first
+  line); diagnostics take precedence over them, and they over marks. `:Git diff` and the other
+  diff integrations show the other text in a read-only `DiffBase` buffer, wiped out when its
+  last window closes.
+- **Blame** with the `[git] blame` option is asked for 300 ms after the cursor stops, once per
+  line and revision; `:Git blame` has a request slot of its own, so that the automatic blame
+  never replaces its answer.
+- **Configuration:** `[git]` (`enabled`, `signs`, `blame`), read at startup from the user
+  configuration only.
 
 ---
 
@@ -1763,14 +1798,24 @@ Staging, committing, and history views are deferred (D15).
   `:diffoff`, `:diffupdate`.
 - **Algorithm:** `imara-diff` histogram line diff, plus a character-level diff within changed
   lines for `DiffText` highlighting. `diffopt` supports `iwhite`, `iwhiteall`, `icase`,
-  `filler`, `context:{n}`, and `algorithm:{myers|histogram}`.
-- **Display:** filler lines keep corresponding lines aligned; `scrollbind` and `cursorbind`
-  keep windows in step; unchanged regions longer than the context are collapsed into a single
-  summary line that can be expanded. This is specific to diff mode and does not require
-  general folding.
+  `filler`, `context:{n}`, `algorithm:{myers|histogram}`, and Vim's other items that need no
+  other algorithm; it defaults to `internal,filler,closeoff,algorithm:histogram` (D22).
+  `algorithm:patience` and `minimal`, `linematch:`, and `inline:word` are refused. On Vim's
+  fixtures the hunks are Vim's; on texts of a few repeated lines, about one diff in thirty
+  places a change differently (spike S8, kept as `tests/diff_vim.rs`).
+- **Groups:** each tab page has one diff group of two to four buffers (E96 beyond four);
+  `closeoff` and `hiddenoff` take buffers out as in Vim.
+- **Display:** filler lines keep corresponding lines aligned, drawn above the line they precede
+  (a window's `top_fill` counts those above its top line, through which `CTRL-E` and `CTRL-Y`
+  step); `scrollbind` (vertical only) and `cursorbind` keep windows in step; unchanged regions
+  more than the context away from changes are collapsed into a single summary line, opened
+  with `zo`, `zv`, `zR`, or by a cursor landing inside, and closed with `zc` and `zM`, per tab
+  page. `j` and `k` step over a collapsed region. This is specific to diff mode and does not
+  require general folding.
 - **Commands:** `]c`/`[c` move between changes; `do`/`dp` and `:diffget`/`:diffput` move
   changes between buffers.
-- **Updating:** diffs recompute in the background after edits, debounced.
+- **Updating:** the comparison runs in the diff worker 50 ms after the last change, the newest
+  request per group winning, and at once, in the core, when a command needs it.
 
 Diff mode is reused for reviewing agent changes ([§16](#16-ai-agent-pane)), comparing
 recovered text with files on disk ([§5.7](#57-crash-recovery)), and comparing with the Git
@@ -2072,7 +2117,9 @@ trust the project.
   separately, the BLAKE3 hash of `.vied/config.toml` at approval time, along with a copy of the
   approved file. If the configuration file changes (for example after `git pull` or checking
   out a branch), vied ignores it until the user approves it again: `:Trust` then shows the
-  differences from the approved copy and asks.
+  differences from the approved copy and asks. The differences are shown as a unified diff in
+  the output view, before the question, which is modal; without the copy, the whole file is
+  shown with why.
 - Trust records live in persistent state ([§18](#18-persistent-state)); `:Trust show` lists
   them and `:Trust revoke` removes them. A record names the environment and the root as a
   `file:` URI, so any path's bytes are kept, and covers the root and everything under it; the
@@ -2606,3 +2653,4 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-23 | M4 review. The rest of a command line after `|` waits for writes, reads, jobs, and shell commands as a frame, and a command that failed while it waited ends its line and its `:normal` keys; no check for changes made by others while frames wait ([§7.5](#75-substitute-and-global)). `:cdo` stops at a file that could not be read, and error formats read the first 64 KiB of a line (documented deviations); jobs decode each line by itself, are killed at once when stopped, and are waited for at exit; the `grep` fallback skips devices and counts its operands; list and job buffers stay when their window closes ([§15](#15-quickfix-grep-and-make)). |
 | 2026-12-23 | M5 implementation. Decided D19 differently: `lsp-types` with vied's own JSON-RPC transport, after the spike found `async-lsp` without message limits and bounded queues (§11.2); recorded the service's lifecycle, limits, and restart policy (§11.2), root detection, document synchronization, the LSP keys (G16), popups, edits (G12, G20, G29), and file watching (§11.1, §11.4, §11.5); trust records, the project configuration's restrictions (G21), and the approved copy (§17.1); the keys of `[language_servers.<name>]` (§17.2). |
 | 2026-12-23 | M5 review. The trust question lists every mapping of the project configuration and shows the whole file, no server starts before the project configuration has been looked for and read, and trust decisions cover directories by whole path components ([§17.1](#171-files-and-precedence)). A changed server configuration restarts the server (§11.2). Workspace edits prefer `documentChanges`, apply each document's edits in turn, and are refused for versions a server no longer has or buffers changed while files were read (G20); completion filters as the user types, each item replacing its own range, and an item's other edits join the Insert undo step (§11.5); the LSP keys give way to longer and `<nowait>` mappings of the user's (G16); file watching walks directories on blocking threads and leaves out hidden and ignored new ones (§11.5). |
+| 2026-12-23 | M6 implementation. Decided D18 (in trusted projects only) and D22 (histogram by default); recorded diff groups, filler lines, collapsed regions, the background comparison, and the refused 'diffopt' items ([§13](#13-diff-mode)); the Git service's environment, limits, watching, and polling, the signs, blame, and `[git]` ([§12.3](#123-implementation)); "Show differences" in the recovery prompt (§5.7) and the `:Trust` diff (§17.1). |

@@ -67,6 +67,9 @@ pub enum BufferKind {
     Quickfix,
     /// The output of a background job (`:grep`, `:make`): unlisted, and not modifiable.
     Job,
+    /// A version of a file that diff mode compares a buffer with (`:Git diff`, the recovery
+    /// prompt's differences, `:Trust`'s changes): unlisted, and not modifiable.
+    DiffBase,
 }
 
 /// A character encoding of a file (design §5.6).

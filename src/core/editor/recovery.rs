@@ -226,6 +226,7 @@ impl Editor {
             ("Open without recovering", 'o'),
             ("Recover", 'r'),
             ("Delete it", 'd'),
+            ("Show differences", 's'),
         ]);
         self.ask(
             Prompt {
@@ -247,6 +248,7 @@ impl Editor {
                         self.remove_recovery_data(buffer, true);
                         self.info("Recovery data deleted");
                     }
+                    (3, Some((_, text))) => self.show_recovery_differences(buffer, text),
                     // Kept until this buffer is changed, which replaces it.
                     _ => {}
                 }
@@ -269,6 +271,20 @@ impl Editor {
             | PromptPurpose::Trust { .. }
             | PromptPurpose::LspMessage { .. } => {}
         }
+    }
+
+    /// "Show differences": compares the file with the recovered text in diff mode, the
+    /// recovered text on the left in a read-only buffer, from which `do` takes changes. As
+    /// with "Open without recovering", the recovery data stays until the buffer is changed.
+    fn show_recovery_differences(&mut self, buffer: BufferId, text: Text) {
+        if buffer != self.window.buffer() {
+            return;
+        }
+        let Some(name) = self.buffers.get(buffer).map(|b| b.display_name()) else {
+            return;
+        };
+        self.open_diff_base(&format!("[recovered] {name}"), text);
+        self.info("The recovered text is on the left; do takes a change from it");
     }
 
     /// Replaces the buffer's text with recovered text, as one undo step.
@@ -691,7 +707,7 @@ mod tests {
         assert!(!prompt.message.contains("WARNING"), "{}", prompt.message);
         assert_eq!(
             prompt.choices_line(),
-            "[O]pen without recovering, (R)ecover, (D)elete it: "
+            "[O]pen without recovering, (R)ecover, (D)elete it, (S)how differences: "
         );
         let effects = keys(&mut editor, "r");
         assert!(editor.prompt().is_none());
@@ -701,6 +717,55 @@ mod tests {
         assert_eq!(journals(&effects).len(), 1);
         let _ = keys(&mut editor, "u");
         assert_eq!(text(&editor), "old");
+    }
+
+    #[test]
+    fn show_differences_compares_the_file_with_the_recovered_text() {
+        // Plan M6.5: "Show differences in diff mode" in the recovery prompt.
+        let (mut editor, buffer) = open("one\ntwo");
+        let _ = answer(&mut editor, buffer, false, Some(found("one\nTWO\nthree")));
+        assert_eq!(
+            editor.prompt().expect("a question").choices_line(),
+            "[O]pen without recovering, (R)ecover, (D)elete it, (S)how differences: "
+        );
+        let effects = keys(&mut editor, "s");
+        assert!(editor.prompt().is_none());
+        assert_eq!(
+            editor.window().buffer(),
+            buffer,
+            "the file's window stays current"
+        );
+        assert_eq!(text(&editor), "one\ntwo");
+        assert_eq!(
+            message(&editor),
+            "The recovered text is on the left; do takes a change from it"
+        );
+        assert!(editor.in_diff(buffer));
+        let recovered = editor
+            .buffers()
+            .find(|b| b.kind() == crate::core::buffer::BufferKind::DiffBase)
+            .expect("the recovered text's buffer");
+        assert_eq!(recovered.text().contents(), "one\nTWO\nthree");
+        assert_eq!(editor.buffer_name(recovered), "[recovered] /test/file.txt");
+        let recovered = recovered.id();
+        assert!(editor.in_diff(recovered));
+        // The data stays until the buffer is changed.
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::RemoveRecovery { .. }))
+        );
+        // `do` takes a change from the recovered text.
+        let mut effects = keys(&mut editor, "]cdo");
+        while let Some(effect) = effects.pop() {
+            if let Effect::Diff(job) = effect {
+                let done = crate::core::diff::run_job(&job);
+                effects.extend(
+                    editor.handle(Event::Service(ServiceMessage::DiffDone(Box::new(done)))),
+                );
+            }
+        }
+        assert_eq!(text(&editor), "one\nTWO\nthree");
     }
 
     #[test]

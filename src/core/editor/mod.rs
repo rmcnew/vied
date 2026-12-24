@@ -15,10 +15,12 @@ mod cmdcomplete;
 mod cmdedit;
 mod cmdhistory;
 mod cmdline;
+mod diff;
 mod display;
 mod excmd;
 mod filecmd;
 mod files;
+mod git;
 mod global;
 mod helpcmd;
 mod history;
@@ -251,6 +253,8 @@ pub struct EditorConfig {
     pub quickfix: QuickfixConfig,
     /// The language servers (`[language_servers.<name>]`).
     pub lsp: crate::core::lsp::config::LspConfig,
+    /// Git's settings (`[git]`).
+    pub git: crate::core::git::GitSettings,
 }
 
 impl Default for EditorConfig {
@@ -278,6 +282,7 @@ impl Default for EditorConfig {
             color_depth: ColorDepth::default(),
             quickfix: QuickfixConfig::default(),
             lsp: crate::core::lsp::config::LspConfig::default(),
+            git: crate::core::git::GitSettings::default(),
         }
     }
 }
@@ -378,6 +383,14 @@ pub struct Editor {
     prompt: Option<(Prompt, PromptPurpose)>,
     /// Buffers whose files are being read again.
     reloading: Vec<BufferId>,
+    /// Git's state: change signs.
+    git: git::GitState,
+    /// Names diff groups and background comparisons.
+    next_diff: u64,
+    /// The background comparisons asked for, by serial.
+    diff_jobs: HashMap<u64, diff::DiffRequest>,
+    /// Where the current window was at the end of the last event ('scrollbind').
+    diff_bind: Option<diff::BindState>,
     /// A check for changes made by others waits for Normal mode.
     check_wanted: bool,
     /// Recover the first file opened (`vied -r {file}`).
@@ -604,6 +617,10 @@ impl Editor {
             pending_write: None,
             prompt: None,
             reloading: Vec::new(),
+            git: git::GitState::new(config.git),
+            next_diff: 0,
+            diff_jobs: HashMap::new(),
+            diff_bind: None,
             check_wanted: false,
             recover_first: config.recover,
             recover_on_load: None,
@@ -855,13 +872,20 @@ impl Editor {
                 self.layout();
             }
             // Vim checks for changes made by others when it regains focus (`:help timestamp`).
-            Event::Terminal(TerminalEvent::FocusGained) => self.check_current_file(),
+            Event::Terminal(TerminalEvent::FocusGained) => {
+                self.check_current_file();
+                self.git_refresh();
+            }
             Event::Terminal(TerminalEvent::FocusLost) => {}
             Event::Terminal(TerminalEvent::Mouse(input)) => self.handle_mouse(input),
             Event::Timer(TYPEAHEAD_TIMER) => self.run_typeahead(),
             Event::Timer(lsp::LSP_SYNC_TIMER) => self.lsp_sync_timer(),
             Event::Timer(CLIPBOARD_TIMER) => self.clipboard_timed_out(),
             Event::Timer(mappings::MAPPING_TIMER) => self.mapping_timed_out(),
+            Event::Timer(diff::DIFF_TIMER) => self.diff_timer(),
+            Event::Timer(git::GIT_SIGNS_TIMER) => self.git_signs_timer(),
+            Event::Timer(git::GIT_POLL_TIMER) => self.git_poll_timer(),
+            Event::Timer(git::GIT_BLAME_TIMER) => self.git_blame_timer(),
             Event::Timer(_) => {}
             Event::Service(message) => self.handle_service(message),
             Event::Shutdown(reason) => {
@@ -878,6 +902,8 @@ impl Editor {
             self.fit_gutters();
             self.collect_lsp();
             self.next_trust_question();
+            self.collect_diff();
+            self.collect_git();
         }
         self.collect_journal();
         self.collect_syntax();
@@ -1493,6 +1519,7 @@ impl Editor {
                 self.file_written(buffer, revision, &location, result);
                 if saved {
                     self.lsp_saved(buffer);
+                    self.git_refresh();
                 }
                 if frames {
                     self.resume_commands();
@@ -1524,7 +1551,11 @@ impl Editor {
             ServiceMessage::PickerExported { id, items, more } => {
                 self.picker_exported(id, items, more);
             }
-            ServiceMessage::ShellDone { id, result } => self.shell_done(id, result),
+            ServiceMessage::ShellDone { id, result } => {
+                self.shell_done(id, result);
+                // A shell command may have changed the repository.
+                self.git_refresh();
+            }
             ServiceMessage::JobStarted { id, fallback } => self.job_started(id, fallback),
             ServiceMessage::JobOutput { id, text } => self.job_output(id, &text),
             ServiceMessage::JobDone { id, result } => {
@@ -1548,9 +1579,14 @@ impl Editor {
             ServiceMessage::ProjectConfigFound(found) => {
                 self.project_config_found(found.map(|f| *f))
             }
+            ServiceMessage::ApprovedConfigRead { hash, result } => {
+                self.approved_config_read(&hash, result);
+            }
             ServiceMessage::ConfigLoaded(update) => self.config_loaded(*update),
             ServiceMessage::Parsed(result) => self.syntax_parsed(*result),
             ServiceMessage::Highlighted(result) => self.syntax_highlighted(*result),
+            ServiceMessage::DiffDone(done) => self.diff_done(*done),
+            ServiceMessage::Git(event) => self.git_event(*event),
             ServiceMessage::ThemeLoaded { name, path, result } => {
                 self.theme_loaded(&name, &path, result);
             }

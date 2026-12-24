@@ -5,8 +5,8 @@
 //! A project's file cannot set what would weaken vied's protections (design G21): the
 //! persistence skip list (`[persist]`), the log level (`[log]`), the container engine and
 //! `devcontainer` path (`[container]`), or the shell (`shell` and the other `shell` options of
-//! `[editor]`). Settings that apply only when vied starts (`[files]`, `[search]`, `[shell]`)
-//! are not read from it either. Such keys are reported and ignored. Before the user decides,
+//! `[editor]`). Settings that apply only when vied starts (`[files]`, `[git]`, `[search]`,
+//! `[shell]`) are not read from it either. Such keys are reported and ignored. Before the user decides,
 //! the trust prompt lists every command the file configures, and every mapping, since the keys
 //! of a mapping can run any command.
 //!
@@ -31,6 +31,7 @@ const RESTRICTED_SECTIONS: &[(&str, &str)] = &[
     ("log", "a log level could record file contents"),
     ("container", "the container engine runs commands"),
     ("files", "it applies only in the user configuration"),
+    ("git", "it applies only in the user configuration"),
     ("search", "it applies only in the user configuration"),
     ("shell", "it applies only in the user configuration"),
 ];
@@ -86,6 +87,32 @@ pub async fn find_project(env: &EnvHandle, start: &EnvPath) -> Option<ProjectCon
         dir = current.parent().filter(|p| p != &current);
     }
     None
+}
+
+/// Reads the approved copy of a project's file, `<hash>.toml` in `dir` (the state
+/// directory's `trust/`), for `:Trust`'s differences.
+///
+/// # Errors
+///
+/// Returns why the copy could not be read: a hash that is not hex, a missing or unreadable
+/// file, one larger than the configuration's size limit, or one that is not UTF-8.
+pub async fn read_approved_copy(
+    env: &EnvHandle,
+    dir: &EnvPath,
+    hash: &str,
+) -> Result<String, String> {
+    // The hash is hex digits only, so the name stays in `dir`.
+    if hash.is_empty() || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("the approved copy's name is not a hash".to_string());
+    }
+    let path = dir
+        .join(format!("{hash}.toml").as_bytes())
+        .map_err(|e| e.to_string())?;
+    let bytes = env
+        .read_to_end(&path, MAX_CONFIG_BYTES)
+        .await
+        .map_err(|e| e.to_string())?;
+    String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8"))
 }
 
 /// The commands a project's file configures, as the trust prompt lists them (design G21).

@@ -18,14 +18,16 @@ use ratatui::style::{Color, Modifier, Style};
 
 use super::sanitize::{sanitize, sanitize_tail, sanitize_to_width, wrap_to_width};
 use crate::core::buffer::{BufferKind, LoadState};
+use crate::core::diff::{DiffView, LineStatus};
 use crate::core::edit::{Mode, VisualKind};
 use crate::core::editor::{
     Editor, Gutter, ListChars, MessageKind, Output, Prompt, ScreenWindow, Selection, TabLabel,
 };
+use crate::core::git::conflict_marker;
 use crate::core::location::EnvId;
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::presentation::StatusComponent;
-use crate::core::search::LineMatches;
+use crate::core::search::{LineMatches, Pattern};
 use crate::core::text::{
     ByteCol, CellContent, DisplayCell, DisplayCol, LineCells, LineIdx, Position, Text,
     display_col_of, line_width, tab_width,
@@ -329,77 +331,25 @@ struct SearchMatches {
 }
 
 impl SearchMatches {
-    /// Finds the matches on `rows` lines from `top`, searching a slice of the text made of
-    /// those lines and a margin around them (design §7.4).
-    fn find(editor: &Editor, text: &Text, top: LineIdx, rows: usize, current: bool) -> Self {
+    /// Finds the matches on the runs of lines a window shows, each `(top, rows)`: `rows`
+    /// lines from `top`, searching a slice of the text made of those lines and a margin
+    /// around them (design §7.4). Diff mode's collapsed regions lie between runs and are not
+    /// searched (review M6 M-5); the bytes searched are bounded over all runs together.
+    fn find(editor: &Editor, text: &Text, runs: &[(LineIdx, usize)], current: bool) -> Self {
         // An incremental search shows its match in the current window only.
         let preview = editor.search_preview().filter(|_| current);
-        let Some(pattern) = editor.search_highlight() else {
-            return Self {
-                ranges: Vec::new(),
-                preview,
-            };
-        };
-        let first = top.get().saturating_sub(HLSEARCH_MARGIN);
-        let last = top
-            .get()
-            .saturating_add(rows)
-            .saturating_add(HLSEARCH_MARGIN)
-            .min(text.last_line().get());
-        let mut slice = String::new();
-        let mut line_starts = Vec::new();
-        for line in first..=last {
-            if slice.len() > HLSEARCH_MAX_BYTES {
-                break;
-            }
-            if line > first {
-                slice.push('\n');
-            }
-            line_starts.push(slice.len());
-            if let Some(content) = text.line(LineIdx::new(line)) {
-                for chunk in content.chunks() {
-                    slice.push_str(chunk);
-                }
-            }
-        }
-        // Matches come in order: one that starts below the window's last line, and every
-        // later one, is not shown. The text below stays in the slice for matches that start
-        // in the window and end below it.
-        let below = top
-            .get()
-            .saturating_add(rows)
-            .checked_sub(first)
-            .and_then(|i| line_starts.get(i))
-            .copied()
-            .unwrap_or(usize::MAX);
         let mut ranges = Vec::new();
-        for found in LineMatches::new(pattern, &slice, 0) {
-            // A failed search (the backtrack limit) leaves the rest unhighlighted.
-            let Ok(found) = found else { break };
-            if found.start >= below {
-                break;
-            }
-            if found.is_empty() {
-                continue;
-            }
-            // A match may span lines: split it at each line break.
-            let mut index = line_starts.partition_point(|&s| s <= found.start) - 1;
-            let mut start = found.start;
-            while start < found.end {
-                let line_start = line_starts.get(index).copied().unwrap_or(0);
-                let line_end = line_starts
-                    .get(index + 1)
-                    .map_or(slice.len(), |next| next - 1);
-                let end = found.end.min(line_end);
-                if end > start {
-                    ranges.push((
-                        LineIdx::new(first + index),
-                        start - line_start,
-                        end - line_start,
-                    ));
+        if let Some(pattern) = editor.search_highlight() {
+            let mut budget = HLSEARCH_MAX_BYTES;
+            for (i, &(top, rows)) in runs.iter().enumerate() {
+                // Only the first run looks above itself, for a match that starts above the
+                // window; the others start below the region before them, so that the ranges
+                // stay in order.
+                let margin = if i == 0 { HLSEARCH_MARGIN } else { 0 };
+                search_run(pattern, text, (top, rows), margin, &mut budget, &mut ranges);
+                if budget == 0 {
+                    break;
                 }
-                index += 1;
-                start = line_end + 1;
             }
         }
         Self { ranges, preview }
@@ -560,6 +510,8 @@ struct CellMarks {
     special: Option<Group>,
     /// The underline of a diagnostic the cell is in.
     diagnostic: Option<Group>,
+    /// Diff mode's background of the line, or `DiffText` on changed text.
+    diff: Option<Group>,
     search: Option<HighlightLayer>,
     paren: bool,
     selected: bool,
@@ -575,6 +527,9 @@ impl WindowLook<'_> {
         }
         if let Some(group) = marks.special {
             layers.set(HighlightLayer::Syntax, theme.group(group));
+        }
+        if let Some(group) = marks.diff {
+            layers.set(HighlightLayer::Diff, theme.group(group));
         }
         if let Some(group) = marks.diagnostic {
             layers.set(HighlightLayer::Diagnostics, theme.group(group));
@@ -596,17 +551,45 @@ impl WindowLook<'_> {
     }
 }
 
-/// Draws a line's most serious diagnostic after its text, two columns past `x` on row `y`
-/// ('diagnostictext'), where there is room.
-fn draw_diagnostic_text(
-    buf: &mut Buffer,
+/// Whether a line is a merge conflict marker, read from its first eight bytes.
+fn is_conflict_marker(slice: ropey::RopeSlice<'_>) -> bool {
+    let mut head = [0; 8];
+    let mut len = 0;
+    for (cell, byte) in head.iter_mut().zip(slice.bytes()) {
+        *cell = byte;
+        len += 1;
+    }
+    head.get(..len).and_then(conflict_marker).is_some()
+}
+
+/// What is drawn after the end of line `line`: a file tree's Git mark, the most serious
+/// diagnostic with 'diagnostictext', or the blame of the cursor line with `[git] blame`.
+fn eol_text(
     editor: &Editor,
     buffer: crate::core::buffer::BufferId,
     line: LineIdx,
+    diagnostic_text: bool,
+) -> Option<(String, Group)> {
+    if let Some((mark, group)) = editor.tree_git_mark(buffer, line.get()) {
+        return Some((mark.to_string(), group));
+    }
+    if diagnostic_text && let Some((text, group)) = editor.diagnostic_text(buffer, line) {
+        return Some((format!("■ {text}"), group));
+    }
+    editor
+        .line_blame(buffer, line)
+        .map(|text| (text.to_string(), Group::GitBlame))
+}
+
+/// Draws [`eol_text`] two cells after column `x` of row `y`, cut at the window's edge.
+fn draw_eol_text(
+    buf: &mut Buffer,
+    editor: &Editor,
+    (buffer, line, diagnostic_text): (crate::core::buffer::BufferId, LineIdx, bool),
     (rect, x, y): (Rect, usize, u16),
     look: &Look<'_>,
 ) {
-    let Some((text, group)) = editor.diagnostic_text(buffer, line) else {
+    let Some((text, group)) = eol_text(editor, buffer, line, diagnostic_text) else {
         return;
     };
     let start = x + 2;
@@ -614,7 +597,7 @@ fn draw_diagnostic_text(
     if start >= width || y >= rect.bottom() {
         return;
     }
-    let shown = sanitize_to_width(&format!("■ {text}"), width - start);
+    let shown = sanitize_to_width(&text, width - start);
     put_str(
         buf,
         rect.x + u16::try_from(start).unwrap_or(0),
@@ -680,6 +663,175 @@ fn blank_gutter(buf: &mut Buffer, rect: Rect, y: u16, gutter: &Gutter, styles: (
     }
 }
 
+/// Diff mode's group for byte `byte` of a line with `status`: `DiffAdd`, `DiffChange`, or
+/// `DiffText` on the text that differs.
+fn diff_group(status: &LineStatus<'_>, byte: usize) -> Option<Group> {
+    match status {
+        LineStatus::Same => None,
+        LineStatus::Added => Some(Group::DiffAdd),
+        LineStatus::Changed(ranges) => Some(if ranges.iter().any(|r| r.contains(&byte)) {
+            Group::DiffText
+        } else {
+            Group::DiffChange
+        }),
+    }
+}
+
+/// Draws one of diff mode's filler rows, which stand for lines other buffers have: `-` across
+/// the window in `DiffDelete` ('fillchars' `diff:-`).
+fn draw_filler_row(
+    buf: &mut Buffer,
+    (gutter_rect, rect): (Rect, Rect),
+    y: u16,
+    gutter: &Gutter,
+    styles: (Style, Style),
+    look: &Look<'_>,
+) {
+    if gutter_rect.width > 0 {
+        blank_gutter(buf, gutter_rect, y, gutter, styles);
+    }
+    let style = look.style(Group::DiffDelete);
+    for x in rect.x..rect.right() {
+        put(buf, x, y, "-", style);
+    }
+}
+
+/// The summary line of `count` collapsed lines starting with `first` (Vim's `foldtext()`):
+/// `+-- 12 lines: ` and the first line without its indent, filled with `-` ('fillchars'
+/// `fold:-`) to `width`.
+fn summary_text(first: &str, count: usize, width: usize) -> String {
+    let label = if count == 1 { "line" } else { "lines" };
+    let head = format!("+--{count:>3} {label}: {}", first.trim_start());
+    let mut shown = sanitize_to_width(&head, width);
+    let used = unicode_width::UnicodeWidthStr::width(shown.as_str());
+    shown.extend(std::iter::repeat_n('-', width.saturating_sub(used)));
+    shown
+}
+
+/// Adds the matches on `rows` lines from `top` to `ranges`, searching those lines, `margin`
+/// lines above them, and [`HLSEARCH_MARGIN`] lines below, at most `budget` bytes, which it
+/// lowers by the bytes it searched.
+fn search_run(
+    pattern: &Pattern,
+    text: &Text,
+    (top, rows): (LineIdx, usize),
+    margin: usize,
+    budget: &mut usize,
+    ranges: &mut Vec<(LineIdx, usize, usize)>,
+) {
+    let first = top.get().saturating_sub(margin);
+    let last = top
+        .get()
+        .saturating_add(rows)
+        .saturating_add(HLSEARCH_MARGIN)
+        .min(text.last_line().get());
+    let mut slice = String::new();
+    let mut line_starts = Vec::new();
+    for line in first..=last {
+        if slice.len() > *budget {
+            break;
+        }
+        if line > first {
+            slice.push('\n');
+        }
+        line_starts.push(slice.len());
+        if let Some(content) = text.line(LineIdx::new(line)) {
+            for chunk in content.chunks() {
+                slice.push_str(chunk);
+            }
+        }
+    }
+    *budget = budget.saturating_sub(slice.len());
+    // Matches come in order: one that starts below the run's last line, and every later
+    // one, is not shown. The text below stays in the slice for matches that start in the
+    // run and end below it.
+    let below = top
+        .get()
+        .saturating_add(rows)
+        .checked_sub(first)
+        .and_then(|i| line_starts.get(i))
+        .copied()
+        .unwrap_or(usize::MAX);
+    for found in LineMatches::new(pattern, &slice, 0) {
+        // A failed search (the backtrack limit) leaves the rest unhighlighted.
+        let Ok(found) = found else { break };
+        if found.start >= below {
+            break;
+        }
+        if found.is_empty() {
+            continue;
+        }
+        // A match may span lines: split it at each line break.
+        let mut index = line_starts.partition_point(|&s| s <= found.start) - 1;
+        let mut start = found.start;
+        while start < found.end {
+            let line_start = line_starts.get(index).copied().unwrap_or(0);
+            let line_end = line_starts
+                .get(index + 1)
+                .map_or(slice.len(), |next| next - 1);
+            let end = found.end.min(line_end);
+            if end > start {
+                ranges.push((
+                    LineIdx::new(first + index),
+                    start - line_start,
+                    end - line_start,
+                ));
+            }
+            index += 1;
+            start = line_end + 1;
+        }
+    }
+}
+
+/// The runs of lines a window shows from `top` to `last`, each `(first line, lines)`: one
+/// run, or in diff mode the lines between collapsed regions, whose text is not shown.
+fn shown_runs(diff: Option<&DiffView<'_>>, top: usize, last: usize) -> Vec<(LineIdx, usize)> {
+    let Some(view) = diff.filter(|v| v.has_closed()) else {
+        return vec![(LineIdx::new(top), last.saturating_sub(top) + 1)];
+    };
+    let mut runs = Vec::new();
+    let mut start = None;
+    let mut line = top;
+    while line <= last {
+        match view.closed_region(line) {
+            Some(region) => {
+                if let Some(from) = start.take() {
+                    runs.push((LineIdx::new(from), line - from));
+                }
+                line = region.end.max(line + 1);
+            }
+            None => {
+                start.get_or_insert(line);
+                line += 1;
+            }
+        }
+    }
+    if let Some(from) = start {
+        runs.push((LineIdx::new(from), last + 1 - from));
+    }
+    runs
+}
+
+/// The last line a window starting at `top` shows on `rows` rows when diff mode collapsed
+/// some lines, each region taking one row; a bound, as wrapped lines and filler rows take
+/// more.
+fn last_shown_line(diff: Option<&DiffView<'_>>, top: usize, rows: usize, last: usize) -> usize {
+    let Some(view) = diff.filter(|v| v.has_closed()) else {
+        return top.saturating_add(rows.saturating_sub(1)).min(last);
+    };
+    let mut line = top;
+    for _ in 1..rows {
+        let next = view.closed_region(line).map_or(line + 1, |r| r.end);
+        if next > last {
+            break;
+        }
+        line = next;
+    }
+    view.closed_region(line)
+        .map_or(line, |r| r.end - 1)
+        .min(last)
+}
+
 fn draw_window(
     buf: &mut Buffer,
     rect: Rect,
@@ -716,12 +868,15 @@ fn draw_window(
     let width = usize::from(rect.width);
     let mut y = rect.y;
     let mut line = window.top_line();
-    let last_shown = LineIdx::new(
-        line.get()
-            .saturating_add(usize::from(rect.height).saturating_sub(1))
-            .min(text.last_line().get()),
-    );
-    let matches = SearchMatches::find(editor, text, line, usize::from(rect.height), shown.current);
+    let diff = editor.diff_view(window);
+    let last_shown = LineIdx::new(last_shown_line(
+        diff.as_ref(),
+        line.get(),
+        usize::from(rect.height),
+        text.last_line().get(),
+    ));
+    let runs = shown_runs(diff.as_ref(), line.get(), last_shown.get());
+    let matches = SearchMatches::find(editor, text, &runs, shown.current);
     let signs = editor.signs(window.buffer(), line, last_shown);
     let cursor_line = options
         .flag(OptionId::CursorLine, context)
@@ -738,6 +893,7 @@ fn draw_window(
             .flatten(),
     };
     let diagnostic_text = options.flag(OptionId::DiagnosticText, context);
+    let conflicted = editor.has_conflicts(window.buffer());
     let sign_style = look.style(Group::SignColumn);
     let number_style = look.style(Group::LineNr);
     let cursor_number_style = if cursor_line.is_some() {
@@ -774,6 +930,49 @@ fn draw_window(
 
     while y < rect.bottom() {
         let Some(slice) = text.line(line) else { break };
+        let mut status = LineStatus::Same;
+        if let Some(diff) = &diff {
+            // The filler rows above the line; above the top line, those not scrolled off.
+            let mut fill = diff.filler_above(line.get());
+            if line == window.top_line() {
+                fill = fill.min(window.top_fill());
+            }
+            for _ in 0..fill {
+                if y >= rect.bottom() {
+                    break;
+                }
+                draw_filler_row(buf, (gutter_rect, rect), y, &gutter, gutter_styles, look);
+                y += 1;
+            }
+            if y >= rect.bottom() {
+                break;
+            }
+            if let Some(region) = diff.closed_region(line.get()) {
+                let first = LineIdx::new(region.start);
+                if gutter_width > 0 {
+                    draw_gutter(
+                        buf,
+                        gutter_rect,
+                        y,
+                        &gutter,
+                        (first, cursor.line),
+                        None,
+                        (sign_style, number_style, cursor_number_style),
+                    );
+                }
+                let first_text = text.line(first).map(|l| l.to_string()).unwrap_or_default();
+                let summary = summary_text(&first_text, region.len(), width);
+                put_str(buf, rect.x, y, &summary, look.style(Group::Folded));
+                if region.contains(&cursor.line.get()) {
+                    view.cursor = Some(ScreenPos::new(rect.x, y));
+                }
+                view.bottom_line = Some(region.end - 1);
+                y += 1;
+                line = LineIdx::new(region.end);
+                continue;
+            }
+            status = diff.status(line.get());
+        }
         let cursor_col = (line == cursor.line).then_some(cursor.col);
         let len = slice.len_bytes();
         if gutter_width > 0 {
@@ -786,6 +985,7 @@ fn draw_window(
                 .map(|(_, s)| s.as_str());
             let line_sign_style = editor
                 .diagnostic_sign_group(window.buffer(), line)
+                .or_else(|| editor.git_sign_group(window.buffer(), line))
                 .map_or(sign_style, |group| look.style(group));
             draw_gutter(
                 buf,
@@ -830,6 +1030,11 @@ fn draw_window(
         {
             line_spans.push((start, end.min(len), look.theme.group(group)));
         }
+        // A merge conflict's markers stand out from the text around them (design §12.2).
+        if conflicted && is_conflict_marker(slice) {
+            line_spans.clear();
+            line_spans.push((0, len, look.theme.group(Group::ConflictMarker)));
+        }
         let mut syntax = LineSpans {
             spans: &line_spans,
             index: 0,
@@ -849,6 +1054,25 @@ fn draw_window(
                 buf,
                 Rect::new(rect.x, y, rect.width, rows.min(rect.bottom() - y)),
                 tui(style),
+            );
+        }
+        // Diff mode's background reaches the right edge too.
+        if let Some(group) = diff_group(&status, usize::MAX) {
+            let rows = if wrap {
+                usize::from(rect.bottom() - y)
+                    .min(crate::core::text::wrapped_rows(slice, tabstop, width, usize::MAX).max(1))
+            } else {
+                1
+            };
+            let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+            let marks = CellMarks {
+                diff: Some(group),
+                ..CellMarks::default()
+            };
+            fill(
+                buf,
+                Rect::new(rect.x, y, rect.width, rows.min(rect.bottom() - y)),
+                window_look.cell(line, None, marks),
             );
         }
         // Where the line's text starts and ends, without leading and trailing spaces, for
@@ -940,6 +1164,7 @@ fn draw_window(
                         .filter(|(start, end, _)| (*start..*end).contains(&cell.byte.get()))
                         .map(|(_, _, group)| *group)
                         .min_by_key(|g| *g as u8),
+                    diff: diff_group(&status, cell.byte.get()),
                     search: matches.layer(line, cell.byte),
                     paren: paren_at(line, cell.byte),
                     selected: selected(line, &cell, at),
@@ -1047,8 +1272,14 @@ fn draw_window(
             if len == 0 && eol_selected && eol_char.is_none() {
                 draw_eol(buf, 0, y);
             }
-            if diagnostic_text && fully_drawn {
-                draw_diagnostic_text(buf, editor, window.buffer(), line, (rect, x, y), look);
+            if fully_drawn {
+                draw_eol_text(
+                    buf,
+                    editor,
+                    (window.buffer(), line, diagnostic_text),
+                    (rect, x, y),
+                    look,
+                );
             }
         } else {
             let left = window.left_col().get();
@@ -1076,6 +1307,7 @@ fn draw_window(
                         .filter(|(start, end, _)| (*start..*end).contains(&cell.byte.get()))
                         .map(|(_, _, group)| *group)
                         .min_by_key(|g| *g as u8),
+                    diff: diff_group(&status, cell.byte.get()),
                     search: matches.layer(line, cell.byte),
                     paren: paren_at(line, cell.byte),
                     selected: selected(line, &cell, at),
@@ -1165,12 +1397,11 @@ fn draw_window(
                     draw_eol(buf, eol - left, y);
                 }
             }
-            if diagnostic_text && eol >= left {
-                draw_diagnostic_text(
+            if eol >= left {
+                draw_eol_text(
                     buf,
                     editor,
-                    window.buffer(),
-                    line,
+                    (window.buffer(), line, diagnostic_text),
                     (rect, eol - left, y),
                     look,
                 );
@@ -1198,6 +1429,22 @@ fn draw_window(
         view.bottom_line = Some(line.get());
         y += 1;
         line = line.saturating_add(1);
+    }
+    // Diff mode's filler rows after the last line.
+    if let Some(diff) = &diff
+        && line.get() > text.last_line().get()
+    {
+        let mut fill = diff.filler_above(line.get());
+        if line == window.top_line() {
+            fill = fill.min(window.top_fill());
+        }
+        for _ in 0..fill {
+            if y >= rect.bottom() {
+                break;
+            }
+            draw_filler_row(buf, (gutter_rect, rect), y, &gutter, gutter_styles, look);
+            y += 1;
+        }
     }
     // The `~` lines after the end of the buffer start after the sign column (Vim's
     // win_draw_end()).
@@ -1299,6 +1546,7 @@ fn status_component(
             (!parts.is_empty()).then(|| parts.join(" "))
         }
         StatusComponent::Lsp => editor.lsp_status().filter(|_| shown.current),
+        StatusComponent::Git => editor.git_status_line(window.buffer()),
     }
 }
 
@@ -1397,6 +1645,7 @@ fn draw_status_line(
         let next = [
             StatusComponent::Encoding,
             StatusComponent::FileType,
+            StatusComponent::Git,
             StatusComponent::Mode,
         ]
         .into_iter()
@@ -1960,6 +2209,7 @@ mod tests {
     use crate::core::event::{
         Effect, Event, ExternalChange, LoadedFile, ServiceMessage, TerminalEvent,
     };
+    use crate::core::git::RepoStatus;
     use crate::core::keymap::{NotationContext, parse_keys};
     use crate::core::location::{EnvPath, Location};
     use crate::core::options::OptionValue;
@@ -2570,6 +2820,257 @@ mod tests {
             results,
         ))));
         insta::assert_snapshot!(screen(&editor));
+    }
+
+    /// An editor comparing `/test/a.txt`, holding `a`, with `/test/b.txt`, holding `b`, side
+    /// by side, with the comparison made as the diff worker would.
+    fn diff_editor(a: &str, b: &str, width: u16, height: u16) -> Editor {
+        let mut editor = editor(a, "/test/a.txt", width, height, &[]);
+        let mut effects = Vec::new();
+        for key in parse_keys(
+            ":vert diffsplit /test/b.txt<CR><C-w>p",
+            NotationContext::default(),
+        )
+        .expect("valid notation")
+        {
+            effects.extend(editor.handle(Event::Terminal(TerminalEvent::Key(key))));
+        }
+        while let Some(effect) = effects.pop() {
+            match effect {
+                Effect::LoadFile { buffer, .. } => {
+                    let file = LoadedFile {
+                        text: Text::from(b),
+                        metadata: FileMetadata {
+                            end_of_line: true,
+                            ..FileMetadata::default()
+                        },
+                        bytes: u64::try_from(b.len()).unwrap_or(0),
+                    };
+                    effects.extend(editor.handle(Event::Service(ServiceMessage::FileLoaded {
+                        buffer,
+                        result: Ok(file),
+                    })));
+                }
+                Effect::Diff(job) => {
+                    let done = crate::core::diff::run_job(&job);
+                    let message = ServiceMessage::DiffDone(Box::new(done));
+                    effects.extend(editor.handle(Event::Service(message)));
+                }
+                _ => {}
+            }
+        }
+        let _ = editor.prepare_draw();
+        editor
+    }
+
+    #[test]
+    fn diff_mode_marks_changes_and_shows_filler_lines() {
+        let a = "one\ntwo\nthree\nfour\nfive";
+        let b = "one\n2wo\nthree\nextra\nmore\nfour\nfive";
+        let editor = diff_editor(a, b, 40, 10);
+        insta::assert_snapshot!("diff_changes", style_map(&editor));
+    }
+
+    /// Review M6 M-5: 'hlsearch' finds the matches below a collapsed region holding more
+    /// text than one frame searches, which it skips.
+    #[test]
+    fn hlsearch_skips_collapsed_regions() {
+        let lines: Vec<String> = (1..=12_000)
+            .map(|n| format!("line {n} {}", "x".repeat(100)))
+            .collect();
+        let mut a = lines.clone();
+        let mut b = lines;
+        if let (Some(first), Some(last)) = (b.get_mut(1), a.get_mut(11_996)) {
+            *first = "changed".into();
+            *last = "needle one".into();
+        }
+        if let Some(last) = b.get_mut(11_996) {
+            *last = "needle two".into();
+        }
+        let mut editor = diff_editor(&a.join("\n"), &b.join("\n"), 80, 30);
+        keys_with_searches(&mut editor, ":set hlsearch<CR>/needle<CR>gg");
+        let _ = editor.prepare_draw();
+        let styled = styled_screen(&editor);
+        assert!(styled.contains("needle one"), "{styled}");
+        assert!(styled.contains('Y'), "{styled}");
+    }
+
+    #[test]
+    fn shown_runs_without_collapsed_regions_are_one_run() {
+        assert_eq!(shown_runs(None, 3, 7), vec![(LineIdx::new(3), 5)]);
+    }
+
+    #[test]
+    fn diff_mode_collapses_unchanged_lines() {
+        let lines: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+        let a = lines.join("\n");
+        let b = a.replace("line 18", "line eighteen");
+        let editor = diff_editor(&a, &b, 50, 14);
+        insta::assert_snapshot!("diff_collapsed", screen(&editor));
+    }
+
+    /// An editor showing `/test/a.txt` holding `text`, in a trusted repository whose Git
+    /// service is scripted: `status` for the status, `index` for the file's index version,
+    /// and a blame of every line by Ada Lovelace.
+    fn git_editor(text: &str, index: Option<&str>, status: RepoStatus) -> Editor {
+        use crate::core::git::{Blame, GitCommand, GitEvent, GitSettings, Repository};
+        use crate::core::state::SavedState;
+        use crate::core::trust::{SavedTrust, TrustDecision};
+        let config = EditorConfig {
+            width: 60,
+            height: 9,
+            git: GitSettings {
+                blame: true,
+                ..GitSettings::default()
+            },
+            ..EditorConfig::default()
+        };
+        let mut editor = Editor::new(config, Arc::new(ManualClock::default()));
+        let mut effects = editor.handle(Event::Service(ServiceMessage::StateLoaded {
+            state: Box::new(SavedState {
+                trust: vec![SavedTrust {
+                    env: "local".into(),
+                    root: "file:///test".into(),
+                    decision: TrustDecision::Trusted,
+                    config_hash: None,
+                    time: 1,
+                }],
+                ..SavedState::default()
+            }),
+            notice: None,
+        }));
+        let path = EnvPath::new("/test/a.txt").expect("absolute path");
+        effects.extend(editor.open(vec![Location::local(path)]));
+        if let Some(buffer) = effects.iter().find_map(|e| match e {
+            Effect::LoadFile { buffer, .. } => Some(*buffer),
+            _ => None,
+        }) {
+            effects.extend(editor.handle(Event::Service(ServiceMessage::FileLoaded {
+                buffer,
+                result: Ok(LoadedFile {
+                    text: Text::from(text),
+                    metadata: FileMetadata {
+                        end_of_line: true,
+                        ..FileMetadata::default()
+                    },
+                    bytes: u64::try_from(text.len()).unwrap_or(0),
+                }),
+            })));
+        }
+        let root = EnvPath::new("/test").expect("absolute path");
+        for _ in 0..100 {
+            let Some(effect) = effects.pop() else { break };
+            let event = match effect {
+                Effect::Git(command) => match *command {
+                    GitCommand::Discover { request, .. } => GitEvent::Discovered {
+                        request,
+                        result: Ok(Some(root.clone())),
+                    },
+                    GitCommand::Open { env, root } => {
+                        effects.extend(editor.handle(Event::Service(ServiceMessage::Git(
+                            Box::new(GitEvent::Opened {
+                                env,
+                                root: root.clone(),
+                                result: Ok(Repository {
+                                    root: root.clone(),
+                                    git_dir: None,
+                                    common_dir: None,
+                                }),
+                            }),
+                        ))));
+                        GitEvent::Status {
+                            env,
+                            root,
+                            result: Ok(status.clone()),
+                        }
+                    }
+                    GitCommand::Status { env, root } => GitEvent::Status {
+                        env,
+                        root,
+                        result: Ok(status.clone()),
+                    },
+                    GitCommand::IndexText {
+                        buffer,
+                        serial,
+                        path,
+                        ..
+                    } => GitEvent::IndexText {
+                        buffer,
+                        serial,
+                        path,
+                        result: Ok(index.map(Text::from)),
+                    },
+                    GitCommand::Blame { request, .. } => GitEvent::Blame {
+                        request,
+                        result: Ok(Blame {
+                            commit: Some("1a2b3c4".into()),
+                            author: "Ada Lovelace".into(),
+                            time: 1_798_000_000,
+                            summary: "Add the parser".into(),
+                        }),
+                    },
+                    GitCommand::Close { .. } => continue,
+                },
+                Effect::Diff(job) => {
+                    let done = crate::core::diff::run_job(&job);
+                    effects.extend(
+                        editor.handle(Event::Service(ServiceMessage::DiffDone(Box::new(done)))),
+                    );
+                    continue;
+                }
+                Effect::SetTimer { id, .. } => {
+                    effects.extend(editor.handle(Event::Timer(id)));
+                    continue;
+                }
+                _ => continue,
+            };
+            effects.extend(editor.handle(Event::Service(ServiceMessage::Git(Box::new(event)))));
+        }
+        let _ = editor.prepare_draw();
+        editor
+    }
+
+    fn git_status(path: &str, kind: crate::core::git::StatusKind) -> RepoStatus {
+        RepoStatus {
+            branch: crate::core::git::Branch {
+                oid: Some("1a2b3c4d".into()),
+                head: Some("main".into()),
+                upstream: Some("origin/main".into()),
+                ahead: 1,
+                behind: 2,
+            },
+            files: vec![crate::core::git::FileStatus {
+                path: path.as_bytes().to_vec(),
+                kind,
+                index_oid: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn git_signs_branch_and_blame() {
+        use crate::core::git::{Change, StatusKind};
+        let modified = StatusKind::Changed {
+            index: Change::Unmodified,
+            worktree: Change::Modified,
+        };
+        let editor = git_editor(
+            "one\nTWO\nthree\nfour\nfive",
+            Some("zero\none\ntwo\nthree\nfive\nsix"),
+            git_status("a.txt", modified),
+        );
+        insta::assert_snapshot!("git_signs", style_map(&editor));
+    }
+
+    #[test]
+    fn git_conflict_markers_stand_out() {
+        let text = "fn main() {\n<<<<<<< HEAD\n    one();\n=======\n    two();\n>>>>>>> topic\n}";
+        let editor = git_editor(
+            text,
+            None,
+            git_status("a.txt", crate::core::git::StatusKind::Conflicted),
+        );
+        insta::assert_snapshot!("git_conflict", style_map(&editor));
     }
 
     #[test]

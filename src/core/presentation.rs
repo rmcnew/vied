@@ -54,11 +54,14 @@ pub enum StatusComponent {
     Diagnostics,
     /// What a language server reports it is doing (`$/progress`), in the current window.
     Lsp,
+    /// The Git branch with its ahead and behind counts, and the file's status letter
+    /// (`main ↑1 M`); `Git off: untrusted` until the project is trusted.
+    Git,
 }
 
 impl StatusComponent {
     /// Every component, in the order the configuration names them.
-    pub const ALL: [StatusComponent; 9] = [
+    pub const ALL: [StatusComponent; 10] = [
         StatusComponent::Mode,
         StatusComponent::Env,
         StatusComponent::File,
@@ -68,6 +71,7 @@ impl StatusComponent {
         StatusComponent::Position,
         StatusComponent::Diagnostics,
         StatusComponent::Lsp,
+        StatusComponent::Git,
     ];
 
     /// The name the configuration uses.
@@ -83,6 +87,7 @@ impl StatusComponent {
             StatusComponent::Position => "position",
             StatusComponent::Diagnostics => "diagnostics",
             StatusComponent::Lsp => "lsp",
+            StatusComponent::Git => "git",
         }
     }
 
@@ -125,6 +130,7 @@ impl Default for StatusLineLayout {
                 StatusComponent::Env,
                 StatusComponent::File,
                 StatusComponent::Flags,
+                StatusComponent::Git,
             ],
             right: vec![
                 StatusComponent::Lsp,
