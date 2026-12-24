@@ -191,8 +191,65 @@ pub struct SshEnv {
     id: EnvId,
     host: SshHost,
     options: SshOptions,
-    state: tokio::sync::Mutex<ConnState>,
+    /// Shared with the file streams this environment hands out, which report a lost
+    /// connection after the call that made them has returned (review M7 H-5).
+    state: Arc<tokio::sync::Mutex<ConnState>>,
     usage: Arc<Usage>,
+}
+
+/// `ssh`'s process group while it starts a master (review M7 L-2): if the start is
+/// abandoned, timed out or cancelled, the whole group is killed, with any `ProxyCommand` or
+/// askpass helper it started; `kill_on_drop` would stop only `ssh` itself.
+struct LaunchGroup(Option<rustix::process::Pid>);
+
+impl Drop for LaunchGroup {
+    fn drop(&mut self) {
+        if let Some(group) = self.0.take() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// What reports a lost connection: the environment, and each stream it hands out.
+#[derive(Clone)]
+struct LossReport {
+    id: EnvId,
+    state: Arc<tokio::sync::Mutex<ConnState>>,
+    usage: Arc<Usage>,
+    status: Option<StatusSink>,
+}
+
+impl LossReport {
+    /// `conn` broke: unless a newer connection replaced it, the next operation connects
+    /// again, and the status line says so.
+    async fn lost(&self, conn: &Arc<Connection>, reason: &str) {
+        let mut state = self.state.lock().await;
+        if state.current.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)) {
+            state.current = None;
+            self.usage.connected.store(false, Ordering::Release);
+            tracing::warn!(env = %self.id, reason, "connection lost");
+            if let Some(sink) = &self.status {
+                sink(EnvState::Disconnected {
+                    reason: reason.to_owned(),
+                });
+            }
+        }
+    }
+
+    /// Maps an SFTP error, noting a lost connection.
+    async fn fail(
+        &self,
+        conn: &Arc<Connection>,
+        op: EnvOp,
+        path: Option<&EnvPath>,
+        error: &openssh_sftp_client::Error,
+    ) -> EnvError {
+        let (error, lost) = sftp_error(op, path, error);
+        if lost {
+            self.lost(conn, "the connection was lost").await;
+        }
+        error
+    }
 }
 
 /// Numbers temporary and backup files.
@@ -309,7 +366,7 @@ impl SshEnv {
             id: EnvId::Ssh(host.clone()),
             host,
             options,
-            state: tokio::sync::Mutex::new(ConnState::default()),
+            state: Arc::new(tokio::sync::Mutex::new(ConnState::default())),
             usage: Arc::new(Usage {
                 last: Mutex::new(Instant::now()),
                 children: AtomicUsize::new(0),
@@ -534,8 +591,19 @@ impl SshEnv {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("{} could not start: {e}", self.options.program.display()))?;
+        let mut group = LaunchGroup(
+            child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw),
+        );
         let mut stderr = child.stderr.take();
         let status = tokio::time::timeout(self.options.auth_timeout, child.wait()).await;
+        if matches!(status, Ok(Ok(_))) {
+            // `ssh` ended: the master it left in the background is in its group, on purpose.
+            group.0 = None;
+        }
+        drop(group);
         drop(ticket);
         let mut early = String::new();
         if let Some(stderr) = stderr.as_mut() {
@@ -561,14 +629,16 @@ impl SshEnv {
     /// The connection was lost during an operation: it is dropped and reported, and the next
     /// operation reconnects.
     async fn lost(&self, conn: &Arc<Connection>, reason: &str) {
-        let mut state = self.state.lock().await;
-        if state.current.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)) {
-            state.current = None;
-            self.usage.connected.store(false, Ordering::Release);
-            tracing::warn!(env = %self.id, reason, "connection lost");
-            self.report(EnvState::Disconnected {
-                reason: reason.to_owned(),
-            });
+        self.loss_report().lost(conn, reason).await;
+    }
+
+    /// What reports a lost connection, for a stream that outlives the call making it.
+    fn loss_report(&self) -> LossReport {
+        LossReport {
+            id: self.id.clone(),
+            state: Arc::clone(&self.state),
+            usage: Arc::clone(&self.usage),
+            status: self.options.status.clone(),
         }
     }
 
@@ -580,11 +650,21 @@ impl SshEnv {
         path: Option<&EnvPath>,
         error: &openssh_sftp_client::Error,
     ) -> EnvError {
-        let (error, lost) = sftp_error(op, path, error);
-        if lost {
-            self.lost(conn, "the connection was lost").await;
+        self.loss_report().fail(conn, op, path, error).await
+    }
+
+    /// An SFTP result, its error mapped and a lost connection noted.
+    async fn sftp<T>(
+        &self,
+        conn: &Arc<Connection>,
+        op: EnvOp,
+        path: Option<&EnvPath>,
+        result: Result<T, openssh_sftp_client::Error>,
+    ) -> Result<T, EnvError> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(e) => Err(self.fail(conn, op, path, &e).await),
         }
-        error
     }
 
     /// Ends the master: `ssh -O exit` over its control socket.
@@ -799,7 +879,6 @@ impl SshEnv {
             }
         };
         let mut guard = TempGuard::new(Arc::clone(conn), temp_remote.clone());
-        let fail = |e: &openssh_sftp_client::Error| sftp_error(EnvOp::Write, Some(target), e);
         if existing.is_some() {
             // Private until the original's mode is copied at the end.
             let _ = file.set_permissions(Permissions::from(0o600)).await;
@@ -814,20 +893,24 @@ impl SshEnv {
             }
             bytes = bytes.saturating_add(chunk.len() as u64);
         }
-        if conn.fsync
-            && let Err(e) = file.sync_all().await
-        {
-            return Err(Replace::Failed(fail(&e).0));
+        let write = (EnvOp::Write, Some(target));
+        if conn.fsync {
+            let synced = file.sync_all().await;
+            self.sftp(conn, write.0, write.1, synced)
+                .await
+                .map_err(Replace::Failed)?;
         }
         if let Some(meta) = existing {
             let mode = u16::try_from(mode_of(meta) & 0o7777).unwrap_or(0o644);
-            if let Err(e) = file.set_permissions(Permissions::from(mode)).await {
-                return Err(Replace::Failed(fail(&e).0));
-            }
+            let set = file.set_permissions(Permissions::from(mode)).await;
+            self.sftp(conn, write.0, write.1, set)
+                .await
+                .map_err(Replace::Failed)?;
         }
-        if let Err(e) = file.close().await {
-            return Err(Replace::Failed(fail(&e).0));
-        }
+        let closed = file.close().await;
+        self.sftp(conn, write.0, write.1, closed)
+            .await
+            .map_err(Replace::Failed)?;
         let target_remote = remote_path(EnvOp::Write, target).map_err(Replace::Failed)?;
         if let Err(e) = conn.sftp.fs().rename(&temp_remote, target_remote).await {
             return Err(Replace::Failed(
@@ -858,24 +941,19 @@ impl SshEnv {
         };
         let target_remote = remote_path(EnvOp::Write, target)?.to_owned();
         let backup = if existing.is_some() {
-            let name = String::from_utf8_lossy(target.file_name().unwrap_or_default()).into_owned();
-            let backup = backup_dir
-                .join(fitted_name("", &name, &format!(".{}.bak", unique_suffix())).as_bytes())
-                .map_err(|e| {
-                    EnvError::new(
-                        EnvOp::Write,
-                        Some(target),
-                        EnvErrorKind::InvalidInput,
-                        &e.to_string(),
-                    )
-                })?;
-            self.copy_file(
-                conn,
-                &target_remote,
-                remote_path(EnvOp::Write, &backup)?,
-                true,
-            )
-            .await
+            let first = self
+                .backup_copy(conn, target, &target_remote, backup_dir)
+                .await;
+            // A folder the user cannot write (the reason the file is written in place): the
+            // copy goes to the remote home instead (review M7 H-4).
+            let backup = match (first, conn.info.home.as_ref()) {
+                (Err(e), Some(home))
+                    if e.kind() == EnvErrorKind::PermissionDenied && home != backup_dir =>
+                {
+                    self.backup_copy(conn, target, &target_remote, home).await
+                }
+                (result, _) => result,
+            }
             .map_err(|e| {
                 EnvError::new(
                     EnvOp::Write,
@@ -897,31 +975,29 @@ impl SshEnv {
                 .map(str::to_owned),
         );
         let result: Result<u64, EnvError> = async {
-            let mut file = conn
+            let (op, at) = (EnvOp::Write, Some(target));
+            let opened = conn
                 .sftp
                 .options()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(&target_remote)
-                .await
-                .map_err(|e| sftp_error(EnvOp::Write, Some(target), &e).0)?;
+                .await;
+            let mut file = self.sftp(conn, op, at, opened).await?;
             let mut bytes = 0u64;
             while let Some(chunk) = data.next().await {
                 let chunk = chunk?;
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|e| sftp_error(EnvOp::Write, Some(target), &e).0)?;
+                let written = file.write_all(&chunk).await;
+                self.sftp(conn, op, at, written).await?;
                 bytes = bytes.saturating_add(chunk.len() as u64);
             }
             if conn.fsync {
-                file.sync_all()
-                    .await
-                    .map_err(|e| sftp_error(EnvOp::Write, Some(target), &e).0)?;
+                let synced = file.sync_all().await;
+                self.sftp(conn, op, at, synced).await?;
             }
-            file.close()
-                .await
-                .map_err(|e| sftp_error(EnvOp::Write, Some(target), &e).0)?;
+            let closed = file.close().await;
+            self.sftp(conn, op, at, closed).await?;
             Ok(bytes)
         }
         .await;
@@ -953,7 +1029,39 @@ impl SshEnv {
         }
     }
 
-    /// Copies a remote file over SFTP; `new` refuses an existing destination.
+    /// Copies `target` to a new file in `dir`, readable by its owner only, and returns its
+    /// path.
+    async fn backup_copy(
+        &self,
+        conn: &Arc<Connection>,
+        target: &EnvPath,
+        target_remote: &str,
+        dir: &EnvPath,
+    ) -> Result<EnvPath, EnvError> {
+        let name = String::from_utf8_lossy(target.file_name().unwrap_or_default()).into_owned();
+        let backup = dir
+            .join(fitted_name("", &name, &format!(".{}.bak", unique_suffix())).as_bytes())
+            .map_err(|e| {
+                EnvError::new(
+                    EnvOp::Write,
+                    Some(target),
+                    EnvErrorKind::InvalidInput,
+                    &e.to_string(),
+                )
+            })?;
+        self.copy_file(
+            conn,
+            target_remote,
+            remote_path(EnvOp::Write, &backup)?,
+            true,
+        )
+        .await?;
+        Ok(backup)
+    }
+
+    /// Copies a remote file over SFTP; `new` refuses an existing destination and makes the
+    /// copy readable by its owner only, before any of the text is in it: it is a copy of a
+    /// file that may be private (review M7 H-4).
     async fn copy_file(
         &self,
         conn: &Arc<Connection>,
@@ -961,11 +1069,9 @@ impl SshEnv {
         to: &str,
         new: bool,
     ) -> Result<(), EnvError> {
-        let mut source = conn
-            .sftp
-            .open(from)
-            .await
-            .map_err(|e| sftp_error(EnvOp::Read, None, &e).0)?;
+        let (read, write) = (EnvOp::Read, EnvOp::Write);
+        let opened = conn.sftp.open(from).await;
+        let mut source = self.sftp(conn, read, None, opened).await?;
         let mut options = conn.sftp.options();
         options.write(true);
         if new {
@@ -973,28 +1079,30 @@ impl SshEnv {
         } else {
             options.create(true).truncate(true);
         }
-        let mut dest = options
-            .open(to)
-            .await
-            .map_err(|e| sftp_error(EnvOp::Write, None, &e).0)?;
+        let opened = options.open(to).await;
+        let mut dest = self.sftp(conn, write, None, opened).await?;
+        if new {
+            let set = dest.set_permissions(Permissions::from(0o600)).await;
+            if let Err(error) = self.sftp(conn, write, None, set).await {
+                drop(dest);
+                let _ = conn.sftp.fs().remove_file(to).await;
+                return Err(error);
+            }
+        }
         loop {
-            let chunk = source
-                .read(READ_CHUNK, BytesMut::new())
-                .await
-                .map_err(|e| sftp_error(EnvOp::Read, None, &e).0)?;
-            let Some(chunk) = chunk else { break };
-            dest.write_all(&chunk)
-                .await
-                .map_err(|e| sftp_error(EnvOp::Write, None, &e).0)?;
+            let chunk = source.read(READ_CHUNK, BytesMut::new()).await;
+            let Some(chunk) = self.sftp(conn, read, None, chunk).await? else {
+                break;
+            };
+            let written = dest.write_all(&chunk).await;
+            self.sftp(conn, write, None, written).await?;
         }
         if conn.fsync {
-            dest.sync_all()
-                .await
-                .map_err(|e| sftp_error(EnvOp::Write, None, &e).0)?;
+            let synced = dest.sync_all().await;
+            self.sftp(conn, write, None, synced).await?;
         }
-        dest.close()
-            .await
-            .map_err(|e| sftp_error(EnvOp::Write, None, &e).0)
+        let closed = dest.close().await;
+        self.sftp(conn, write, None, closed).await
     }
 
     /// Removes a directory and everything in it, over SFTP, without following links.
@@ -1265,7 +1373,33 @@ impl fmt::Debug for SshChild {
 impl Drop for SshChild {
     fn drop(&mut self) {
         self.usage.children.fetch_sub(1, Ordering::AcqRel);
+        // Dropped while it runs (its task was cancelled): closing the channel alone leaves
+        // the program running until it next reads or writes, so it is killed, as a local
+        // child is (review M7 H-4).
+        if self.status.is_none()
+            && let Some(pid) = self.pid.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let session = Arc::clone(&self.conn.session);
+            let child = self.child.take();
+            runtime.spawn(async move {
+                kill_remote(session, pid).await;
+                if let Some(child) = child {
+                    let _ = child.disconnect().await;
+                }
+            });
+        }
     }
+}
+
+/// Kills a remote program by the id the wrapper reported.
+async fn kill_remote(session: Arc<Session>, pid: u32) {
+    let mut cmd = session.arc_command("kill");
+    cmd.args(["-s", "KILL", &pid.to_string()]);
+    cmd.stdin(openssh::Stdio::null())
+        .stdout(openssh::Stdio::null())
+        .stderr(openssh::Stdio::null());
+    let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
 }
 
 impl ChildControl for SshChild {
@@ -1304,6 +1438,7 @@ impl ChildControl for SshChild {
                 }
             };
             self.status = Some(status);
+            self.pid = None;
             Ok(status)
         }
         .boxed()
@@ -1314,15 +1449,10 @@ impl ChildControl for SshChild {
             if self.status.is_some() {
                 return Ok(());
             }
-            if let Some(pid) = self.pid {
+            if let Some(pid) = self.pid.take() {
                 // `kill` by the id the wrapper reported: closing the channel alone leaves the
                 // program running until it next reads or writes.
-                let mut cmd = Arc::clone(&self.conn.session).arc_command("kill");
-                cmd.args(["-s", "KILL", &pid.to_string()]);
-                cmd.stdin(openssh::Stdio::null())
-                    .stdout(openssh::Stdio::null())
-                    .stderr(openssh::Stdio::null());
-                let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
+                kill_remote(Arc::clone(&self.conn.session), pid).await;
             }
             if let Some(child) = self.child.take() {
                 let _ = child.disconnect().await;
@@ -1375,14 +1505,21 @@ impl Environment for SshEnv {
                 Err(e) => return Err(self.fail(&conn, EnvOp::Read, Some(path), &e).await),
             };
             let owned = path.clone();
+            let loss = self.loss_report();
             let stream = futures::stream::unfold(Some((file, conn)), move |state| {
                 let owned = owned.clone();
+                let loss = loss.clone();
                 async move {
                     let (mut file, conn) = state?;
                     match file.read(READ_CHUNK, BytesMut::new()).await {
                         Ok(Some(chunk)) => Some((Ok(Bytes::from(chunk)), Some((file, conn)))),
                         Ok(None) => None,
-                        Err(e) => Some((Err(sftp_error(EnvOp::Read, Some(&owned), &e).0), None)),
+                        // A connection lost while the file is read is reported, as by every
+                        // other operation (review M7 H-5).
+                        Err(e) => {
+                            let error = loss.fail(&conn, EnvOp::Read, Some(&owned), &e).await;
+                            Some((Err(error), None))
+                        }
                     }
                 }
             });
@@ -1621,6 +1758,73 @@ mod tests {
                 .is_some_and(|m| m.contains("trying again in")),
             "{messages:?}"
         );
+    }
+
+    /// Whether the process `pid` has ended: it is gone, or a zombie no one has reaped.
+    fn ended(pid: i32) -> bool {
+        let Some(pid) = rustix::process::Pid::from_raw(pid) else {
+            return true;
+        };
+        rustix::process::test_kill_process(pid).is_err()
+            || std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).is_ok_and(
+                |stat| {
+                    stat.rsplit_once(')')
+                        .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+                },
+            )
+    }
+
+    /// Starts a connection with an `ssh` that starts a helper and hangs, until `give_up`
+    /// abandons it, and returns the helper's process id.
+    async fn hung_launch(
+        give_up: impl FnOnce(SshEnv) -> futures::future::BoxFuture<'static, ()>,
+        auth_timeout: Duration,
+    ) -> i32 {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let ssh = dir.path().join("ssh");
+        let script = "#!/bin/sh\nsleep 600 &\necho $! > \"$(dirname \"$0\")/helper\"\nwait\n";
+        std::fs::write(&ssh, script).expect("write");
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut options = SshOptions::new(dir.path().to_path_buf());
+        options.program = ssh;
+        options.auth_timeout = auth_timeout;
+        give_up(SshEnv::new(host(), options)).await;
+        let pid = std::fs::read_to_string(dir.path().join("helper")).expect("the helper ran");
+        pid.trim().parse().expect("a process id")
+    }
+
+    /// Regression (review M7 L-2): a hung `ProxyCommand` or askpass helper outlived a
+    /// connection attempt that timed out or was cancelled.
+    #[tokio::test]
+    async fn an_abandoned_master_start_stops_what_ssh_started() {
+        let timed_out = hung_launch(
+            |env| {
+                Box::pin(async move {
+                    let error = env.connect().await.expect_err("it fails");
+                    assert!(error.to_string().contains("too long"), "{error}");
+                })
+            },
+            Duration::from_secs(1),
+        )
+        .await;
+        let cancelled = hung_launch(
+            |env| {
+                Box::pin(async move {
+                    let attempt = tokio::time::timeout(Duration::from_secs(1), env.connect());
+                    assert!(attempt.await.is_err(), "still waiting");
+                })
+            },
+            Duration::from_secs(600),
+        )
+        .await;
+        for pid in [timed_out, cancelled] {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ended(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(ended(pid), "the helper {pid} still runs");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
@@ -134,6 +134,10 @@ struct State {
     timeless: bool,
     /// How long each operation waits before it runs, as over a network.
     latency: Duration,
+    /// What `idle_for` reports.
+    idle: Option<Duration>,
+    /// How many times `disconnect` was called.
+    disconnects: usize,
 }
 
 impl State {
@@ -302,6 +306,18 @@ impl MemoryEnv {
     /// Makes every operation wait `latency` before it runs, as a remote environment's do.
     pub fn set_latency(&self, latency: Duration) {
         self.lock().latency = latency;
+    }
+
+    /// Makes [`Environment::idle_for`] report `idle`, as a remote environment unused for that
+    /// long does.
+    pub fn set_idle(&self, idle: Option<Duration>) {
+        self.lock().idle = idle;
+    }
+
+    /// How many times [`Environment::disconnect`] has been called.
+    #[must_use]
+    pub fn disconnects(&self) -> usize {
+        self.lock().disconnects
     }
 
     /// Waits for the latency set with [`MemoryEnv::set_latency`], if any.
@@ -728,6 +744,15 @@ impl Environment for MemoryEnv {
             Ok(info)
         }
         .boxed()
+    }
+
+    fn disconnect(&self) -> BoxFuture<'_, ()> {
+        self.lock().disconnects += 1;
+        Box::pin(async {})
+    }
+
+    fn idle_for(&self, _now: Instant) -> Option<Duration> {
+        self.lock().idle
     }
 
     fn read_stream<'a>(&'a self, path: &'a EnvPath) -> BoxFuture<'a, Result<ByteStream, EnvError>> {

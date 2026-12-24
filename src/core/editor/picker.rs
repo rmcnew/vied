@@ -72,12 +72,9 @@ impl Editor {
                     return;
                 };
                 if source == PickerSource::Files {
-                    // `git ls-files` runs only in trusted projects (design A12); vied has no
-                    // trusted projects yet.
-                    PickerFeed::Files {
-                        root,
-                        trusted: false,
-                    }
+                    // `git ls-files` runs only in trusted projects (design A12).
+                    let trusted = self.trust_of(root.env.clone(), &root.path) == Some(true);
+                    PickerFeed::Files { root, trusted }
                 } else {
                     PickerFeed::Grep { root }
                 }
@@ -816,6 +813,45 @@ mod tests {
                 .any(|e| matches!(e, Effect::PickerClose { .. }))
         );
         assert!(items(&effects).iter().any(|i| i.text == "picker"));
+    }
+
+    #[test]
+    fn the_files_picker_uses_git_only_in_a_trusted_project() {
+        // Review M7 H-2: the picker said every project was untrusted, so `git ls-files` never
+        // ran.
+        let mut editor = editor_with_files(files_config(), &["a.txt"]);
+        let trust = vec![crate::core::trust::SavedTrust {
+            env: "local".into(),
+            root: "file:///test".into(),
+            decision: crate::core::trust::TrustDecision::Trusted,
+            config_hash: None,
+            time: 1,
+        }];
+        let _ = editor.handle(Event::Service(ServiceMessage::StateLoaded {
+            state: Box::new(SavedState {
+                trust,
+                ..SavedState::default()
+            }),
+            notice: None,
+        }));
+        let effects = keys(&mut editor, "\\f");
+        assert_eq!(
+            opened(&effects),
+            Some(&PickerFeed::Files {
+                root: Location::local(path("/test")),
+                trusted: true,
+            })
+        );
+        // Elsewhere, the project is not trusted.
+        let _ = keys(&mut editor, "<Esc>:cd /elsewhere<CR>");
+        let effects = keys(&mut editor, "\\f");
+        assert_eq!(
+            opened(&effects),
+            Some(&PickerFeed::Files {
+                root: Location::local(path("/elsewhere")),
+                trusted: false,
+            })
+        );
     }
 
     #[test]

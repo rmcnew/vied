@@ -12,10 +12,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vied::app::registry::EnvRegistry;
 use vied::core::clock::ManualClock;
-use vied::core::editor::{Editor, EditorConfig};
+use vied::core::editor::{Arrangement, Editor, EditorConfig, Startup, StartupFile};
 use vied::core::event::{Effect, Event, ServiceMessage, TerminalEvent};
 use vied::core::keymap::{NotationContext, parse_keys};
-use vied::core::location::{EnvId, EnvPath, Location};
+use vied::core::location::{EnvId, EnvPath, Location, RemoteName};
 use vied::core::remote::{EnvInfo, EnvState, RemoteCommand, RemoteEvent};
 use vied::env::{EnvHandle, EnvResolver, Environment};
 use vied::files::{FileRequest, ServiceConfig, check_file, run_service};
@@ -464,6 +464,57 @@ async fn a_home_name_connects_first_and_then_opens() -> TestResult {
     // Once connected, the home is known: no second connection is asked for.
     h.ex("e ssh://alice@build-01/~/project/notes.txt").await?;
     assert_eq!(h.connects, 1);
+    assert_eq!(h.text(), "notes");
+    Ok(())
+}
+
+#[tokio::test]
+async fn command_line_names_in_remote_homes_keep_their_places() -> TestResult {
+    // Review M7 H-3: `vied -d -O a b +2` with remote names in the home or default directory
+    // diffed an empty buffer, and ran `+2` before the files were read.
+    let mut h = Harness::start().await?;
+    h.mem(Place::Container)
+        .add_file(&EnvPath::new("/root/todo.txt")?, "todo here\n");
+    let remote = |name: &str| -> TestResult<StartupFile> {
+        Ok(StartupFile::Remote(
+            RemoteName::parse(name)?.ok_or("a remote name")?,
+        ))
+    };
+    let startup = Startup {
+        files: vec![
+            remote("ssh://alice@build-01/~/project/notes.txt")?,
+            remote("container://dev/~/todo.txt")?,
+            StartupFile::Located(Location::local(EnvPath::new("/project/notes.txt")?)),
+        ],
+        arrangement: Some((Arrangement::TabPages, None)),
+        diff: false,
+        commands: vec!["s/notes/seen/".to_owned()],
+    };
+    let effects = h.editor.start(startup);
+    h.settle(effects).await?;
+    assert_eq!(h.connects, 2);
+    assert_eq!(h.text(), "seen", "{}", h.message());
+    assert_eq!(
+        h.location(),
+        Some(Location::new(
+            Place::Ssh.id()?,
+            EnvPath::new("/home/alice/project/notes.txt")?
+        ))
+    );
+    h.keys("gt").await?;
+    assert_eq!(h.text(), "todo here", "{}", h.message());
+    assert_eq!(
+        h.location(),
+        Some(Location::new(
+            Place::Container.id()?,
+            EnvPath::new("/root/todo.txt")?
+        ))
+    );
+    h.keys("gt").await?;
+    assert_eq!(
+        h.location(),
+        Some(Location::local(EnvPath::new("/project/notes.txt")?))
+    );
     assert_eq!(h.text(), "notes");
     Ok(())
 }

@@ -196,10 +196,11 @@ Update the table above whenever a top-level file or directory is added.
   multiplexer. Build and run the devcontainer with Podman (in VS Code, set
   `dev.containers.dockerPath` to `podman`).
 - The devcontainer image ([`.devcontainer/Containerfile`](.devcontainer/Containerfile)) also
-  provides the programs that integration tests and manual checks use: Podman, an OpenSSH
-  server, Vim (for the differential editing tests), rust-analyzer, clangd, gopls with Go,
-  Node.js with the Dev Containers CLI, and Zellij. Downloaded tools are pinned by version and
-  SHA-256 hash; update both together.
+  provides the programs that integration tests and manual checks use: a C and C++ compiler,
+  Git, ripgrep, Podman, an OpenSSH server and client, Vim (for the differential editing
+  tests), rust-analyzer, clangd, gopls with Go, Node.js with the Dev Containers CLI, and
+  Zellij. It names every package the tests need, including those the base image already has.
+  Downloaded tools are pinned by version and SHA-256 hash; update both together.
 - The devcontainer runs privileged so that Podman can run containers inside it. Their images
   and containers live in the `vied-podman-storage` volume. A privileged container is not an
   isolation boundary: code run inside it (builds, tests, language servers, agents) has about
@@ -871,15 +872,20 @@ AI providers. Treat every boundary as hostile.
   on a free local port, with a generated host key, user key, `known_hosts`, and an
   `ssh_config` passed with `-F`, so the user's SSH configuration is never read; it checks
   conformance, reconnecting, refused host keys, and a key passphrase relayed through the
-  askpass helper (the real binary, `CARGO_BIN_EXE_vied`). Its container tests run Alpine and a
-  shell-less image (`registry.k8s.io/pause`) with Podman, check that links in a bind mount
-  never reach host files, and run `:Container up` with the Dev Containers CLI. All are
-  ignored by default (plan A8). [`tests/remote_matrix.rs`](tests/remote_matrix.rs), in the
-  default suite, runs the same scenarios on the local machine, an SSH host, and a container,
-  each a `MemoryEnv` that the registry hands out, the remote ones slowed with
-  `MemoryEnv::set_latency`, with the harness answering the core's `Connect`. In the core, a remote environment is just an `EnvId`;
-  `MemoryEnv::with_id` stands for one in service tests, and `MemoryEnv::set_timeless` reports
-  no modification times, as a container's files outside its mounts do.
+  askpass helper (the real binary, `CARGO_BIN_EXE_vied`), a lost connection, and remote
+  processes killed when dropped. Its container tests run Alpine and a shell-less image
+  (`registry.k8s.io/pause`) with Podman, check that links in a bind mount never reach host
+  files, that mounts are verified (a single-file mount, a container user other than vied's),
+  and run `:Container up` with the Dev Containers CLI. All are ignored by default (plan A8).
+  In the default suite, `env::container`'s unit tests use a fake engine, a shell script whose
+  `exec` runs commands on this machine and whose `inspect` prints a JSON file, and `env::ssh`'s
+  a fake `ssh` script. [`tests/remote_matrix.rs`](tests/remote_matrix.rs), in the default
+  suite, runs the same scenarios on the local machine, an SSH host, and a container, each a
+  `MemoryEnv` that the registry hands out, the remote ones slowed with
+  `MemoryEnv::set_latency`, with the harness answering the core's `Connect`. In the core, a
+  remote environment is just an `EnvId`; `MemoryEnv::with_id` stands for one in service
+  tests, `MemoryEnv::set_timeless` reports no modification times, as a container's files
+  outside its mounts do, and `MemoryEnv::set_idle` makes it idle for the idle disconnect.
 - **File scenarios.** [`tests/file_changes.rs`](tests/file_changes.rs) runs the editor core
   with the real file service over `MemoryEnv`: writes, reloads, and changes made by others. It
   also runs the picker service, with scripted `rg` processes for the files and grep sources.

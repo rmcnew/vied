@@ -47,6 +47,7 @@ mod repeat;
 mod search;
 mod setcmd;
 mod shell;
+mod startup;
 mod substitute;
 mod syntax;
 mod tree;
@@ -104,6 +105,7 @@ pub use mouse::MouseTarget;
 pub use output::{MESSAGE_HISTORY, Output};
 pub use repeat::{MAX_MACRO_DEPTH, MAX_TYPEAHEAD, decode_keys, encode_keys};
 pub use shell::DEFAULT_OUTPUT_LIMIT;
+pub use startup::{Startup, StartupFile};
 pub use visual::Selection;
 pub use windows::{Arrangement, MAX_STARTUP_TABS, ScreenWindow, TabLabel};
 
@@ -798,27 +800,37 @@ impl Editor {
     /// ```
     #[ensures(self.cursor_is_valid(), "the cursor lies on a character of its buffer")]
     pub fn run_startup_commands(&mut self, commands: Vec<String>) -> Vec<Effect> {
-        let buffer = self.window.buffer();
-        let loading = self
-            .buffers
-            .get(buffer)
-            .is_some_and(|b| matches!(b.load_state(), LoadState::Loading { .. }));
-        if loading {
-            self.startup_commands = Some((buffer, commands));
-        } else {
-            self.run_commands(commands);
-        }
+        self.run_commands(commands);
         self.collect_journal();
         self.collect_syntax();
         std::mem::take(&mut self.effects)
     }
 
-    /// Runs ex commands one after another until one fails, asks a question, or exits.
+    /// Runs ex commands one after another until one fails, asks a question, or exits. As
+    /// Vim reads a file before the next command runs, the rest wait while the window's file
+    /// is read, and while a command waits for a remote environment to connect (review M7
+    /// H-3).
     fn run_commands(&mut self, commands: Vec<String>) {
-        for command in commands {
+        let mut commands = commands.into_iter();
+        while let Some(command) = commands.next() {
+            let buffer = self.window.buffer();
+            let loading = self
+                .buffers
+                .get(buffer)
+                .is_some_and(|b| matches!(b.load_state(), LoadState::Loading { .. }));
+            if loading {
+                let rest = std::iter::once(command).chain(commands).collect();
+                self.startup_commands = Some((buffer, rest));
+                return;
+            }
             self.failed = false;
+            let waiting = self.pending_connections();
             self.run_ex(&command);
             if self.failed || self.exit.is_some() || self.prompt.is_some() {
+                return;
+            }
+            if self.pending_connections() > waiting {
+                self.run_after_connection(commands.collect());
                 return;
             }
         }
@@ -904,6 +916,7 @@ impl Editor {
             Event::Timer(_) => {}
             Event::Service(message) => self.handle_service(message),
             Event::Shutdown(reason) => {
+                self.drop_askpass_input();
                 let status = match reason {
                     ShutdownReason::Terminate | ShutdownReason::Hangup => ExitStatus::FAILURE,
                 };
@@ -920,6 +933,7 @@ impl Editor {
             self.next_askpass();
             self.collect_diff();
             self.collect_git();
+            self.collect_shown_envs();
         }
         self.collect_journal();
         self.collect_syntax();
@@ -1291,6 +1305,8 @@ impl Editor {
                 self.abandon_commands();
             } else if self.commands_hold_input() {
                 self.interrupt_commands();
+            } else if self.startup_waits() {
+                self.interrupt_startup();
             } else if self.holds_input() {
                 self.interrupt_read_wait();
             }
@@ -1320,6 +1336,7 @@ impl Editor {
     /// window's file to be read.
     fn holds_input(&self) -> bool {
         self.clipboard_wait.is_some()
+            || self.startup_waits()
             || self.shell_running()
             || self.commands_hold_input()
             || (!self.read_wait_interrupted && self.reading_window_file())
@@ -1389,6 +1406,12 @@ impl Editor {
 
     /// Runs one key in the current mode.
     fn process_key(&mut self, key: KeyInput) {
+        if self.askpass_input_active() {
+            // No view drawn over the text (the picker, a popup, the output) takes what is
+            // typed for a password (G23).
+            self.command_line_key(key);
+            return;
+        }
         if self.prompt.is_some() {
             // The next key answers the question, as in Vim's confirm().
             self.prompt_key(key);
@@ -1446,6 +1469,10 @@ impl Editor {
     /// cursor, like `P`), and its first line on the command line.
     fn handle_paste(&mut self, text: &str) {
         self.redraw = true;
+        if self.askpass_input_active() {
+            self.paste_command_line(text);
+            return;
+        }
         if self.prompt.is_some() || self.confirm.is_some() {
             // A question is answered with one key; pasted text does not answer it.
             return;
@@ -2017,6 +2044,7 @@ impl Editor {
             });
             // Like any interrupt, `<C-c>` also drops the keys typed while waiting.
             self.typeahead.clear();
+            self.forget_askpass_keys();
             self.parser.reset();
             self.clipboard_fresh.clear();
             self.info("Interrupted");

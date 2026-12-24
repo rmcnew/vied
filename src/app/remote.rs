@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -50,6 +50,12 @@ const UP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// The longest line of `devcontainer up`'s output passed on.
 const LOG_LINE_LIMIT: usize = 4096;
+
+/// The longest line of `devcontainer up`'s standard output read, where its JSON result is.
+const RESULT_LINE_LIMIT: usize = 1024 * 1024;
+
+/// How much of a program's output is read at a time.
+const READ_CHUNK: usize = 8192;
 
 /// How the remote service connects.
 #[derive(Debug, Clone)]
@@ -149,6 +155,7 @@ pub fn start(
     let service = Service {
         settings,
         registry,
+        shown: Vec::new(),
         askpass,
         statuses: statuses.0,
         events,
@@ -161,6 +168,8 @@ pub fn start(
 struct Service {
     settings: RemoteSettings,
     registry: EnvRegistry,
+    /// The environments whose files windows show, which stay connected (review M7 M-5).
+    shown: Vec<EnvId>,
     askpass: Option<AskpassServer>,
     statuses: mpsc::UnboundedSender<StatusReport>,
     events: mpsc::Sender<ServiceMessage>,
@@ -244,6 +253,7 @@ impl Service {
                     let _ = events.send(ServiceMessage::Remote(Box::new(event))).await;
                 });
             }
+            RemoteCommand::Shown(envs) => self.shown = envs,
             RemoteCommand::ContainerUp { workspace, config } => {
                 let up = ContainerUpRun {
                     cli: self.settings.devcontainer.clone(),
@@ -298,6 +308,9 @@ impl Service {
         };
         let now = Instant::now();
         for env in self.registry.remotes() {
+            if self.shown.contains(&env.id()) {
+                continue;
+            }
             if env.idle_for(now).is_some_and(|idle| idle >= limit) {
                 tracing::info!(env = %env.id(), "closing an idle connection");
                 self.work.spawn(async move { env.disconnect().await });
@@ -463,8 +476,8 @@ impl ContainerUpRun {
             let result = Arc::clone(&result);
             async move {
                 let Some(stdout) = stdout else { return };
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let mut lines = BoundedLines::new(stdout, RESULT_LINE_LIMIT);
+                while let Some((line, _)) = lines.next().await {
                     // The result is a JSON object on a line of its own; the rest is log.
                     match serde_json::from_str::<serde_json::Value>(&line) {
                         Ok(value) if value.get("outcome").is_some() => {
@@ -479,9 +492,12 @@ impl ContainerUpRun {
         };
         let read_err = async {
             let Some(stderr) = stderr else { return };
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                log(clip(line)).await;
+            let mut lines = BoundedLines::new(stderr, LOG_LINE_LIMIT);
+            while let Some((mut line, cut)) = lines.next().await {
+                if cut {
+                    line.push('…');
+                }
+                log(line).await;
             }
         };
         let finished = tokio::time::timeout(UP_TIMEOUT, async {
@@ -522,6 +538,84 @@ impl ContainerUpRun {
             ..up
         })
     }
+}
+
+/// The lines of a program's output, each at most a limit long (review M7 M-1): a line ends at
+/// `\n`, `\r` (a progress line drawn over the last), or `\r\n`, and the rest of a longer line
+/// is dropped as it is read, so that a line that never ends takes no more memory than the
+/// limit.
+struct BoundedLines<R> {
+    reader: R,
+    /// Read and not yet split, from `start`.
+    pending: Vec<u8>,
+    start: usize,
+    limit: usize,
+    /// The last line ended at `\r`: a `\n` right after it ends nothing.
+    after_cr: bool,
+    ended: bool,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> BoundedLines<R> {
+    fn new(reader: R, limit: usize) -> Self {
+        Self {
+            reader,
+            pending: Vec::new(),
+            start: 0,
+            limit,
+            after_cr: false,
+            ended: false,
+        }
+    }
+
+    /// The next line, and whether it was cut short; `None` at the end of the output or after
+    /// an error reading it.
+    async fn next(&mut self) -> Option<(String, bool)> {
+        let mut line = Vec::new();
+        let mut cut = false;
+        loop {
+            let rest = self.pending.get(self.start..).unwrap_or_default();
+            if self.after_cr && !rest.is_empty() {
+                self.after_cr = false;
+                if rest.first() == Some(&b'\n') {
+                    self.start += 1;
+                    continue;
+                }
+            }
+            let end = rest.iter().position(|&b| b == b'\n' || b == b'\r');
+            let piece = rest.get(..end.unwrap_or(rest.len())).unwrap_or_default();
+            let room = self.limit.saturating_sub(line.len());
+            cut |= piece.len() > room;
+            line.extend_from_slice(piece.get(..room.min(piece.len())).unwrap_or_default());
+            if let Some(end) = end {
+                self.after_cr = rest.get(end) == Some(&b'\r');
+                self.start += end + 1;
+                return Some((text_of(line, cut), cut));
+            }
+            self.pending.clear();
+            self.start = 0;
+            if self.ended {
+                return (!line.is_empty()).then(|| (text_of(line, cut), cut));
+            }
+            let mut chunk = [0u8; READ_CHUNK];
+            match self.reader.read(&mut chunk).await {
+                Ok(0) | Err(_) => self.ended = true,
+                Ok(n) => self
+                    .pending
+                    .extend_from_slice(chunk.get(..n).unwrap_or_default()),
+            }
+        }
+    }
+}
+
+/// A line's text; a line cut short loses a character split by the cut.
+fn text_of(mut line: Vec<u8>, cut: bool) -> String {
+    if cut
+        && let Err(e) = std::str::from_utf8(&line)
+        && e.error_len().is_none()
+    {
+        line.truncate(e.valid_up_to());
+    }
+    String::from_utf8_lossy(&line).into_owned()
 }
 
 /// Keeps a log line short.
@@ -608,6 +702,138 @@ mod tests {
             parse_up(&failed),
             Err("Command failed: An error occurred building the image.".into())
         );
+    }
+
+    /// Every line of `input` read with `limit`.
+    async fn lines_of(input: &[u8], limit: usize) -> Vec<(String, bool)> {
+        let mut lines = BoundedLines::new(input, limit);
+        let mut all = Vec::new();
+        while let Some(line) = lines.next().await {
+            all.push(line);
+        }
+        all
+    }
+
+    #[tokio::test]
+    async fn output_lines_end_at_line_feeds_and_carriage_returns() {
+        // Review M7 M-1: progress lines drawn over each other with `\r` made one endless line.
+        let read = lines_of(b"a\r\nb\rc\n\nd\r\re", 10).await;
+        let texts: Vec<&str> = read.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "c", "", "d", "", "e"]);
+        assert!(read.iter().all(|(_, cut)| !cut));
+        assert!(lines_of(b"", 10).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_long_output_line_is_cut_and_its_rest_dropped_as_it_is_read() {
+        // Review M7 M-1: a line was read whole, however long, before it was clipped.
+        let mut input = vec![b'x'; 10 * READ_CHUNK + 3];
+        input.extend_from_slice("\nnext é".as_bytes());
+        assert_eq!(
+            lines_of(&input, 100).await,
+            [("x".repeat(100), true), ("next é".to_owned(), false)]
+        );
+        // A cut through a character leaves out the part before the cut.
+        assert_eq!(lines_of("aé".as_bytes(), 2).await, [("a".to_owned(), true)]);
+        // A line that never ends keeps only the limit, and a chunk, in memory.
+        let endless = tokio::io::AsyncReadExt::take(tokio::io::repeat(b'y'), 64 << 20);
+        let mut lines = BoundedLines::new(endless, LOG_LINE_LIMIT);
+        let (text, cut) = lines.next().await.expect("a line");
+        assert_eq!((text.len(), cut), (LOG_LINE_LIMIT, true));
+        assert!(lines.pending.capacity() <= 2 * READ_CHUNK);
+        assert!(lines.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn container_up_passes_on_progress_lines_and_reads_its_result() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cli = dir.path().join("devcontainer");
+        let script = r#"#!/bin/sh
+i=0
+while [ "$i" -lt 50 ]; do printf 'step %s\r' "$i" >&2; i=$((i+1)); done
+head -c 3000000 /dev/zero | tr '\0' z >&2
+printf '\n' >&2
+printf '%s\n' '{"outcome":"success","containerId":"f00d","remoteWorkspaceFolder":"/w"}'
+"#;
+        std::fs::write(&cli, script).expect("write");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let run = ContainerUpRun {
+            cli,
+            engine: dir.path().join("no-engine"),
+            workspace: dir.path().to_path_buf(),
+            config: None,
+        };
+        let (tx, mut rx) = mpsc::channel(1000);
+        let up = run.run(&tx).await.expect("a result");
+        assert_eq!(up.container, "f00d");
+        drop(tx);
+        let mut log = Vec::new();
+        while let Some(message) = rx.recv().await {
+            if let ServiceMessage::Remote(event) = message
+                && let RemoteEvent::ContainerUpLog(line) = *event
+            {
+                log.push(line);
+            }
+        }
+        assert_eq!(log.len(), 51, "each progress line, and the long one");
+        assert_eq!(log.first().map(String::as_str), Some("step 0"));
+        let long = log.last().expect("the long line");
+        assert!(long.len() <= LOG_LINE_LIMIT + '…'.len_utf8());
+        assert!(long.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn idle_connections_close_unless_their_files_are_shown() {
+        // Review M7 M-5: a connection whose files were on screen closed when it was idle.
+        use crate::env::{EnvHandle, LocalEnv};
+        use crate::testing::MemoryEnv;
+        let shown_host: EnvId = "ssh://shown".parse().expect("an id");
+        let idle_host: EnvId = "ssh://idle".parse().expect("an id");
+        let envs = [
+            MemoryEnv::with_id(shown_host.clone()),
+            MemoryEnv::with_id(idle_host.clone()),
+        ];
+        for env in &envs {
+            env.set_idle(Some(Duration::from_secs(3600)));
+        }
+        let made = envs.clone();
+        let factory: super::super::registry::EnvFactory = Arc::new(move |id: &EnvId| {
+            made.iter()
+                .find(|env| env.id() == *id)
+                .map(|env| Arc::new(env.clone()) as Arc<dyn Environment>)
+        });
+        let registry =
+            EnvRegistry::new(EnvHandle::new(Arc::new(LocalEnv::new()))).with_factory(factory);
+        assert!(registry.resolve(shown_host.clone()).is_some());
+        assert!(registry.resolve(idle_host).is_some());
+        let (events, _events) = mpsc::channel(8);
+        let (statuses, _statuses) = mpsc::unbounded_channel();
+        let mut service = Service {
+            settings: RemoteSettings {
+                ssh: SshOptions::new(PathBuf::from("/nonexistent")),
+                container: ContainerOptions::default(),
+                devcontainer: PathBuf::from("devcontainer"),
+                idle_disconnect: Some(Duration::from_secs(60)),
+                ssh_config: None,
+            },
+            registry,
+            shown: Vec::new(),
+            askpass: None,
+            statuses,
+            events,
+            work: JoinSet::new(),
+        };
+        service.command(RemoteCommand::Shown(vec![shown_host]));
+        service.close_idle();
+        while service.work.join_next().await.is_some() {}
+        let [shown, idle] = &envs;
+        assert_eq!((shown.disconnects(), idle.disconnects()), (0, 1));
+        // Once no window shows its files, it closes too.
+        service.command(RemoteCommand::Shown(Vec::new()));
+        service.close_idle();
+        while service.work.join_next().await.is_some() {}
+        assert_eq!(shown.disconnects(), 1);
     }
 
     #[test]

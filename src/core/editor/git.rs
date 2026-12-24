@@ -209,6 +209,13 @@ impl Editor {
     }
 
     /// The innermost repository holding `path` in `env`.
+    /// The top directory of the repository found to hold `path`, trusted or not.
+    pub(super) fn repo_root_at(&self, env: EnvId, path: &EnvPath) -> Option<EnvPath> {
+        self.repo_index_at(env, path)
+            .and_then(|i| self.git.repos.get(i))
+            .map(|r| r.root.clone())
+    }
+
     fn repo_index_at(&self, env: EnvId, path: &EnvPath) -> Option<usize> {
         self.git
             .repos

@@ -13,6 +13,7 @@ mod hostpath;
 mod local;
 mod local_write;
 mod posix;
+pub(crate) use posix::FIND_PROGRAM;
 mod ssh;
 
 use std::ffi::{OsStr, OsString};
@@ -938,9 +939,27 @@ impl EnvHandle {
     ///
     /// # Errors
     ///
-    /// Returns an error if the command cannot run there with the terminal.
+    /// Returns an error if the command cannot run there with the terminal. In release builds,
+    /// where the contract below is not checked, a command with no program returns an error of
+    /// kind [`EnvErrorKind::InvalidInput`].
+    ///
+    /// # Panics
+    ///
+    /// In debug and test builds, panics if the command has no program (contract violation).
     pub fn terminal_command(&self, command: &CommandSpec) -> Result<CommandSpec, EnvError> {
         check_command(command);
+        if command.program().is_empty() {
+            violation::report(
+                "EnvHandle::terminal_command",
+                "a process has a program to run",
+            );
+            return Err(EnvError::new(
+                EnvOp::Spawn,
+                None,
+                EnvErrorKind::InvalidInput,
+                "the command has no program",
+            ));
+        }
         self.env.terminal_command(command)
     }
 }
@@ -979,6 +998,17 @@ mod tests {
     #[should_panic(expected = "a process has a program to run")]
     fn spawning_nothing_violates_the_contract() {
         check_command(&CommandSpec::new(""));
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "contracts are checked only with debug assertions"
+    )]
+    #[should_panic(expected = "a process has a program to run")]
+    fn giving_the_terminal_nothing_violates_the_contract() {
+        let env = EnvHandle::new(std::sync::Arc::new(LocalEnv::new()));
+        let _ = env.terminal_command(&CommandSpec::new(""));
     }
 
     #[test]

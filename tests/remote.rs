@@ -18,8 +18,8 @@ use vied::core::event::ServiceMessage;
 use vied::core::location::{ContainerName, EnvId, SshHost};
 use vied::core::remote::{EnvState, RemoteEvent, Secret};
 use vied::env::{
-    ContainerEnv, ContainerOptions, EnvErrorKind, EnvHandle, EnvPath, SshEnv, SshOptions,
-    StatusSink,
+    CommandSpec, ContainerEnv, ContainerOptions, EnvErrorKind, EnvHandle, EnvPath, SshEnv,
+    SshOptions, StatusSink, StdioSpec,
 };
 use vied::testing::conformance::{self, FixtureWriter};
 
@@ -186,6 +186,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.sshd.kill();
         let _ = self.sshd.wait();
+        let _ = std::fs::remove_dir_all(&self.control);
     }
 }
 
@@ -414,6 +415,123 @@ async fn a_key_passphrase_is_asked_through_the_askpass_helper() -> TestResult {
 // -------------------------------------------------------------------------------------------
 
 /// A container run with Podman, removed when dropped.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires sshd and ssh"]
+async fn a_connection_lost_while_a_file_is_read_is_reported() -> TestResult {
+    // Review M7 H-5: the read failed, but the connection was not marked lost.
+    use futures::StreamExt;
+    let server = Server::start(None)?;
+    let (sink, states) = recorder();
+    let mut options = server.options();
+    options.status = Some(sink);
+    let env = EnvHandle::new(Arc::new(SshEnv::new(Server::host()?, options)));
+    let dir = server.workdir("lost")?;
+    let file = dir.join(b"big")?;
+    std::fs::write(file.to_local(), vec![b'x'; 64 << 20])?;
+    let mut stream = env.read_stream(&file).await?;
+    let first = stream.next().await.ok_or("a first piece")??;
+    assert!(!first.is_empty());
+    // The master ends, as when the network goes away.
+    let socket = std::fs::read_dir(&server.control)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("c-"))
+        })
+        .ok_or("the control socket")?;
+    run(Command::new("ssh")
+        .arg("-F")
+        .arg(&server.config)
+        .arg("-S")
+        .arg(&socket)
+        .args(["-O", "exit", "vied-test"]))?;
+    let mut failed = false;
+    while let Some(piece) = stream.next().await {
+        if piece.is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "the read fails");
+    let lost = states
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|s| matches!(s, EnvState::Disconnected { .. }));
+    assert!(lost, "the connection is reported lost");
+    env.disconnect().await;
+    Ok(())
+}
+
+/// Whether the process `pid` of this machine has ended (a zombie has).
+fn ended(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, rest)| rest.starts_with('Z')),
+    }
+}
+
+/// A process that runs until it is killed.
+fn sleeper() -> CommandSpec {
+    CommandSpec::new("sleep")
+        .arg("600")
+        .stdout(StdioSpec::Piped)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires sshd and ssh"]
+async fn a_dropped_ssh_process_is_killed_on_the_host() -> TestResult {
+    // Review M7 H-4: closing the channel left the program running.
+    let server = Server::start(None)?;
+    let env = EnvHandle::new(Arc::new(SshEnv::new(Server::host()?, server.options())));
+    let child = env.spawn(&sleeper()).await?;
+    let pid = child.id().ok_or("the wrapper reports the id")?;
+    assert!(!ended(pid), "the program runs");
+    drop(child);
+    for _ in 0..100 {
+        if ended(pid) {
+            env.disconnect().await;
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("the program {pid} still runs").into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires sshd and ssh"]
+async fn an_ssh_file_in_a_folder_the_user_cannot_write_is_backed_up_in_the_home() -> TestResult {
+    // Review M7 H-4: the in-place write after a refused temporary file put its backup in the
+    // same folder, which failed.
+    if run(Command::new("id").arg("-u"))?.trim() == "0" {
+        eprintln!("notice: skipped: root writes in any folder");
+        return Ok(());
+    }
+    let server = Server::start(None)?;
+    let env = EnvHandle::new(Arc::new(SshEnv::new(Server::host()?, server.options())));
+    let dir = server.workdir("locked")?;
+    let file = dir.join(b"notes.txt")?;
+    std::fs::write(file.to_local(), "old\n")?;
+    let mode = |m: u32| std::os::unix::fs::PermissionsExt::from_mode(m);
+    std::fs::set_permissions(dir.to_local(), mode(0o555))?;
+    let options = vied::env::WriteOptions {
+        backup_dir: Some(dir.clone()),
+    };
+    let result = env
+        .write_bytes(&file, bytes::Bytes::from_static(b"new\n"), &options)
+        .await;
+    std::fs::set_permissions(dir.to_local(), mode(0o755))?;
+    let report = result?;
+    assert_eq!(report.method, vied::env::WriteMethod::InPlace);
+    assert_eq!(std::fs::read_to_string(file.to_local())?, "new\n");
+    env.disconnect().await;
+    Ok(())
+}
+
 struct Container {
     name: String,
     mount: tempfile::TempDir,
@@ -432,6 +550,12 @@ impl Drop for Container {
 impl Container {
     /// Runs `image` with `command`, and a host folder mounted at `/work`.
     fn run(image: &str, command: &[&str]) -> Result<Self, Box<dyn Error>> {
+        Self::run_with(image, &[], command)
+    }
+
+    /// Runs `image` with `command`, a host folder mounted at `/work`, and `options` for
+    /// `podman run`.
+    fn run_with(image: &str, options: &[String], command: &[&str]) -> Result<Self, Box<dyn Error>> {
         let mount = tempfile::tempdir()?;
         let name = format!(
             "vied-test-{}-{}",
@@ -448,6 +572,7 @@ impl Container {
         run(Command::new("podman")
             .args(["run", "-d", "--rm", "--name", &name, "-v"])
             .arg(format!("{}:/work:z", source.display()))
+            .args(options)
             .arg(image)
             .args(command)
             .stdout(Stdio::null()))?;
@@ -501,6 +626,113 @@ async fn an_alpine_container_conforms_inside_and_in_its_bind_mount() -> TestResu
     std::fs::create_dir_all(container.source()?.join("writes"))?;
     conformance::check_files(&env, &container_path("/work/files")?, &mounted).await?;
     conformance::check_writes(&env, &container_path("/work/writes")?, &mounted).await?;
+    // The mount is verified, so its files are read through the host, which tells their
+    // modification times; the container's own files have none (review M7 H-1).
+    std::fs::write(container.source()?.join("dated"), "x")?;
+    let dated = env.stat(&container_path("/work/dated")?).await?;
+    assert!(dated.modified.is_some(), "the host path is used");
+    inside.write_file(&container_path("/tmp/undated")?, b"x")?;
+    let undated = env.stat(&container_path("/tmp/undated")?).await?;
+    assert!(undated.modified.is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires podman"]
+async fn a_single_file_bind_mount_is_read_and_written_in_the_container() -> TestResult {
+    // Review M7 H-1: a mount of one file failed with "Is a directory".
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), "settings\n")?;
+    let mount = format!(
+        "{}:/app/settings.toml:z",
+        file.path().canonicalize()?.display()
+    );
+    let container = Container::run_with(
+        "docker.io/library/alpine:3.20",
+        &["-v".to_owned(), mount],
+        &["sleep", "600"],
+    )?;
+    let env = container.env()?;
+    let path = container_path("/app/settings.toml")?;
+    assert_eq!(env.read_to_end(&path, 1 << 20).await?, b"settings\n");
+    // A mount point cannot be renamed over: it is written in place, after a backup.
+    let options = vied::env::WriteOptions {
+        backup_dir: Some(container_path("/tmp")?),
+    };
+    env.write_bytes(&path, bytes::Bytes::from_static(b"changed\n"), &options)
+        .await?;
+    assert_eq!(std::fs::read_to_string(file.path())?, "changed\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires podman"]
+async fn a_new_file_in_a_bind_mount_belongs_to_the_container_user() -> TestResult {
+    // Review M7 H-1: a container user other than vied's own (a rootless engine's subordinate
+    // id, or another user) found new files owned by vied's user.
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let container = Container::run_with(
+        "docker.io/library/alpine:3.20",
+        &["--user".to_owned(), "1234:1234".to_owned()],
+        &["sleep", "600"],
+    )?;
+    std::fs::set_permissions(container.source()?, std::fs::Permissions::from_mode(0o777))?;
+    let env = container.env()?;
+    let path = container_path("/work/new.txt")?;
+    env.write_bytes(
+        &path,
+        bytes::Bytes::from_static(b"new\n"),
+        &vied::env::WriteOptions::default(),
+    )
+    .await?;
+    let host = container.source()?.join("new.txt");
+    assert_eq!(std::fs::read_to_string(&host)?, "new\n");
+    let own: u32 = run(Command::new("id").arg("-u"))?.trim().parse()?;
+    assert_ne!(
+        std::fs::metadata(&host)?.uid(),
+        own,
+        "the container wrote it"
+    );
+    // Made in the container, it is the container user's to change.
+    env.write_bytes(
+        &path,
+        bytes::Bytes::from_static(b"again\n"),
+        &vied::env::WriteOptions::default(),
+    )
+    .await?;
+    assert_eq!(std::fs::read_to_string(&host)?, "again\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires podman"]
+async fn a_container_without_a_shell_changes_files_in_its_bind_mount() -> TestResult {
+    // Review M7 H-1: making, renaming, and removing files, and canonical names, needed a
+    // shell even in the mount.
+    use vied::env::RemoveKind;
+    let container = Container::run_with(
+        "registry.k8s.io/pause:3.9",
+        &["--user".to_owned(), "0:0".to_owned()],
+        &[],
+    )?;
+    let env = container.env()?;
+    let source = container.source()?;
+    env.create_dir(&container_path("/work/d")?).await?;
+    assert!(source.join("d").is_dir());
+    std::fs::write(source.join("d/a"), "x")?;
+    env.rename(&container_path("/work/d/a")?, &container_path("/work/b")?)
+        .await?;
+    assert!(source.join("b").is_file());
+    assert_eq!(
+        env.canonicalize(&container_path("/work//b")?).await?,
+        container_path("/work/b")?
+    );
+    env.remove(&container_path("/work/b")?, RemoveKind::File)
+        .await?;
+    std::fs::create_dir_all(source.join("d/e/f"))?;
+    env.remove(&container_path("/work/d")?, RemoveKind::Tree)
+        .await?;
+    assert_eq!(std::fs::read_dir(&source)?.count(), 0);
     Ok(())
 }
 
@@ -556,6 +788,40 @@ async fn a_container_without_a_shell_serves_its_bind_mount_only() -> TestResult 
         .ok_or("read a file outside the mount without a shell")?;
     assert!(error.to_string().contains("no shell"), "{error}");
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires podman"]
+async fn a_dropped_container_process_is_killed_in_the_container() -> TestResult {
+    // Review M7 H-4: killing the engine's `exec` left the program running.
+    let container = Container::run("docker.io/library/alpine:3.20", &["sleep", "600"])?;
+    let env = container.env()?;
+    let child = env.spawn(&sleeper()).await?;
+    let pid = child.id().ok_or("the wrapper reports the id")?;
+    let alive = || {
+        Command::new("podman")
+            .args([
+                "exec",
+                "--",
+                &container.name,
+                "kill",
+                "-0",
+                &pid.to_string(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(alive(), "the program runs");
+    drop(child);
+    for _ in 0..100 {
+        if !alive() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("the program {pid} still runs in the container").into())
 }
 
 /// Removes the container `devcontainer up` made.

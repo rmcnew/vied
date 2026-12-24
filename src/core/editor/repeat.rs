@@ -247,8 +247,13 @@ impl Editor {
     pub(super) fn run_typeahead(&mut self) {
         let start = self.clock.now();
         loop {
-            // Keys held or stuffed before an authentication prompt never reach it.
-            if self.holds_input() || self.exit.is_some() || self.askpass_input_active() {
+            // Keys held or stuffed before an authentication prompt never reach it; those
+            // typed at it while it waited for the clipboard do.
+            if self.askpass_input_active() {
+                self.run_askpass_held();
+                return;
+            }
+            if self.holds_input() || self.exit.is_some() {
                 return;
             }
             if self.typeahead.has_stuffed() && self.take_interrupt() {

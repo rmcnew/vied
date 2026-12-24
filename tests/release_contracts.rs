@@ -207,6 +207,11 @@ async fn environment_calls_return_errors_and_log_violations()
     assert_eq!(error.map(|e| e.kind()), Some(EnvErrorKind::InvalidInput));
     log.take_violation("EnvHandle::spawn");
 
+    // Review M7 M-4: the terminal's command had no release-build check.
+    let error = env.terminal_command(&CommandSpec::new("")).err();
+    assert_eq!(error.map(|e| e.kind()), Some(EnvErrorKind::InvalidInput));
+    log.take_violation("EnvHandle::terminal_command");
+
     // The largest limit cannot overflow the length check.
     assert_eq!(env.read_to_end(&path, usize::MAX).await?, b"data");
     Ok(())

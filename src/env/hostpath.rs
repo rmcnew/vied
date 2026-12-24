@@ -8,6 +8,13 @@
 //! ([`HostError::Link`]). Such paths are handled inside the container instead, where links
 //! resolve as the container sees them. The calls block; callers run them with
 //! `spawn_blocking`.
+//!
+//! A mount's host path is used only once it is verified (review M7 H-1, Linux only): the
+//! container's process runs on this kernel, in a mount namespace of its own, and the mount's
+//! destination there is the very directory its source is here ([`container_sees`]). An
+//! engine on another machine or in a virtual machine reports paths of that machine, which
+//! may name other files here, and a single-file mount is not a directory: both are left to
+//! the container.
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -104,6 +111,7 @@ pub(super) struct HostStat {
     pub(super) size: u64,
     pub(super) mode: u32,
     pub(super) uid: u32,
+    pub(super) gid: u32,
     pub(super) links: u64,
     pub(super) modified: Option<std::time::SystemTime>,
 }
@@ -124,6 +132,7 @@ fn host_stat(stat: &rustix::fs::Stat) -> HostStat {
         size: u64::try_from(stat.st_size).unwrap_or(0),
         mode: widen(stat.st_mode & 0o7777),
         uid: stat.st_uid,
+        gid: stat.st_gid,
         links: widen(stat.st_nlink),
         modified,
     }
@@ -208,6 +217,182 @@ pub(super) fn list(path: &Beneath) -> Result<Vec<DirEntry>, HostError> {
     Ok(out)
 }
 
+/// Creates the directory `path` (not its parents).
+pub(super) fn create_dir(path: &Beneath) -> Result<(), HostError> {
+    let Some((dirs, last)) = path.split_last() else {
+        return Err(HostError::Io(io::Error::from(io::ErrorKind::AlreadyExists)));
+    };
+    let dir = open_dirs(&path.root, dirs)?;
+    rustix::fs::mkdirat(&dir, os(last), Mode::from_raw_mode(0o777))?;
+    Ok(())
+}
+
+/// Renames `from` to `to`, both below the same mount's root, replacing a file at `to`. A link
+/// is renamed itself, never what it points to.
+pub(super) fn rename(from: &Beneath, to: &Beneath) -> Result<(), HostError> {
+    if from.root != to.root {
+        // Different mounts: the container moves it.
+        return Err(HostError::Link);
+    }
+    let (Some((from_dirs, from_last)), Some((to_dirs, to_last))) =
+        (from.split_last(), to.split_last())
+    else {
+        return Err(HostError::Io(io::Error::from(io::ErrorKind::InvalidInput)));
+    };
+    let from_dir = open_dirs(&from.root, from_dirs)?;
+    let to_dir = open_dirs(&to.root, to_dirs)?;
+    rustix::fs::renameat(&from_dir, os(from_last), &to_dir, os(to_last))?;
+    Ok(())
+}
+
+/// The deepest tree [`remove`] removes itself; a deeper one is left to the container.
+const MAX_TREE_DEPTH: usize = 256;
+
+/// Removes the file, empty directory, or whole tree at `path`, without following links: a
+/// link is removed itself.
+pub(super) fn remove(path: &Beneath, kind: super::RemoveKind) -> Result<(), HostError> {
+    let Some((dirs, last)) = path.split_last() else {
+        return Err(HostError::Io(io::Error::from(io::ErrorKind::InvalidInput)));
+    };
+    let dir = open_dirs(&path.root, dirs)?;
+    let stat = rustix::fs::statat(&dir, os(last), AtFlags::SYMLINK_NOFOLLOW)?;
+    let is_dir = kind_of(stat.st_mode) == FileKind::Directory;
+    match kind {
+        super::RemoveKind::File if is_dir => {
+            Err(HostError::Io(io::Error::from(io::ErrorKind::IsADirectory)))
+        }
+        super::RemoveKind::File => Ok(rustix::fs::unlinkat(&dir, os(last), AtFlags::empty())?),
+        super::RemoveKind::EmptyDir if !is_dir => {
+            Err(HostError::Io(io::Error::from(io::ErrorKind::NotADirectory)))
+        }
+        super::RemoveKind::EmptyDir => {
+            Ok(rustix::fs::unlinkat(&dir, os(last), AtFlags::REMOVEDIR)?)
+        }
+        super::RemoveKind::Tree => remove_tree(&dir, last, 0),
+    }
+}
+
+/// Removes `name` in `dir` and, if it is a directory, everything in it first.
+fn remove_tree(dir: &OwnedFd, name: &[u8], depth: usize) -> Result<(), HostError> {
+    let stat = rustix::fs::statat(dir, os(name), AtFlags::SYMLINK_NOFOLLOW)?;
+    if kind_of(stat.st_mode) != FileKind::Directory {
+        return Ok(rustix::fs::unlinkat(dir, os(name), AtFlags::empty())?);
+    }
+    if depth >= MAX_TREE_DEPTH {
+        return Err(HostError::Link);
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let inner = rustix::fs::openat(dir, os(name), flags, Mode::empty())?;
+    let mut names = Vec::new();
+    for entry in rustix::fs::Dir::read_from(&inner)? {
+        let entry = entry?;
+        let entry_name = entry.file_name().to_bytes();
+        if entry_name != b"." && entry_name != b".." {
+            names.push(entry_name.to_vec());
+        }
+    }
+    for entry_name in names {
+        remove_tree(&inner, &entry_name, depth + 1)?;
+    }
+    Ok(rustix::fs::unlinkat(dir, os(name), AtFlags::REMOVEDIR)?)
+}
+
+/// Checks that `path` exists and that no component of it is a link: it is then its own
+/// canonical form. A link is [`HostError::Link`], for the container to resolve.
+pub(super) fn check_canonical(path: &Beneath) -> Result<(), HostError> {
+    stat(path).map(drop)
+}
+
+/// The device and inode of a directory, opened at `root` and then one component of `rest` at
+/// a time without following links.
+#[cfg(target_os = "linux")]
+fn dir_identity(root: &Path, rest: &[u8]) -> Result<(u64, u64), HostError> {
+    let beneath = Beneath::new(root, rest).ok_or(HostError::Link)?;
+    let fd = open_dirs(&beneath.root, &beneath.components)?;
+    let stat = rustix::fs::fstat(&fd)?;
+    Ok((widen(stat.st_dev), widen(stat.st_ino)))
+}
+
+/// Whether the container whose process is `pid` sees `source`, a directory of this machine,
+/// at `destination` (review M7 H-1): `destination` in the process's root is the same
+/// directory, by device and inode, as `source` here. A single-file mount fails, as does
+/// anything vied may not look at.
+#[cfg(target_os = "linux")]
+pub(super) fn container_sees(pid: u32, source: &Path, destination: &[u8]) -> bool {
+    let root = PathBuf::from(format!("/proc/{pid}/root"));
+    match (dir_identity(source, b""), dir_identity(&root, destination)) {
+        (Ok(ours), Ok(theirs)) => ours == theirs,
+        _ => false,
+    }
+}
+
+/// Whether the process `pid` runs in a mount namespace other than vied's, as a container's
+/// does. A process in vied's own namespace sees vied's files: an engine elsewhere may report
+/// the id of a process that happens to exist here.
+#[cfg(target_os = "linux")]
+pub(super) fn own_mount_namespace(pid: u32) -> bool {
+    match (
+        std::fs::read_link(format!("/proc/{pid}/ns/mnt")),
+        std::fs::read_link("/proc/self/ns/mnt"),
+    ) {
+        (Ok(theirs), Ok(ours)) => theirs != ours,
+        _ => false,
+    }
+}
+
+/// The user id on this machine of the user `uid` in the container whose process is `pid`,
+/// from its user namespace's map. A container in vied's own user namespace (a rootful engine
+/// run by root) has vied's ids; its map would tell them in the parent namespace instead.
+#[cfg(target_os = "linux")]
+pub(super) fn host_uid(pid: u32, uid: u32) -> Option<u32> {
+    let theirs = std::fs::read_link(format!("/proc/{pid}/ns/user")).ok()?;
+    if std::fs::read_link("/proc/self/ns/user").ok()? == theirs {
+        return Some(uid);
+    }
+    let map = std::fs::read_to_string(format!("/proc/{pid}/uid_map")).ok()?;
+    map_uid(&map, uid)
+}
+
+/// Maps `uid` through the lines of a `uid_map` (`inside outside count`).
+#[cfg(target_os = "linux")]
+fn map_uid(map: &str, uid: u32) -> Option<u32> {
+    map.lines().find_map(|line| {
+        let mut fields = line.split_whitespace().map(str::parse::<u32>);
+        let (Some(Ok(inside)), Some(Ok(outside)), Some(Ok(count))) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        let offset = uid.checked_sub(inside)?;
+        (offset < count)
+            .then(|| outside.checked_add(offset))
+            .flatten()
+    })
+}
+
+/// The id of the user `name` in the `/etc/passwd` of the container whose process is `pid`,
+/// read without following links and at most 1 MiB of it.
+#[cfg(target_os = "linux")]
+pub(super) fn container_user_id(pid: u32, name: &str) -> Option<u32> {
+    use std::io::Read;
+    let root = PathBuf::from(format!("/proc/{pid}/root"));
+    let file = open_read(&Beneath::new(&root, b"etc/passwd")?).ok()?;
+    let mut text = Vec::new();
+    file.take(1 << 20).read_to_end(&mut text).ok()?;
+    passwd_uid(&String::from_utf8_lossy(&text), name)
+}
+
+/// The user id of `name` in the lines of a `passwd` file (`name:password:uid:...`).
+#[cfg(target_os = "linux")]
+fn passwd_uid(text: &str, name: &str) -> Option<u32> {
+    text.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some(name))
+            .then(|| fields.nth(1).and_then(|uid| uid.parse().ok()))
+            .flatten()
+    })
+}
+
 /// A replacing write through the host path: a temporary file in the target's directory,
 /// opened relative to it, renamed over the target once written. Dropping it before
 /// [`HostWrite::commit`] removes the temporary file.
@@ -275,6 +460,18 @@ impl HostWrite {
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(mode),
         )?;
+        // The replacement keeps the original's group (review M7 H-1); where it cannot, the
+        // container writes the file in place of the host.
+        if let Some(stat) = existing {
+            let temp_gid = rustix::fs::fstat(&fd).map(|s| s.st_gid);
+            let same = temp_gid.is_ok_and(|gid| gid == stat.gid);
+            if !same
+                && rustix::fs::fchown(&fd, None, Some(rustix::fs::Gid::from_raw(stat.gid))).is_err()
+            {
+                let _ = rustix::fs::unlinkat(&dir, os(&temp), AtFlags::empty());
+                return Ok(None);
+            }
+        }
         Ok(Some((
             Self {
                 dir,
@@ -419,5 +616,152 @@ mod tests {
         let other = HostWrite::begin(&beneath(dir.path(), "new"), uid.wrapping_add(1), ".t")
             .expect("begins");
         assert!(other.is_none());
+    }
+
+    #[test]
+    fn directories_are_made_renamed_and_removed_without_following_links() {
+        use crate::env::RemoveKind;
+        let outside = tempfile::tempdir().expect("tempdir");
+        std::fs::write(outside.path().join("keep"), "x").expect("write");
+        let mount = tempfile::tempdir().expect("tempdir");
+        let root = mount.path();
+        create_dir(&beneath(root, "d")).expect("mkdir");
+        assert!(root.join("d").is_dir());
+        assert!(matches!(
+            create_dir(&beneath(root, "d")),
+            Err(HostError::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists
+        ));
+        std::fs::write(root.join("d/f"), "data").expect("write");
+        rename(&beneath(root, "d/f"), &beneath(root, "g")).expect("rename");
+        assert_eq!(
+            std::fs::read_to_string(root.join("g")).expect("read"),
+            "data"
+        );
+        // A link is renamed or removed itself, and a path through one is the container's.
+        std::os::unix::fs::symlink(outside.path(), root.join("link")).expect("link");
+        assert!(matches!(
+            create_dir(&beneath(root, "link/new")),
+            Err(HostError::Link)
+        ));
+        assert!(matches!(
+            remove(&beneath(root, "link/keep"), RemoveKind::File),
+            Err(HostError::Link)
+        ));
+        std::fs::create_dir_all(root.join("tree/a/b")).expect("mkdir");
+        std::fs::write(root.join("tree/a/b/c"), "x").expect("write");
+        std::os::unix::fs::symlink(outside.path(), root.join("tree/a/out")).expect("link");
+        assert!(matches!(
+            remove(&beneath(root, "tree"), RemoveKind::EmptyDir),
+            Err(HostError::Io(_))
+        ));
+        assert!(matches!(
+            remove(&beneath(root, "tree"), RemoveKind::File),
+            Err(HostError::Io(e)) if e.kind() == io::ErrorKind::IsADirectory
+        ));
+        remove(&beneath(root, "tree"), RemoveKind::Tree).expect("removes the tree");
+        assert!(!root.join("tree").exists());
+        assert!(
+            outside.path().join("keep").exists(),
+            "a link's target is never removed"
+        );
+        remove(&beneath(root, "link"), RemoveKind::File).expect("removes the link");
+        assert!(outside.path().exists());
+        remove(&beneath(root, "d"), RemoveKind::EmptyDir).expect("rmdir");
+        remove(&beneath(root, "g"), RemoveKind::File).expect("rm");
+        assert_eq!(std::fs::read_dir(root).expect("lists").count(), 0);
+        // Different mounts are moved by the container.
+        let other = tempfile::tempdir().expect("tempdir");
+        std::fs::write(root.join("x"), "x").expect("write");
+        assert!(matches!(
+            rename(&beneath(root, "x"), &beneath(other.path(), "x")),
+            Err(HostError::Link)
+        ));
+    }
+
+    #[test]
+    fn a_path_without_links_is_canonical_and_one_with_a_link_is_not() {
+        let mount = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(mount.path().join("d")).expect("mkdir");
+        std::fs::write(mount.path().join("d/f"), "x").expect("write");
+        std::os::unix::fs::symlink("d", mount.path().join("link")).expect("link");
+        check_canonical(&beneath(mount.path(), "d/f")).expect("canonical");
+        assert!(matches!(
+            check_canonical(&beneath(mount.path(), "link/f")),
+            Err(HostError::Link)
+        ));
+        assert!(matches!(
+            check_canonical(&beneath(mount.path(), "missing")),
+            Err(HostError::Io(e)) if e.kind() == io::ErrorKind::NotFound
+        ));
+    }
+
+    #[test]
+    fn a_replacement_keeps_the_files_group() {
+        // Review M7 H-1: the new file had the user's group, not the original's.
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("f");
+        std::fs::write(&file, "old").expect("write");
+        let own = rustix::process::getegid().as_raw();
+        let other = if rustix::process::geteuid().is_root() {
+            Some(own.wrapping_add(4242))
+        } else {
+            rustix::process::getgroups()
+                .unwrap_or_default()
+                .into_iter()
+                .map(rustix::process::Gid::as_raw)
+                .find(|&g| g != own)
+        };
+        let Some(group) = other else {
+            eprintln!("notice: skipped: the user has no second group");
+            return;
+        };
+        rustix::fs::chown(&file, None, Some(rustix::fs::Gid::from_raw(group))).expect("chgrp");
+        let uid = rustix::process::geteuid().as_raw();
+        let (write, mut temp, _) = HostWrite::begin(&beneath(dir.path(), "f"), uid, ".t")
+            .expect("begins")
+            .expect("allowed");
+        temp.write_all(b"new").expect("writes");
+        write.commit(&temp).expect("commits");
+        assert_eq!(std::fs::read_to_string(&file).expect("reads"), "new");
+        assert_eq!(std::fs::metadata(&file).expect("stat").gid(), group);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mount_is_verified_by_the_directory_the_process_sees() {
+        let source = tempfile::tempdir().expect("tempdir");
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let pid = std::process::id();
+        let path = source.path().to_string_lossy().into_owned();
+        assert!(container_sees(pid, source.path(), path.as_bytes()));
+        let other = elsewhere.path().to_string_lossy().into_owned();
+        assert!(!container_sees(pid, source.path(), other.as_bytes()));
+        // A single-file mount is not a directory.
+        let file = source.path().join("f");
+        std::fs::write(&file, "x").expect("write");
+        let file_path = file.to_string_lossy().into_owned();
+        assert!(!container_sees(pid, &file, file_path.as_bytes()));
+        // vied's own process is in vied's mount namespace: no container is.
+        assert!(!own_mount_namespace(pid));
+        assert!(!own_mount_namespace(u32::MAX));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn container_users_map_to_host_users() {
+        let rootless = "         0       1000          1\n         1     100000      65536\n";
+        assert_eq!(map_uid(rootless, 0), Some(1000));
+        assert_eq!(map_uid(rootless, 1000), Some(100_999));
+        assert_eq!(map_uid(rootless, 65537), None);
+        assert_eq!(map_uid("0 0 4294967295\n", 1000), Some(1000));
+        assert_eq!(map_uid("garbage\n", 0), None);
+        let passwd = "root:x:0:0:root:/root:/bin/sh\nvscode:x:1000:1000::/home/vscode:/bin/bash\n";
+        assert_eq!(passwd_uid(passwd, "vscode"), Some(1000));
+        assert_eq!(passwd_uid(passwd, "root"), Some(0));
+        assert_eq!(passwd_uid(passwd, "nobody"), None);
+        // A process in vied's own user namespace has vied's ids, even where that namespace
+        // is itself mapped (as in a rootless development container).
+        assert_eq!(host_uid(std::process::id(), 1234), Some(1234));
     }
 }

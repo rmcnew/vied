@@ -5,7 +5,7 @@
 //! examined through the environment, so the same rules hold for remote files. A program is
 //! installed when it names an executable file, or when one of the `PATH` directories holds an
 //! executable file of that name: vied's own `PATH` on the local machine, and the one the
-//! remote machine's `sh` has elsewhere (`command -v`).
+//! remote machine's `sh` has elsewhere (looked through by a script, as `exec` looks).
 
 use std::time::Duration;
 
@@ -66,11 +66,12 @@ pub async fn is_installed(env: &EnvHandle, program: &str, path: &[EnvPath]) -> b
     false
 }
 
-/// Asks the remote machine's `sh` whether it finds `program`, the name passed as a positional
-/// parameter, never inside the script.
+/// Asks the remote machine's `sh` whether `program`, passed as a positional parameter and never
+/// inside the script, is a program on its `PATH`: not a shell builtin or keyword, which
+/// `command -v` would find too (review M7 M-3).
 async fn remote_installed(env: &EnvHandle, program: &str) -> bool {
     let spec = CommandSpec::new("sh")
-        .args(["-c", "command -v \"$1\" >/dev/null 2>&1", "sh", program])
+        .args(["-c", crate::env::FIND_PROGRAM, "sh", program])
         .stdin(StdioSpec::Null)
         .stdout(StdioSpec::Null)
         .stderr(StdioSpec::Null);

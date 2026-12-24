@@ -180,6 +180,9 @@ pub enum RemoteCommand {
         /// Its `devcontainer.json`, if not the one the CLI finds.
         config: Option<EnvPath>,
     },
+    /// The remote environments whose files the windows of all tab pages show, sorted, sent
+    /// whenever they change: their connections are not closed for being idle.
+    Shown(Vec<EnvId>),
 }
 
 /// Returns the host aliases that the `Host` lines of an OpenSSH client configuration name,
@@ -207,17 +210,51 @@ pub fn ssh_config_hosts(text: &str) -> Vec<String> {
             continue;
         }
         let names = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-        for name in names.split_whitespace().map(|n| n.trim_matches('"')) {
+        for name in config_words(names) {
+            // A quoted name with a space in it fails the check of location names.
             let pattern = name.contains(['*', '?', '!']);
             let valid =
-                crate::core::location::EnvName::new(crate::core::location::NameKind::Host, name)
+                crate::core::location::EnvName::new(crate::core::location::NameKind::Host, &name)
                     .is_ok();
-            if !pattern && valid && !hosts.iter().any(|h| h == name) {
-                hosts.push(name.to_owned());
+            if !pattern && valid && !hosts.contains(&name) {
+                hosts.push(name);
             }
         }
     }
     hosts
+}
+
+/// The arguments of an `ssh_config` line, split as OpenSSH splits them (review M7 L-1): at
+/// spaces and tabs outside quotes (`"` or `'`, which may start anywhere in a word), with a `\`
+/// before a quote, a `\`, or (outside quotes) a space taking it as it is; a `#` that starts a
+/// word starts a comment, which ends the line.
+fn config_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if(|&c| c == ' ' || c == '\t').is_some() {}
+        if matches!(chars.peek(), None | Some('#')) {
+            return words;
+        }
+        let mut word = String::new();
+        let mut quote = None;
+        while let Some(c) = chars.next() {
+            let escaped = c == '\\'
+                && match chars.peek() {
+                    Some('\'' | '"' | '\\') => true,
+                    Some(' ') => quote.is_none(),
+                    _ => false,
+                };
+            match (c, quote) {
+                _ if escaped => word.extend(chars.next()),
+                (' ' | '\t', None) => break,
+                ('"' | '\'', None) => quote = Some(c),
+                (c, Some(q)) if c == q => quote = None,
+                _ => word.push(c),
+            }
+        }
+        words.push(word);
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +265,25 @@ mod tests {
     fn host_lines_are_read_with_any_case_and_equals_signs() {
         let config = "# comment\nHOST=a\n  host  b \"c\"\nMatch host d\nHost e\nHost a\n";
         assert_eq!(ssh_config_hosts(config), ["a", "b", "c", "e"]);
+    }
+
+    #[test]
+    fn host_lines_lose_comments_and_keep_quoted_words_whole() {
+        // Review M7 L-1: a quoted name with a space became two names, and the words of a
+        // comment became names.
+        let config = "Host \"my box\" prod # the build box\n\
+                      Host 'q'uoted mid#dle #gone\n\
+                      Host a\\ b \"c\"d\tlast\n";
+        // A `#` inside a word is part of it, as OpenSSH reads it.
+        assert_eq!(
+            ssh_config_hosts(config),
+            ["prod", "quoted", "mid#dle", "cd", "last"]
+        );
+        assert_eq!(
+            config_words(r#"a\ b "c d" 'e"f' g\"h #x"#),
+            ["a b", "c d", "e\"f", "g\"h"]
+        );
+        assert!(config_words("  # all comment").is_empty());
     }
 
     #[test]

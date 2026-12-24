@@ -213,7 +213,8 @@ On the local machine the files are listed by walking the working directory in pa
 Hidden files and directories (names starting with `.`) are skipped, and so is what the
 `.gitignore` files of the working directory and the directories below it ignore, as with
 `rg --files`; symbolic links are not followed. In another environment, vied lists them with
-`rg --files`, or with `find` where `rg` is not installed. The list stops at 300,000 files.
+`git ls-files` in a trusted project ([project-trust](#)), else with `rg --files`, or with
+`find` where neither works. The list stops at 300,000 files.
 
 #### Recent files {#picker-recent}
 

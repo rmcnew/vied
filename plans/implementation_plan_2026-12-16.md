@@ -2068,8 +2068,9 @@ chose. Notes on the implementation, recorded in the design where they change it:
   home (`/~`) or the working directory. The working directory is a `Location` in the core, so
   relative, absolute, and `~/` names, shell commands, jobs, and the picker follow a remote
   working directory; remote shell commands run with `sh -c`, and `:shell` with
-  `exec "${SHELL:-sh}" -l`. Remote names on vied's command line that need a connection become
-  `:edit` or `:badd` commands run at startup.
+  `exec "${SHELL:-sh}" -l`. When names on vied's command line need a connection, startup
+  (`Editor::start`) waits for those connections, holding typed keys (`CTRL-C` stops the wait),
+  and then opens every name in its place, arranges the windows, and runs the `+` commands.
 - Waiting for a connection: a command line whose file name needs an unknown home or working
   directory is kept, a `Connect` command goes to the remote service, and the line runs again
   on `Connected` (dropped with the reason on `Failed`). Tab pages that service answers open
@@ -2093,10 +2094,11 @@ chose. Notes on the implementation, recorded in the design where they change it:
   checks for a shell. Host paths are used only through `env::hostpath`. Files outside the
   mounts report no modification time, and the file service now compares such files by their
   BLAKE3 hashes (before, equal sizes without times compared as unchanged).
-- Parity (M7.5): language servers are looked for with the remote shell's `command -v`; file
-  watches for servers and Git stay local-only (remote Git repositories are polled, remote
-  files are checked every `[remote] poll_interval_seconds`); the backup copy of a remote file
-  written in place goes beside it, since the local backup directory is out of reach. Recovery
+- Parity (M7.5): language servers are looked for on the remote shell's `PATH`, as `exec`
+  looks; file watches for servers and Git stay local-only (remote Git repositories are polled,
+  remote files are checked every `[remote] poll_interval_seconds`); the backup copy of a remote
+  file written in place goes beside it (or in the remote home, if its folder cannot be
+  written), since the local backup directory is out of reach. Recovery
   data of remote files stays local; its header stores the environment's text form, which
   recovery now parses back into the environment.
 - Tests (M7.6): the core's remote behavior in `core::editor::remote`; the askpass protocol in
@@ -2110,6 +2112,42 @@ chose. Notes on the implementation, recorded in the design where they change it:
   container (simpler, and the same in CI and in the devcontainer), runs Podman with Alpine and
   `registry.k8s.io/pause`, and runs `:Container up` with the Dev Containers CLI. The `remote`
   CI job runs them.
+- The code review (`code_reviews/m7-remote-environments.md`, 2026-12-24) led to these changes,
+  each with regression tests:
+  - Password prompts (C-1, L-3): keys typed at a prompt go to it whatever else is open (the
+    picker, the output view, `:s///c`), a prompt waits for those to close, keys typed while it
+    waits for the clipboard stay with it, and its text is zeroized at shutdown.
+  - Container bind mounts (H-1, decided with the user): on Linux each mount is verified when
+    vied connects (the directory at the destination in `/proc/<pid>/root` of the container's
+    first process is the source, and that process is in another mount namespace); unverified
+    mounts, and files mounted on their own, go through the container, which writes a mount
+    point in place. Writes, new directories, renames, and removals go through host paths only
+    when the container's user maps to vied's user, replaced files keep their group, and a
+    container without a shell can make, rename, and remove files and get canonical names in a
+    verified mount.
+  - `:Trust` without a folder (H-2) starts from the current file's location (its project, its
+    language servers' roots, its repository) and names remote projects with their host or
+    container; `:Pick files` uses `git ls-files` in a trusted project.
+  - Startup (H-3): remote names on the command line keep their places in windows, tab pages,
+    and diff mode, and the `+` commands wait for them (the core's `Startup`, `StartupFile`, and
+    `Editor::start`); a `+` command after one that waits for a connection or a file waits too.
+  - Remote files and processes (H-4, H-5): backups of files written in place are readable by
+    their owner only, in the remote home when the file's folder cannot be written; dropped SSH
+    and container processes are killed where they run; SFTP errors during reads and writes
+    report a lost connection; a container's files outside its mounts are streamed, however
+    long, and a tool's error output never fills its pipe.
+  - `:Container up` (M-1, M-2, decided with the user): its log is read in lines of bounded
+    length that end at `\r` too; it runs only in a trusted folder, and asks the trust question
+    first in an undecided one.
+  - The POSIX wrapper (M-3) runs only programs that `exec` can run (not shell builtins or
+    keywords), looked for on `PATH` as `exec` looks, takes only shell variable names, and its
+    own variables no longer clash with the command's; language servers are looked for the same
+    way. `EnvHandle::terminal_command` refuses an empty program in release builds (M-4).
+  - Connections stay open while a window in any tab page shows their files (M-5): the core
+    sends `RemoteCommand::Shown` when that set changes.
+  - `ssh_config` host names are split as OpenSSH splits them, without comments (L-1); a
+    master's start that times out or is cancelled kills `ssh`'s process group (L-2); `:help
+    remote-limits` says that SSH accounts need a POSIX login shell (L-4).
 
 ### M7.0 Decisions and spike (S)
 
@@ -2549,3 +2587,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-24 | M6: fixed the code review findings (`code_reviews/m6-git-and-diff-mode.md`) and recorded the changes, and the two findings where vied already matches Vim, in the M6 notes. |
 | 2026-12-24 | M1.11: fixed two races in `LocalEnv`'s safe write, found through a flaky conformance test: a chunk still being written when an in-place write failed or was cancelled could land after the original was restored, and a write cancelled while its temporary file was being made left the file. |
 | 2026-12-24 | M7 implemented. Approved B7 (§3.3) and recorded Q1, Q3, G22 (with `rustix`), G23, and G24 as decided (§3.4); added implementation notes to M7. |
+| 2026-12-24 | M7: fixed the code review findings (`code_reviews/m7-remote-environments.md`) and recorded the changes, with the two decided with the user (mount verification, trust for `:Container up`), in the M7 notes. |

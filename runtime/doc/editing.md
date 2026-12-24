@@ -105,6 +105,9 @@ A file is written to a temporary file in its directory, synced, and renamed over
 original, which keeps its permissions; if anything fails, the original is left as it was.
 Files with several hard links, or in a directory vied may not write to, are written in place
 after a backup copy is made; if that write fails, the original is restored from the backup.
+The backup copy is readable by its owner only. For a remote file it is made beside the file,
+or in the remote home when vied may not write in the file's directory, and is removed once
+the write has succeeded.
 An in-place write opens the file once, without following a symbolic link, and stops if the
 path no longer names the file it examined.
 

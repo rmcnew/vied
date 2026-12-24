@@ -2,11 +2,18 @@
 # and manual checks in plans/implementation_plan_2026-12-16.md need.
 FROM ghcr.io/canonical/ubuntu-26.04-rust-1.97-devcontainer:latest
 
+# Packages that the base image also has are named here too, so that the tests keep working if
+# the base image drops them.
+# - g++: the tree-sitter grammar crates compile C and C++ sources when the tests are built.
+# - git: the Git service's tests (src/git/tests.rs) run the real `git` (M6).
+# - ripgrep: `:grep` and the files picker run `rg`; tests/pty.rs checks `:grep` with it.
+# - procps: tests/pty.rs signals vied with `kill`.
 # - podman, crun, fuse-overlayfs, uidmap, passt: container tests (M7), run with nested Podman.
-# - openssh-server: SSH tests (M7); the tests start their own sshd with a test configuration.
+# - openssh-server, openssh-client: SSH tests (M7); the tests start their own sshd with a test
+#   configuration, make its keys with `ssh-keygen`, and connect with `ssh`.
 # - clangd, golang-go, gopls: language-server tests (M5), with rust-analyzer below.
 # - nodejs: runs the Dev Containers CLI below.
-# - vim: the Vim differential tests in tests/editing.rs (M1.3).
+# - vim: the Vim differential tests in tests/editing.rs (M1.3) and tests/diff_vim.rs (M6).
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -14,12 +21,17 @@ RUN apt-get update \
         crun \
         curl \
         fuse-overlayfs \
+        g++ \
+        git \
         golang-go \
         gopls \
         nodejs \
+        openssh-client \
         openssh-server \
         passt \
         podman \
+        procps \
+        ripgrep \
         uidmap \
         vim \
     && rm -rf /var/lib/apt/lists/*

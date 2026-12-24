@@ -253,6 +253,15 @@ pub async fn check_writes(
             if read_all(env, &backup, check).await? != b"both" {
                 return Err(fail(check, "the backup does not hold the original"));
             }
+            // A copy of a file that may be private (review M7 H-4).
+            let check = "a backup is readable by its owner only";
+            let stat = env
+                .stat(&backup)
+                .await
+                .map_err(|e| fail(check, e.to_string()))?;
+            if stat.mode & 0o077 != 0 {
+                return Err(fail(check, format!("its mode is {:o}", stat.mode & 0o7777)));
+            }
         }
         other => return Err(fail(check, format!("{other:?}"))),
     }

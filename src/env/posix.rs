@@ -14,27 +14,57 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{CommandSpec, EnvError, EnvErrorKind, EnvOp, EnvPath};
 
+/// A shell command that succeeds if `$1` names a program that `exec` can run (review M7
+/// M-3): a name with a `/` is that file, and any other name is looked for in each directory of
+/// `PATH`, an empty entry being the working directory, as `exec` looks. Shell builtins,
+/// keywords, functions, and aliases, which `command -v` reports too, are not programs. It runs
+/// in a subshell, so that its variables never reach the program.
+macro_rules! find_program {
+    () => {
+        r#"(case $1 in
+*/*) [ -f "$1" ] && [ -x "$1" ] ;;
+*) set -f; IFS=:
+  for p in $PATH; do
+    [ -n "$p" ] || p=.
+    if [ -f "$p/$1" ] && [ -x "$p/$1" ]; then exit 0; fi
+  done
+  exit 1 ;;
+esac)"#
+    };
+}
+
+/// [`find_program!`] as a script of its own: `sh -c FIND_PROGRAM sh PROGRAM`.
+pub(crate) const FIND_PROGRAM: &str = find_program!();
+
 /// The wrapper: `sh -c WRAPPER vied DIR N K=V... M K... PROGRAM ARGS...`.
 ///
-/// `exec` keeps the shell's process id, so the id in the marker is the program's.
-pub(super) const WRAPPER: &str = r#"d=$1; shift
-n=$1; shift
-while [ "$n" -gt 0 ]; do export "$1"; shift; n=$((n - 1)); done
-n=$1; shift
-while [ "$n" -gt 0 ]; do unset -v "$1"; shift; n=$((n - 1)); done
-if [ -n "$d" ]; then cd -- "$d" 2>/dev/null || { printf D; exit 127; }; fi
-command -v -- "$1" >/dev/null 2>&1 || { printf N; exit 127; }
+/// `exec` keeps the shell's process id, so the id in the marker is the program's. The
+/// wrapper's own variables have names that no variable of the command is expected to have,
+/// since exporting one would change them.
+pub(super) const WRAPPER: &str = concat!(
+    r#"vied_dir=$1; shift
+vied_count=$1; shift
+while [ "$vied_count" -gt 0 ]; do export "$1"; shift; vied_count=$((vied_count - 1)); done
+vied_count=$1; shift
+while [ "$vied_count" -gt 0 ]; do unset -v "$1"; shift; vied_count=$((vied_count - 1)); done
+if [ -n "$vied_dir" ]; then cd -- "$vied_dir" 2>/dev/null || { printf D; exit 127; }; fi
+"#,
+    find_program!(),
+    r#" || { printf N; exit 127; }
+unset -v vied_dir vied_count
 printf 'V%s\n' "$$"
-exec "$@""#;
+exec "$@""#
+);
 
 /// The wrapper for a command given the terminal (`:!`, `:shell`): no marker, since its output
 /// is the user's, and the shell's own message for a missing program or directory.
-pub(super) const TERMINAL_WRAPPER: &str = r#"d=$1; shift
-n=$1; shift
-while [ "$n" -gt 0 ]; do export "$1"; shift; n=$((n - 1)); done
-n=$1; shift
-while [ "$n" -gt 0 ]; do unset -v "$1"; shift; n=$((n - 1)); done
-if [ -n "$d" ]; then cd -- "$d" || exit 127; fi
+pub(super) const TERMINAL_WRAPPER: &str = r#"vied_dir=$1; shift
+vied_count=$1; shift
+while [ "$vied_count" -gt 0 ]; do export "$1"; shift; vied_count=$((vied_count - 1)); done
+vied_count=$1; shift
+while [ "$vied_count" -gt 0 ]; do unset -v "$1"; shift; vied_count=$((vied_count - 1)); done
+if [ -n "$vied_dir" ]; then cd -- "$vied_dir" || exit 127; fi
+unset -v vied_dir vied_count
 exec "$@""#;
 
 /// The name the wrapper's `$0` gets.
@@ -63,7 +93,7 @@ pub(super) fn utf8(arg: &std::ffi::OsStr, path: Option<&EnvPath>) -> Result<Stri
 /// # Errors
 ///
 /// Returns an error of kind [`EnvErrorKind::InvalidInput`] if an argument, variable, or the
-/// directory is not UTF-8, or a variable's name is empty or contains `=`.
+/// directory is not UTF-8, or a variable's name is not a shell variable's name.
 pub(super) fn wrapped(command: &CommandSpec) -> Result<Vec<String>, EnvError> {
     wrap_with(WRAPPER, command)
 }
@@ -115,10 +145,16 @@ fn wrap_with(script: &str, command: &CommandSpec) -> Result<Vec<String>, EnvErro
     Ok(argv)
 }
 
-/// Checks a variable's name: not empty, without `=`.
+/// Checks a variable's name: a shell variable's name (`[A-Za-z_][A-Za-z0-9_]*`), which is all
+/// that `export` and `unset` take (review M7 M-3).
 fn variable_name(key: &OsString, dir: Option<&EnvPath>) -> Result<String, EnvError> {
     let key = utf8(key, dir)?;
-    if key.is_empty() || key.contains('=') {
+    let mut chars = key.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
         return Err(EnvError::new(
             EnvOp::Spawn,
             dir,
@@ -272,11 +308,88 @@ mod tests {
 
     #[test]
     fn bad_variable_names_are_refused() {
-        let spec = CommandSpec::new("true").env("A=B", "c");
-        assert_eq!(
-            wrapped(&spec).map_err(|e| e.kind()),
-            Err(EnvErrorKind::InvalidInput)
-        );
+        // Review M7 M-3: `export` and `unset` failed on names that are not identifiers.
+        for name in ["A=B", "", "-p", "1A", "A-B", "A B", "é"] {
+            let spec = CommandSpec::new("true").env(name, "c");
+            assert_eq!(
+                wrapped(&spec).map_err(|e| e.kind()),
+                Err(EnvErrorKind::InvalidInput),
+                "{name:?}"
+            );
+            let spec = CommandSpec::new("true").env_remove(name);
+            assert_eq!(
+                wrapped(&spec).map_err(|e| e.kind()),
+                Err(EnvErrorKind::InvalidInput),
+                "{name:?}"
+            );
+        }
+        for name in ["A", "_", "a_1", "_X9"] {
+            assert!(wrapped(&CommandSpec::new("true").env(name, "c")).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_builtins_and_keywords_are_not_programs() {
+        // Review M7 M-3: `command -v` found them, so the wrapper reported a start and then
+        // `exec` failed.
+        for name in ["cd", "if", "export", "vied_no_such_builtin"] {
+            let (marker, _, code) = run(&wrapped(&CommandSpec::new(name)).expect("wraps")).await;
+            assert_eq!(
+                marker.map_err(|e| e.kind()),
+                Err(EnvErrorKind::NotFound),
+                "{name}"
+            );
+            assert_eq!(code, Some(127));
+        }
+        // A program that is a builtin too is found on `PATH`, where `exec` finds it.
+        let (marker, _, code) = run(&wrapped(&CommandSpec::new("true")).expect("wraps")).await;
+        assert!(marker.expect("starts").is_some());
+        assert_eq!(code, Some(0));
+        // A name with a `/` is that file, which must be an executable file.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let (marker, _, _) = run(&wrapped(&CommandSpec::new(at(""))).expect("wraps")).await;
+        assert_eq!(marker.map_err(|e| e.kind()), Err(EnvErrorKind::NotFound));
+        let sh = CommandSpec::new("/bin/sh").args(["-c", "exit 3"]);
+        let (marker, _, code) = run(&wrapped(&sh).expect("wraps")).await;
+        assert!(marker.expect("starts").is_some());
+        assert_eq!(code, Some(3));
+    }
+
+    #[tokio::test]
+    async fn variables_named_like_the_wrappers_own_reach_the_program() {
+        // The wrapper counted and changed directory with `n` and `d`, which a command's own
+        // variables replaced.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            EnvPath::from_local(&dir.path().canonicalize().expect("canonical")).expect("path");
+        let spec = CommandSpec::new("sh")
+            .args(["-c", "pwd; printf '%s|%s|%s' \"$n\" \"$d\" \"$p\"", "x"])
+            .current_dir(path.clone())
+            .env("n", "7")
+            .env("d", "/")
+            .env("p", "kept");
+        let (marker, out, code) = run(&wrapped(&spec).expect("wraps")).await;
+        assert!(marker.expect("starts").is_some());
+        assert_eq!(out, format!("{path}\n7|/|kept"));
+        assert_eq!(code, Some(0));
+    }
+
+    #[tokio::test]
+    async fn the_program_lookup_finds_only_executable_files() {
+        let found = |program: &'static str| async move {
+            tokio::process::Command::new("sh")
+                .args(["-c", FIND_PROGRAM, "sh", program])
+                .status()
+                .await
+                .expect("runs")
+                .success()
+        };
+        assert!(found("sh").await);
+        assert!(found("/bin/sh").await);
+        assert!(!found("cd").await);
+        assert!(!found("vied-no-such-program").await);
+        assert!(!found("/").await);
     }
 
     #[tokio::test]

@@ -35,7 +35,7 @@ use self::paths::{EnvLookup, PathsError, ProcessEnv};
 use self::registry::EnvRegistry;
 use crate::clipboard::{self, SystemClipboard};
 use crate::config::{self, Config};
-use crate::core::editor::{ClipboardAccess, Editor, EditorConfig};
+use crate::core::editor::{ClipboardAccess, Editor, EditorConfig, Startup, StartupFile};
 use crate::core::event::{ExitStatus, ServiceMessage, ShutdownReason};
 use crate::core::location::{EnvPath, Location, PathError, RemoteName, RemotePath};
 use crate::env::{EnvHandle, LocalEnv};
@@ -124,8 +124,10 @@ async fn is_real_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir())
 }
 
-async fn file_locations(files: &[&Path]) -> Result<CommandLineFiles, AppError> {
-    let mut found = CommandLineFiles::default();
+/// The files named on the command line, in order: local names made absolute, and remote
+/// names, which the editor locates once their environments have told their directories.
+async fn file_locations(files: &[&Path]) -> Result<Vec<StartupFile>, AppError> {
+    let mut found = Vec::with_capacity(files.len());
     if files.is_empty() {
         return Ok(found);
     }
@@ -146,48 +148,18 @@ async fn file_locations(files: &[&Path]) -> Result<CommandLineFiles, AppError> {
             Some(RemoteName {
                 env,
                 path: RemotePath::Absolute(path),
-            }) => found.locations.push(Location::new(env, path)),
+            }) => found.push(StartupFile::Located(Location::new(env, path))),
             // The home or default directory is known once the environment has connected.
-            Some(name) => found.deferred.push(name.to_string()),
+            Some(name) => found.push(StartupFile::Remote(name)),
             None => {
                 let absolute = normalize(&cwd.join(file)).await;
-                found
-                    .locations
-                    .push(Location::local(EnvPath::from_local(&absolute)?));
+                found.push(StartupFile::Located(Location::local(EnvPath::from_local(
+                    &absolute,
+                )?)));
             }
         }
     }
     Ok(found)
-}
-
-/// The files named on the command line.
-#[derive(Debug, Default)]
-struct CommandLineFiles {
-    /// Those whose locations are known.
-    locations: Vec<Location>,
-    /// Remote names that need their environment's home or default directory, opened with ex
-    /// commands that wait for it to connect.
-    deferred: Vec<String>,
-}
-
-impl CommandLineFiles {
-    /// The ex commands that open the deferred names: the first is edited if no other file
-    /// is, the rest are added to the buffer list, as Vim does with the files of its command
-    /// line.
-    fn deferred_commands(&self) -> Vec<String> {
-        self.deferred
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let command = if i == 0 && self.locations.is_empty() {
-                    "edit"
-                } else {
-                    "badd"
-                };
-                format!("{command} {}", crate::core::editor::fnameescape(name))
-            })
-            .collect()
-    }
 }
 
 /// Handles the signals that stop vied, and SIGINT. While a program has the terminal
@@ -320,10 +292,6 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     }
     let paths: Vec<&Path> = args.paths().collect();
     let files = file_locations(&paths).await?;
-    let mut commands = commands;
-    // The remote names that wait for a connection come before the `+{command}` arguments.
-    commands.splice(0..0, files.deferred_commands());
-    let locations = files.locations;
     let remote = remote_setup(&dirs, &env, &config.remote).await;
     let test_hooks = cfg!(feature = "test-util")
         && env
@@ -417,7 +385,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
             .unwrap_or_default(),
     };
     let startup = Startup {
-        locations,
+        files,
         commands,
         arrangement,
         diff: args.diff,
@@ -634,16 +602,6 @@ struct Services {
     path: Vec<EnvPath>,
 }
 
-/// What the editor shows first: the files of the command line, how to arrange them, and the
-/// `+{command}` arguments.
-struct Startup {
-    locations: Vec<Location>,
-    commands: Vec<String>,
-    arrangement: Option<(crate::core::editor::Arrangement, Option<usize>)>,
-    /// Start in diff mode (`-d`).
-    diff: bool,
-}
-
 async fn run_editor(
     terminal: &mut ratatui::DefaultTerminal,
     mut config: EditorConfig,
@@ -651,12 +609,6 @@ async fn run_editor(
     startup_errors: &[String],
     services: Services,
 ) -> ExitStatus {
-    let Startup {
-        locations,
-        commands,
-        arrangement,
-        diff,
-    } = startup;
     let Services {
         envs: registry,
         remote,
@@ -701,14 +653,9 @@ async fn run_editor(
             "vied: crash recovery is off: the journal writer could not be started".to_string(),
         ]);
     }
-    let mut startup = editor.open(locations);
-    if let Some((arrangement, count)) = arrangement {
-        startup.extend(editor.arrange(arrangement, count));
-    }
-    if diff {
-        startup.extend(editor.diff_windows_of_tab());
-    }
-    startup.extend(editor.run_startup_commands(commands));
+    // The files in their order, even remote names that wait for a connection (review M7
+    // H-3).
+    let startup = editor.start(startup);
 
     // Remote environments: the askpass server, the registry's factory, and the service.
     let RemoteStarted {

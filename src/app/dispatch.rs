@@ -168,7 +168,9 @@ fn remote_busy(
         }),
         RemoteCommand::ListContainers => Some(RemoteEvent::Containers(Err(message))),
         RemoteCommand::ContainerUp { .. } => Some(RemoteEvent::ContainerUpDone(Err(message))),
-        RemoteCommand::Disconnect(_) | RemoteCommand::AskpassAnswer { .. } => None,
+        RemoteCommand::Disconnect(_)
+        | RemoteCommand::AskpassAnswer { .. }
+        | RemoteCommand::Shown(_) => None,
     }
 }
 

@@ -19,6 +19,7 @@ use crate::core::remote::{
     AskpassKind, AskpassPrompt, ContainerSummary, ContainerUp, EnvInfo, EnvState, RemoteCommand,
     RemoteEvent, Secret,
 };
+use crate::core::trust::covers;
 
 /// The timer that checks visible remote files for changes (design §10.3).
 pub(super) const REMOTE_POLL_TIMER: TimerId = TimerId(60);
@@ -54,6 +55,11 @@ enum Pending {
     /// A tab page to open at a remote name (`:Container attach` after the listing,
     /// `:Container up`), asked for outside any command line.
     Tab(String),
+    /// The ex commands that came after one that waits for the environment, in a list of
+    /// commands such as the `+{command}` arguments.
+    Commands(Vec<String>),
+    /// Startup, which waits for every environment its files need (see `startup`).
+    Startup,
 }
 
 /// The remote environments the editor knows of.
@@ -70,14 +76,25 @@ pub(super) struct RemoteState {
     /// The authentication prompt shown, and those waiting for the command line.
     askpass: Option<AskpassPrompt>,
     queued: VecDeque<AskpassPrompt>,
+    /// Keys typed at the prompt while it waits for the clipboard (`<C-r>+`): they go to the
+    /// prompt once the text has arrived.
+    askpass_held: VecDeque<KeyInput>,
     /// `:Container attach` without a name waits for the list of containers.
     listing_containers: bool,
     /// `:Container up` runs; its log goes to this text.
     container_log: Option<String>,
+    /// Startup waits for environments to connect.
+    startup: Option<super::Startup>,
+    /// `:Container up` waits for the trust question about its folder: the folder and the
+    /// `devcontainer.json` named (review M7 M-2).
+    container_up_waiting: Option<(EnvPath, Option<EnvPath>)>,
     /// Whether the poll timer is set.
     poll_timer: bool,
     /// How often the poll timer runs.
     poll_interval: Duration,
+    /// The remote environments whose files windows showed when the service was last told
+    /// (review M7 M-5).
+    shown: Vec<EnvId>,
 }
 
 impl RemoteState {
@@ -97,10 +114,14 @@ impl RemoteState {
             awaiting: None,
             askpass: None,
             queued: VecDeque::new(),
+            askpass_held: VecDeque::new(),
             listing_containers: false,
             container_log: None,
+            startup: None,
+            container_up_waiting: None,
             poll_timer: false,
             poll_interval,
+            shown: Vec::new(),
         }
     }
 
@@ -200,6 +221,72 @@ impl Editor {
         true
     }
 
+    /// How many actions wait for environments to connect.
+    pub(super) fn pending_connections(&self) -> usize {
+        self.remote.pending.len()
+    }
+
+    /// The command just run waits for an environment to connect: `commands`, the rest of its
+    /// list, run after it.
+    pub(super) fn run_after_connection(&mut self, commands: Vec<String>) {
+        let Some(env) = self.remote.pending.last().map(|(env, _)| env.clone()) else {
+            return;
+        };
+        if !commands.is_empty() {
+            self.remote.pending.push((env, Pending::Commands(commands)));
+        }
+    }
+
+    /// Startup waits for `envs` to connect (see `startup`).
+    pub(super) fn wait_to_start(&mut self, startup: super::Startup, envs: Vec<EnvId>) {
+        if let Some(first) = envs.first() {
+            self.info(format!("vied: connecting to {first}"));
+        }
+        self.remote.startup = Some(startup);
+        for env in envs {
+            self.wait_for_env(env, Pending::Startup);
+        }
+    }
+
+    /// Whether startup waits for environments to connect: typed keys wait too.
+    pub(super) fn startup_waits(&self) -> bool {
+        self.remote.startup.is_some()
+    }
+
+    /// An environment startup waited for connected or failed: once none is left, startup
+    /// goes on.
+    fn startup_env_settled(&mut self) {
+        if self
+            .remote
+            .pending
+            .iter()
+            .any(|(_, p)| *p == Pending::Startup)
+        {
+            return;
+        }
+        let Some(startup) = self.remote.startup.take() else {
+            return;
+        };
+        let mut effects = std::mem::take(&mut self.effects);
+        effects.extend(self.start_now(startup));
+        self.effects = effects;
+        self.after_read();
+    }
+
+    /// `CTRL-C` while startup waits: it goes on at once, without the names still waiting.
+    pub(super) fn interrupt_startup(&mut self) {
+        self.remote.pending.retain(|(_, p)| *p != Pending::Startup);
+        self.typeahead.clear();
+        self.parser.reset();
+        if let Some(startup) = self.remote.startup.take() {
+            let mut effects = std::mem::take(&mut self.effects);
+            effects.extend(self.start_now(startup));
+            self.effects = effects;
+        }
+        self.info("Interrupted");
+        self.after_read();
+    }
+
     /// Runs `action` once `env` has connected, asking it to connect unless it is already.
     fn wait_for_env(&mut self, env: EnvId, action: Pending) {
         let connecting = self.remote.pending.iter().any(|(e, _)| *e == env);
@@ -252,6 +339,8 @@ impl Editor {
                     match action {
                         Pending::Line(line) => self.run_ex(&line),
                         Pending::Tab(name) => self.open_env_tab(&name),
+                        Pending::Commands(commands) => self.run_commands(commands),
+                        Pending::Startup => self.startup_env_settled(),
                     }
                 }
                 self.start_remote_poll();
@@ -263,6 +352,7 @@ impl Editor {
                 if had != self.remote.pending.len() || self.buffer_env_is(&env) {
                     self.error(format!("vied: cannot connect to {env}: {message}"));
                 }
+                self.startup_env_settled();
             }
             EnvState::Disconnected { reason } => {
                 self.drop_askpass_of(&env);
@@ -483,6 +573,10 @@ impl Editor {
             self.error("vied: :Container up is already running");
             return;
         }
+        if self.remote.container_up_waiting.is_some() {
+            self.error("vied: :Container up is waiting for the trust question");
+            return;
+        }
         let Some(dir) = self.current_dir().cloned() else {
             self.error("vied: :Container up needs a working directory");
             return;
@@ -503,13 +597,63 @@ impl Editor {
                 None => return,
             }
         };
+        // The devcontainer CLI runs the folder's `initializeCommand` on this machine and
+        // starts the container as `devcontainer.json` says (privileged, mounting any host
+        // path), so it runs only in a trusted folder (review M7 M-2).
+        match self.trust_of(EnvId::Local, &dir.path) {
+            Some(true) => self.start_container_up(dir.path, config),
+            Some(false) => {
+                self.error("vied: :Container up needs a trusted folder (:Trust asks again)");
+            }
+            None => {
+                self.remote.container_up_waiting = Some((dir.path.clone(), config));
+                self.ask_trust(EnvId::Local, &dir.path);
+            }
+        }
+    }
+
+    /// Runs `:Container up` in `workspace`, a trusted folder.
+    fn start_container_up(&mut self, workspace: EnvPath, config: Option<EnvPath>) {
         self.remote.container_log = Some(String::new());
-        self.info(format!("vied: starting the devcontainer of {}", dir.path));
+        self.info(format!("vied: starting the devcontainer of {workspace}"));
         self.effects
             .push(Effect::Remote(Box::new(RemoteCommand::ContainerUp {
-                workspace: dir.path,
+                workspace,
                 config,
             })));
+    }
+
+    /// The line the trust question about `root` adds when `:Container up` waits for it.
+    pub(super) fn container_up_question(&self, env: &EnvId, root: &EnvPath) -> Option<String> {
+        let (workspace, _) = self.remote.container_up_waiting.as_ref()?;
+        (env.is_local() && covers(root, workspace)).then(|| {
+            format!(
+                ":Container up would run the devcontainer CLI in {workspace}: its \
+                 devcontainer.json can run commands on this machine (initializeCommand) and \
+                 give the container any of its files."
+            )
+        })
+    }
+
+    /// The trust question about `root` was answered: `:Container up`, if it waits for that
+    /// folder, runs if it is trusted now, and is dropped if not.
+    pub(super) fn container_up_trust_answered(&mut self, env: &EnvId, root: &EnvPath) {
+        let waits = self
+            .remote
+            .container_up_waiting
+            .as_ref()
+            .is_some_and(|(workspace, _)| env.is_local() && covers(root, workspace));
+        if !waits {
+            return;
+        }
+        let Some((workspace, config)) = self.remote.container_up_waiting.take() else {
+            return;
+        };
+        if self.trust_of(EnvId::Local, &workspace) == Some(true) {
+            self.start_container_up(workspace, config);
+        } else {
+            self.error("vied: :Container up needs a trusted folder");
+        }
     }
 
     /// More of `:Container up`'s log: kept up to a limit and shown when it ends badly, with
@@ -569,10 +713,14 @@ impl Editor {
     /// Shows the next authentication prompt once the command line is free: in Normal mode,
     /// with no other question or line being asked for.
     pub(super) fn next_askpass(&mut self) {
+        // The picker does not hold the prompt back: what it lists may wait for the connection
+        // that asks, and keys go to the prompt first (`process_key`).
         if self.remote.askpass.is_some()
             || self.mode != crate::core::edit::Mode::Normal
             || self.prompt.is_some()
             || self.input.is_some()
+            || self.confirm.is_some()
+            || self.output.is_some()
         {
             return;
         }
@@ -625,13 +773,49 @@ impl Editor {
     /// held, and are never taken as the answer; they run once the prompt is gone and nothing
     /// holds them.
     pub(super) fn askpass_key(&mut self, key: KeyInput) {
+        if self.clipboard_wait.is_some() {
+            // `<C-r>+` reads the clipboard: the keys after it wait for the text, as they do
+            // elsewhere, and `<C-c>` stops the wait.
+            if key == KeyInput::ctrl('c') {
+                self.cancel_clipboard_wait();
+            } else {
+                self.remote.askpass_held.push_back(key);
+            }
+            return;
+        }
         // A `<C-c>` typed now cancels the prompt, and interrupts nothing that runs later.
         let _ = self.take_interrupt();
         self.key_typed = true;
         self.process_key(key);
         self.after_key();
         if !self.askpass_input_active() {
+            self.remote.askpass_held.clear();
             self.run_typeahead();
+        }
+    }
+
+    /// Gives the prompt the keys typed at it while it waited for the clipboard.
+    pub(super) fn run_askpass_held(&mut self) {
+        while self.clipboard_wait.is_none() && self.askpass_input_active() {
+            let Some(key) = self.remote.askpass_held.pop_front() else {
+                return;
+            };
+            self.askpass_key(key);
+        }
+    }
+
+    /// Drops the keys typed at the prompt that wait for the clipboard (`<C-c>`).
+    pub(super) fn forget_askpass_keys(&mut self) {
+        self.remote.askpass_held.clear();
+    }
+
+    /// Clears a password being typed, from memory too, when vied exits (G23).
+    pub(super) fn drop_askpass_input(&mut self) {
+        if self.askpass_input_active() {
+            let typed = Zeroizing::new(std::mem::take(&mut self.command_line));
+            drop(typed);
+            self.input = None;
+            self.remote.askpass_held.clear();
         }
     }
 
@@ -692,6 +876,26 @@ impl Editor {
                 id: REMOTE_POLL_TIMER,
                 after: self.remote.poll_interval,
             });
+        }
+    }
+
+    /// Tells the remote service which remote environments the windows of every tab page show
+    /// files of, when that changes (review M7 M-5): a connection whose files are on screen is
+    /// not closed for being idle, whatever the poll interval, in any tab page, and for a new
+    /// file too.
+    pub(super) fn collect_shown_envs(&mut self) {
+        let mut shown: Vec<EnvId> = self
+            .all_windows()
+            .filter_map(|window| self.buffers.get(window.buffer())?.location())
+            .filter(|location| !location.env.is_local())
+            .map(|location| location.env.clone())
+            .collect();
+        shown.sort();
+        shown.dedup();
+        if shown != self.remote.shown {
+            self.remote.shown = shown.clone();
+            self.effects
+                .push(Effect::Remote(Box::new(RemoteCommand::Shown(shown))));
         }
     }
 
@@ -792,11 +996,28 @@ mod tests {
             .collect()
     }
 
+    /// The remote commands, except the environments shown, which [`shown`] gives.
     fn remote_commands(effects: &[Effect]) -> Vec<RemoteCommand> {
         effects
             .iter()
             .filter_map(|e| match e {
-                Effect::Remote(command) => Some((**command).clone()),
+                Effect::Remote(command) if !matches!(**command, RemoteCommand::Shown(_)) => {
+                    Some((**command).clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The environments shown, each time the service is told.
+    fn shown(effects: &[Effect]) -> Vec<Vec<EnvId>> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Remote(command) => match &**command {
+                    RemoteCommand::Shown(envs) => Some(envs.clone()),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect()
@@ -845,6 +1066,48 @@ mod tests {
         );
         // A second report of the same connection opens nothing again.
         assert!(loads(&connected(&mut editor, &host())).is_empty());
+    }
+
+    /// Runs `typed`, and answers each file it reads as a new file, so that no keys wait.
+    fn keys_reading_new_files(editor: &mut Editor, typed: &str) -> Vec<Effect> {
+        let mut effects = keys(editor, typed);
+        let mut i = 0;
+        while let Some(effect) = effects.get(i).cloned() {
+            if let Effect::LoadFile { buffer, .. } = effect {
+                effects.extend(editor.handle(Event::Service(ServiceMessage::FileLoaded {
+                    buffer,
+                    result: Err(crate::core::event::LoadFailure {
+                        kind: crate::core::event::LoadFailureKind::NotFound,
+                        detail: String::new(),
+                    }),
+                })));
+            }
+            i += 1;
+        }
+        effects
+    }
+
+    #[test]
+    fn the_service_is_told_which_environments_any_tab_page_shows() {
+        // Review M7 M-5: a remote file shown in another tab page, or a new one, or one
+        // checked less often than connections idle out, lost its connection.
+        let (mut editor, _) = editor_with_config("", files_config());
+        let effects = keys_reading_new_files(&mut editor, ":e ssh://build/etc/new<CR>");
+        assert_eq!(shown(&effects), [vec![host()]]);
+        assert!(
+            shown(&keys(&mut editor, "ix<Esc>")).is_empty(),
+            "told only of changes"
+        );
+        assert!(shown(&keys(&mut editor, ":tabnew<CR>")).is_empty());
+        let web: EnvId = "container://web".parse().expect("a container id");
+        let effects = keys_reading_new_files(&mut editor, ":e container://web/tmp/new.txt<CR>");
+        let mut both = vec![host(), web];
+        both.sort();
+        assert_eq!(shown(&effects), [both]);
+        let effects = keys(&mut editor, ":tabclose<CR>");
+        assert_eq!(shown(&effects), [vec![host()]]);
+        let effects = keys_reading_new_files(&mut editor, ":e! /tmp/local.txt<CR>");
+        assert_eq!(shown(&effects), [Vec::<EnvId>::new()]);
     }
 
     #[test]
@@ -945,6 +1208,109 @@ mod tests {
             .map(|b| b.text().contents())
             .unwrap_or_default();
         assert_eq!(text, "xhosts");
+    }
+
+    /// The answers sent to authentication prompts, with their texts.
+    fn answers(effects: &[Effect]) -> Vec<(u64, Option<String>)> {
+        remote_commands(effects)
+            .into_iter()
+            .filter_map(|c| match c {
+                RemoteCommand::AskpassAnswer { id, answer } => {
+                    Some((id, answer.map(|s| s.expose().to_owned())))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Regression (C-1): with the picker open, what was typed for a password went to the
+    /// picker's query, in plain text, and `<CR>` picked a file instead of answering.
+    #[test]
+    fn a_password_typed_while_the_picker_is_open_goes_to_the_prompt() {
+        let (mut editor, _) = editor_with_config("", files_config());
+        let _ = keys(&mut editor, ":Pick files<CR>");
+        assert!(editor.picker().is_some());
+        let _ = remote(&mut editor, prompt(5, AskpassKind::Secret));
+        assert!(
+            editor.command_line_hidden(),
+            "the picker does not hold the prompt back"
+        );
+        let _ = keys(&mut editor, "s3cret");
+        assert_eq!(
+            editor.picker().map(|p| p.query().to_owned()).as_deref(),
+            Some("")
+        );
+        let effects = keys(&mut editor, "<CR>");
+        assert_eq!(answers(&effects), [(5, Some("s3cret".to_owned()))]);
+        assert!(editor.picker().is_some(), "the picker stays open");
+        // A pasted password goes to the prompt too.
+        let _ = remote(&mut editor, prompt(6, AskpassKind::Secret));
+        let _ = editor.handle(Event::Terminal(crate::core::event::TerminalEvent::Paste(
+            "pasted".to_owned(),
+        )));
+        assert_eq!(
+            editor.picker().map(|p| p.query().to_owned()).as_deref(),
+            Some("")
+        );
+        let effects = keys(&mut editor, "<CR>");
+        assert_eq!(answers(&effects), [(6, Some("pasted".to_owned()))]);
+    }
+
+    #[test]
+    fn a_prompt_waits_for_a_substitute_question_to_be_answered() {
+        let (mut editor, _) = editor_with_config("aaa", files_config());
+        let _ = keys(&mut editor, ":s/a/b/gc<CR>");
+        assert!(editor.substitute_question().is_some());
+        let _ = remote(&mut editor, prompt(2, AskpassKind::Secret));
+        assert!(
+            !editor.command_line_hidden(),
+            "the question is answered first"
+        );
+        let _ = keys(&mut editor, "q");
+        assert!(editor.command_line_hidden());
+    }
+
+    /// Regression (C-1): `<CR>` typed while `<C-r>+` read the clipboard sent the password
+    /// without the clipboard's text.
+    #[test]
+    fn keys_after_a_clipboard_read_at_a_prompt_wait_for_the_text() {
+        let config = crate::core::editor::EditorConfig {
+            clipboard: crate::core::editor::ClipboardAccess::ReadWrite,
+            ..files_config()
+        };
+        let (mut editor, _) = editor_with_config("", config);
+        let _ = remote(&mut editor, prompt(8, AskpassKind::Secret));
+        let effects = keys(&mut editor, "<C-r>+");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::ReadClipboard { .. })),
+            "{effects:?}"
+        );
+        let effects = keys(&mut editor, "!<CR>");
+        assert!(
+            answers(&effects).is_empty(),
+            "the keys wait for the clipboard"
+        );
+        let effects = editor.handle(Event::Service(ServiceMessage::ClipboardText {
+            selection: crate::core::event::ClipboardSelection::Clipboard,
+            request: 1,
+            text: Some(crate::core::event::ClipboardText::new("hunter2".to_owned())),
+        }));
+        assert_eq!(answers(&effects), [(8, Some("hunter2!".to_owned()))]);
+    }
+
+    /// Regression (L-3): a password half typed when vied was told to exit stayed in memory.
+    #[test]
+    fn a_password_being_typed_is_cleared_when_vied_exits() {
+        let (mut editor, _) = editor_with_config("", files_config());
+        let _ = remote(&mut editor, prompt(9, AskpassKind::Secret));
+        let _ = keys(&mut editor, "half");
+        let _ = editor.handle(Event::Shutdown(
+            crate::core::event::ShutdownReason::Terminate,
+        ));
+        assert!(editor.command_line.is_empty());
+        assert!(editor.input.is_none());
     }
 
     #[test]
@@ -1138,7 +1504,9 @@ mod tests {
     #[test]
     fn container_up_opens_the_workspace_or_shows_the_log() {
         let (mut editor, _) = editor_with_config("", files_config());
-        let effects = keys(&mut editor, ":Container up<CR>");
+        let _ = keys(&mut editor, ":Container up<CR>");
+        // The folder is trusted first (review M7 M-2).
+        let effects = keys(&mut editor, "t");
         assert_eq!(
             remote_commands(&effects),
             [RemoteCommand::ContainerUp {
@@ -1167,6 +1535,104 @@ mod tests {
             )),
             "{effects:?}"
         );
+    }
+
+    /// The state file was read, with `decision` about `/test`.
+    fn decided(editor: &mut Editor, decision: crate::core::trust::TrustDecision) {
+        let trust = vec![crate::core::trust::SavedTrust {
+            env: "local".into(),
+            root: "file:///test".into(),
+            decision,
+            config_hash: None,
+            time: 1,
+        }];
+        let _ = editor.handle(Event::Service(ServiceMessage::StateLoaded {
+            state: Box::new(crate::core::state::SavedState {
+                trust,
+                ..crate::core::state::SavedState::default()
+            }),
+            notice: None,
+        }));
+    }
+
+    fn container_up_run(effects: &[Effect]) -> bool {
+        remote_commands(effects)
+            .iter()
+            .any(|c| matches!(c, RemoteCommand::ContainerUp { .. }))
+    }
+
+    #[test]
+    fn container_up_asks_about_an_undecided_folder_and_runs_once_trusted() {
+        // Review M7 M-2: `devcontainer.json` can run commands on this machine, so
+        // `:Container up` runs only in a trusted folder.
+        let (mut editor, _) = editor_with_config("", files_config());
+        let effects = keys(&mut editor, ":Container up<CR>");
+        assert!(!container_up_run(&effects), "{effects:?}");
+        let question = editor.prompt().expect("the trust question");
+        assert!(
+            question.message.contains("Trust the project /test?"),
+            "{}",
+            question.message
+        );
+        assert!(
+            question
+                .message
+                .contains("can run commands on this machine (initializeCommand)"),
+            "{}",
+            question.message
+        );
+        let effects = keys(&mut editor, "t");
+        assert_eq!(
+            remote_commands(&effects),
+            [RemoteCommand::ContainerUp {
+                workspace: path("/test"),
+                config: None,
+            }]
+        );
+        assert!(editor.prompt().is_none());
+    }
+
+    #[test]
+    fn container_up_is_dropped_when_the_folder_is_not_trusted() {
+        let (mut editor, _) = editor_with_config("", files_config());
+        let _ = keys(&mut editor, ":Container up<CR>");
+        let effects = keys(&mut editor, "n");
+        assert!(!container_up_run(&effects));
+        assert_eq!(
+            message(&editor),
+            "vied: :Container up needs a trusted folder"
+        );
+        // "Not now" holds for this session: `:Container up` says how to ask again.
+        let effects = keys(&mut editor, ":Container up<CR>");
+        assert!(!container_up_run(&effects));
+        assert!(editor.prompt().is_none());
+        assert_eq!(
+            message(&editor),
+            "vied: :Container up needs a trusted folder (:Trust asks again)"
+        );
+        // Once trusted, it runs.
+        let _ = keys(&mut editor, ":Trust<CR>t");
+        let effects = keys(&mut editor, ":Container up<CR>");
+        assert!(container_up_run(&effects), "{effects:?}");
+    }
+
+    #[test]
+    fn container_up_refuses_a_folder_marked_dont_trust_and_runs_in_a_trusted_one() {
+        let (mut editor, _) = editor_with_config("", files_config());
+        decided(&mut editor, crate::core::trust::TrustDecision::Untrusted);
+        let effects = keys(&mut editor, ":Container up<CR>");
+        assert!(!container_up_run(&effects));
+        assert!(editor.prompt().is_none());
+        assert!(
+            message(&editor).contains(":Container up needs a trusted folder"),
+            "{}",
+            message(&editor)
+        );
+        let (mut editor, _) = editor_with_config("", files_config());
+        decided(&mut editor, crate::core::trust::TrustDecision::Trusted);
+        let effects = keys(&mut editor, ":Container up<CR>");
+        assert!(container_up_run(&effects), "{effects:?}");
+        assert!(editor.prompt().is_none());
     }
 
     #[test]

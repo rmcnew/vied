@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use super::files::{Prompt, PromptChoice, PromptPurpose};
 use super::{Editor, MessageKind};
 use crate::core::event::Effect;
-use crate::core::location::{EnvId, EnvPath};
+use crate::core::location::{EnvId, EnvPath, Location};
 use crate::core::text::Text;
 use crate::core::trust::{ProjectConfigFile, SavedTrust, TrustDecision, TrustStore, covers};
 
@@ -96,7 +96,12 @@ impl Editor {
         let Some((env, root)) = self.trust.queue.pop_front() else {
             return;
         };
-        let mut message = format!("Trust the project {root}?");
+        // A remote project is named with its environment (`ssh://host/path`), so that it is
+        // not taken for a local directory of the same path.
+        let mut message = format!(
+            "Trust the project {}?",
+            Location::new(env.clone(), root.clone())
+        );
         let servers: Vec<String> = self
             .lsp
             .waiting
@@ -114,7 +119,12 @@ impl Editor {
                 servers.join(", ")
             ));
         }
-        if let Some(project) = self.trust.project.as_ref().filter(|p| p.root == root) {
+        if let Some(project) = self
+            .trust
+            .project
+            .as_ref()
+            .filter(|p| env.is_local() && p.root == root)
+        {
             message.push_str(&format!("\n{} would apply.", project.path));
             if project.commands.is_empty() {
                 message.push_str(" It sets no commands and no mappings.");
@@ -126,6 +136,10 @@ impl Editor {
                     message.push_str(&format!("\n  {command}"));
                 }
             }
+        }
+        if let Some(line) = self.container_up_question(&env, &root) {
+            message.push('\n');
+            message.push_str(&line);
         }
         message.push_str(
             "\nAn untrusted project gets editing, highlighting, and search, but no language \
@@ -161,7 +175,11 @@ impl Editor {
             .unwrap_or_default();
         match picked {
             1 => {
-                let approved = self.trust.project.clone().filter(|p| p.root == root);
+                let approved = self
+                    .trust
+                    .project
+                    .clone()
+                    .filter(|p| env.is_local() && p.root == root);
                 let hash = approved.as_ref().map(|p| p.hash.clone());
                 let time = self.wall_time();
                 self.trust
@@ -193,7 +211,8 @@ impl Editor {
                         self.lsp_attach(buffer, key);
                     }
                 }
-                self.info(format!("vied: {root} is trusted"));
+                let name = Location::new(env.clone(), root.clone());
+                self.info(format!("vied: {name} is trusted"));
             }
             2 => {
                 let time = self.wall_time();
@@ -202,14 +221,15 @@ impl Editor {
                     .decide(env.clone(), &root, TrustDecision::Untrusted, None, time);
                 self.save_state_now(None);
                 self.mark_untrusted(&waiting, &root);
-                self.project_not_applied(env, &root);
+                self.project_not_applied(env.clone(), &root);
             }
             _ => {
                 self.trust.declined.push((env.clone(), root.clone()));
                 self.mark_untrusted(&waiting, &root);
-                self.project_not_applied(env, &root);
+                self.project_not_applied(env.clone(), &root);
             }
         }
+        self.container_up_trust_answered(&env, &root);
         self.next_trust_question();
     }
 
@@ -344,22 +364,23 @@ impl Editor {
     }
 
     /// The project root `:Trust` acts on, with its environment: `dir` if given, else the
-    /// project of the project configuration, else the root of the current buffer's language
-    /// servers, else the working directory. The working directory, and so the project
-    /// configuration found from it, are in the local environment.
+    /// project the current buffer's file is in (its working directory's, if it has no file):
+    /// the project of the project configuration, if it covers that place, else the root of
+    /// the buffer's language servers, else its Git repository, else the working directory
+    /// (or the project or repository holding it). The project configuration is found from
+    /// a local working directory only, so a file in another environment is never in its
+    /// project (review M7 H-2).
     fn trust_target(&mut self, dir: Option<&str>) -> Option<(EnvId, EnvPath)> {
         if let Some(dir) = dir {
             return self.resolve_file(dir).map(|l| (l.env, l.path));
         }
-        if let Some(project) = &self.trust.project {
-            return Some((EnvId::Local, project.root.clone()));
-        }
         let buffer = self.window.buffer();
-        let env = self
-            .buffers
-            .get(buffer)
-            .and_then(|b| b.location())
-            .map_or(EnvId::Local, |l| l.env.clone());
+        let file = self.buffers.get(buffer).and_then(|b| b.location()).cloned();
+        let place = file.or_else(|| self.current_dir().cloned());
+        if let Some(root) = place.as_ref().and_then(|p| self.project_root_at(p)) {
+            return Some((EnvId::Local, root));
+        }
+        let env = place.as_ref().map_or(EnvId::Local, |p| p.env.clone());
         if let Some(state) = self.lsp.buffers.get(&buffer) {
             if let Some(a) = state.attachments.first() {
                 return Some((a.key.env.clone(), a.key.root.clone()));
@@ -372,7 +393,28 @@ impl Editor {
                 }
             }
         }
-        self.current_dir().cloned().map(|dir| (dir.env, dir.path))
+        if let Some(place) = &place
+            && let Some(root) = self.repo_root_at(place.env.clone(), &place.path)
+        {
+            return Some((place.env.clone(), root));
+        }
+        let dir = self.current_dir().cloned()?;
+        if let Some(root) = self.project_root_at(&dir) {
+            return Some((EnvId::Local, root));
+        }
+        let root = self
+            .repo_root_at(dir.env.clone(), &dir.path)
+            .unwrap_or(dir.path);
+        Some((dir.env, root))
+    }
+
+    /// The root of the project configuration's project, if `place` is in it.
+    fn project_root_at(&self, place: &Location) -> Option<EnvPath> {
+        self.trust
+            .project
+            .as_ref()
+            .filter(|p| place.env.is_local() && covers(&p.root, &place.path))
+            .map(|p| p.root.clone())
     }
 
     /// `:Trust [dir]`, `:Trust show`, `:Trust revoke [dir]` (design §17.1).
@@ -548,14 +590,17 @@ impl Editor {
     /// configuration no longer applies.
     fn trust_revoke(&mut self, env: EnvId, root: &EnvPath) {
         let time = self.wall_time();
+        let name = Location::new(env.clone(), root.clone());
         if !self.trust.store.revoke(env.clone(), root, time) {
             // The decision that applies may be about a directory above.
             let covering = self
                 .trust
                 .store
-                .lookup(env, root)
+                .lookup(env.clone(), root)
                 .and_then(crate::core::trust::SavedTrust::root_path)
-                .filter(|r| r != root);
+                .filter(|r| r != root)
+                .map(|above| Location::new(env, above));
+            let root = name;
             match covering {
                 Some(above) => self.error(format!(
                     "vied: {root} has no decision of its own; the decision about {above} \
@@ -577,7 +622,7 @@ impl Editor {
             self.trust.project_applied = false;
             self.reload_config_with_project();
         }
-        self.info(format!("vied: the decision about {root} is revoked"));
+        self.info(format!("vied: the decision about {name} is revoked"));
     }
 }
 
