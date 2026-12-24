@@ -328,19 +328,19 @@ async fn a_cancelled_write_leaves_the_original_and_no_temporary_file() -> Result
     .await;
     assert!(cancelled.is_err(), "the write cannot finish");
     assert_eq!(std::fs::read(&local)?, b"original");
-    // The temporary file is removed on the blocking pool after the future is dropped.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let count = std::fs::read_dir(tmp.path())?.count();
-        if count == 1 {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the temporary file was left"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The guard removes the temporary file as the future is dropped, also one that was being
+    // made then, so none is left and none appears later.
+    assert_eq!(
+        std::fs::read_dir(tmp.path())?.count(),
+        1,
+        "the temporary file was left"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        std::fs::read_dir(tmp.path())?.count(),
+        1,
+        "a temporary file appeared"
+    );
     Ok(())
 }
 

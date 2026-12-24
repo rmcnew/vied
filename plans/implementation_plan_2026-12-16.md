@@ -2487,3 +2487,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-23 | M5 implemented. Approved B5 with `lsp-types` alone and recorded D19 (own transport), A8, G12, G16, G20, G21, G29, and Q10 as decided (§3.3, §3.4); added implementation notes and the spike's results to M5, and the `lsp-servers` CI job (§3.5). |
 | 2026-12-23 | M6 implemented. Approved B6 (§3.3) and recorded D18 and D22 as decided (§3.4); added implementation notes and the spike's (S8) results to M6. |
 | 2026-12-24 | M6: fixed the code review findings (`code_reviews/m6-git-and-diff-mode.md`) and recorded the changes, and the two findings where vied already matches Vim, in the M6 notes. |
+| 2026-12-24 | M1.11: fixed two races in `LocalEnv`'s safe write, found through a flaky conformance test: a chunk still being written when an in-place write failed or was cancelled could land after the original was restored, and a write cancelled while its temporary file was being made left the file. |
