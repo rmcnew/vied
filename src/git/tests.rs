@@ -174,10 +174,15 @@ impl Harness {
 
     /// Waits for the notice that `repo` changed.
     async fn expect_changed(&mut self, repo: &Repo) {
+        self.expect_changed_at(&repo.path()).await;
+    }
+
+    /// Expects the notice that the repository opened as `root` changed.
+    async fn expect_changed_at(&mut self, root: &EnvPath) {
         match self.next_any().await {
-            GitEvent::Changed { env, root } => {
+            GitEvent::Changed { env, root: changed } => {
                 assert_eq!(env, EnvId::Local);
-                assert_eq!(root, repo.path());
+                assert_eq!(&changed, root);
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -206,7 +211,12 @@ impl Harness {
             match self.next().await {
                 GitEvent::Opened { result, .. } => {
                     let repository = result.expect("opened");
-                    let git_dir = root.join(b".git").expect("path");
+                    // Spelled without symbolic links, as `git` spells them: on macOS the
+                    // temporary directory is under `/var`, a link to `/private/var`.
+                    let real = root.to_local().canonicalize().expect("the root exists");
+                    let real = EnvPath::from_local(&real).expect("absolute");
+                    let git_dir = real.join(b".git").expect("path");
+                    assert_eq!(repository.root, real);
                     assert_eq!(repository.git_dir.as_ref(), Some(&git_dir));
                     assert_eq!(repository.common_dir, Some(git_dir));
                     opened = true;
@@ -608,6 +618,31 @@ async fn a_change_to_the_index_is_noticed() {
     repo.git(&["add", "a.txt"]);
     let quiet = tokio::time::timeout(Duration::from_millis(500), harness.events.recv()).await;
     assert!(quiet.is_err(), "a closed repository is not watched");
+    harness.stop().await;
+}
+
+/// A repository opened through a symbolic link to its directory has its Git directories
+/// spelled without links, as the events of the watch spell them on macOS, where the temporary
+/// directory is under `/var`, a link to `/private/var`.
+#[tokio::test]
+async fn a_repository_opened_through_a_link_is_watched_by_its_real_paths() {
+    if !have_git() {
+        return;
+    }
+    let repo = Repo::new();
+    let link = repo.root.with_file_name("link");
+    std::os::unix::fs::symlink(&repo.root, &link).expect("a link to the repository");
+    let root = EnvPath::from_local(&link).expect("absolute");
+    let mut harness = Harness::start(repo.config());
+    // The harness checks the directories.
+    let (_, watched) = harness.open(&root).await;
+    if !watched {
+        eprintln!("note: the Git directory cannot be watched here; skipping");
+        harness.stop().await;
+        return;
+    }
+    repo.git(&["branch", "other"]);
+    harness.expect_changed_at(&root).await;
     harness.stop().await;
 }
 

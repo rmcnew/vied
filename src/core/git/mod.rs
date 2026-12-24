@@ -532,12 +532,13 @@ pub enum GitError {
 /// A repository the Git service found.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Repository {
-    /// The top directory of its working tree.
+    /// The top directory of its working tree, without symbolic links.
     pub root: EnvPath,
-    /// Its Git directory, once `git rev-parse` gave it (only in a trusted project).
+    /// Its Git directory, without symbolic links, once `git rev-parse` gave it (only in a
+    /// trusted project).
     pub git_dir: Option<EnvPath>,
-    /// Its common Git directory, which holds the branches: the Git directory, except in a
-    /// linked work tree.
+    /// Its common Git directory, which holds the branches, without symbolic links: the Git
+    /// directory, except in a linked work tree.
     pub common_dir: Option<EnvPath>,
 }
 

@@ -1913,7 +1913,9 @@ change it:
     files are named to `git` by their canonical path in the repository, through symbolic
     links, for the status, signs, blame, and `:Git diff`.
   - The watch also covers `packed-refs`, `refs/`, and `reftable/` in the common directory and
-    ignores access events and lock files. Ignoring access events fixed a loop found while
+    ignores access events and lock files. The common directory is spelled without symbolic
+    links, as `git` spells the Git directory and as macOS reports the paths of the events;
+    found on macOS, whose temporary directory is under `/var`, a link to `/private/var`. Ignoring access events fixed a loop found while
     testing: every `git status` opens `HEAD`, which reported a change, which asked for
     another status. A polled repository reads index versions again when the index changes,
     and the status refreshes (after a write, on focus, after a shell command) look again at
