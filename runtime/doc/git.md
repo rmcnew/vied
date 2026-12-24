@@ -10,6 +10,14 @@ vied runs the `git` program found in `PATH`, with the repository's own configura
 and file system monitor. Without `git`, Git features are off, with the message "git is not
 installed; Git features are off".
 
+`git` works on the repository vied found and no other. vied leaves out of its environment
+the variables that point `git` at another repository or change what it reads (`GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_COUNT`, and the others that `git rev-parse
+--local-env-vars` lists) and those that name an author or committer, so that running vied
+from a Git hook changes nothing; `git` also looks no higher than the repository's directory.
+If `git` still takes another directory for the top of the repository, vied stops with the
+message "git found the repository at {found}, not at {root}".
+
 ## Trusted projects only {#git-trust}
 
 A repository's configuration can make `git` run programs (`core.fsmonitor`, filter drivers,
@@ -39,8 +47,12 @@ holding changed files. The letters are those of `git status`:
 | `U` | A merge left conflicts in it (also on the directories holding it) |
 
 The status is read again after vied writes a file, when the terminal regains focus, after a
-shell command, and when the repository's index or `HEAD` changes. Where vied cannot watch the
-repository for changes, it reads the status every 30 seconds.
+shell command, and when the repository's index, `HEAD`, or a branch or tag changes. Where vied
+cannot watch the repository for changes, it reads the status every 30 seconds, and reads a
+file's index version again when the index has a new one.
+
+A file opened through a symbolic link has the status of the file the link leads to, by that
+file's path in the repository.
 
 ## Change signs {#git-signs}
 
@@ -58,6 +70,10 @@ included:
 A diagnostic's sign takes the place of a change sign on its line, and a change sign takes the
 place of marks. A file the index does not have (a new file) has no signs, and neither does a
 file whose index version is larger than `[files] max_file_size_mib`.
+
+The index version is read as the file was: in its encoding, with its line endings. An index
+version that is not valid in the file's encoding gives no signs; `:Git hunk reset` and
+`:Git diff` then say so, as "the index version is not valid {encoding}".
 
 #### `]h` {#]h}
 
@@ -84,13 +100,14 @@ that [`u`](#) undoes. `<Leader>hr` does the same.
 
 Shows who last changed the cursor line, when, and the commit's summary:
 `Ada Lovelace, 2026-12-23 · Add the parser`, with the date in UTC. The buffer's text is given
-to `git blame` as it is, so a line changed since the last write shows `Not committed yet`.
-`<Leader>hb` does the same.
+to `git blame` as writing the file would store it, in its encoding and with its line endings,
+so a line changed since the last write shows `Not committed yet`. `<Leader>hb` does the same.
 
 #### `:Git diff` {#:Git-diff}
 
 Opens the file's index version in a window on the left, in a read-only buffer named
-`[index] {path}`, and compares the two in [diff mode](#diff-mode). `<Leader>hd` does the same.
+`[index] {path}` by the file's path in the repository, and compares the two in
+[diff mode](#diff-mode). Closing the window wipes the buffer out. `<Leader>hd` does the same.
 
 ## Merge conflicts {#git-conflicts}
 

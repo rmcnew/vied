@@ -442,8 +442,8 @@ pub enum ServiceMessage {
     ApprovedConfigRead {
         /// The hash the copy is named by.
         hash: String,
-        /// Its text.
-        result: Result<String, String>,
+        /// Its text, a [`Text`] so that debug output and logs show only its size.
+        result: Result<Text, String>,
     },
     /// The answer to [`Effect::LoadTheme`].
     ThemeLoaded {
@@ -992,4 +992,22 @@ pub enum Effect {
     Lsp(Box<crate::core::lsp::protocol::LspCommand>),
     /// Shut down and exit.
     Exit(ExitStatus),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review M6 L-2: the approved copy of a project configuration stays out of debug output
+    /// and logs, as the configuration itself does.
+    #[test]
+    fn debug_output_leaves_out_the_approved_configuration() {
+        let message = ServiceMessage::ApprovedConfigRead {
+            hash: "ab12".into(),
+            result: Ok("makeprg = \"secret-command\"\n".into()),
+        };
+        let shown = format!("{message:?}");
+        assert!(shown.contains("ab12"), "{shown}");
+        assert!(!shown.contains("secret-command"), "{shown}");
+    }
 }

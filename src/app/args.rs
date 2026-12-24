@@ -320,6 +320,27 @@ mod tests {
         Ok(())
     }
 
+    /// Review M6 L-3: with `-d`, a count still limits the windows. Vim 9.1 does the same
+    /// (`vim -d -o1 a b` opens one window, in diff mode, with `b` in the argument list),
+    /// checked by hand.
+    #[test]
+    fn a_window_count_limits_the_windows_of_diff_mode_as_in_vim() -> Result<(), clap::Error> {
+        let parse = |argv: &[&str]| Args::try_parse_vim(argv.iter().copied());
+        assert_eq!(
+            parse(&["vied", "-d", "a", "b"])?.arrangement(),
+            Some((Arrangement::SideBySide, None))
+        );
+        assert_eq!(
+            parse(&["vied", "-d", "-o", "a", "b"])?.arrangement(),
+            Some((Arrangement::Stacked, None))
+        );
+        assert_eq!(
+            parse(&["vied", "-d", "-o1", "a", "b"])?.arrangement(),
+            Some((Arrangement::Stacked, Some(1)))
+        );
+        Ok(())
+    }
+
     #[test]
     fn more_than_ten_commands_are_refused() -> Result<(), clap::Error> {
         let mut argv = vec!["vied".to_string()];

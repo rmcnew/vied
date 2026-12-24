@@ -218,3 +218,29 @@ after = "|a"
 values = { diff = "1", scrollbind = "1", cursorbind = "1", wrap = "0" }
 layout = "row(1, 2)"
 window = 2
+
+# A command line is one undo step, `:diffget` and the command after a bar alike.
+[[case]]
+name = "diffget_and_a_command_after_a_bar_are_one_undo_step"
+help = ":diffget"
+before = "|a\nb\nc"
+other = "a\nB\nc"
+keys = ":2diffget | 1s/a/A/<CR>u"
+after = "|a\nb\nc"
+
+[[case]]
+name = "diffget_is_undone_apart_from_the_next_command_line"
+help = ":diffget"
+before = "|a\nb\nc"
+other = "a\nB\nc"
+keys = ":2diffget<CR>:1s/a/A/<CR>u"
+after = "|a\nB\nc"
+
+# Running a macro is one undo step, `:diffget` in it too.
+[[case]]
+name = "a_macro_with_diffget_is_one_undo_step"
+help = ":diffget"
+before = "|a\nb\nc"
+other = "a\nB\nc"
+keys = "qq:2diffget<CR>:1s/a/A/<CR>quu@qu"
+after = "|a\nb\nc"

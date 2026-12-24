@@ -108,6 +108,20 @@ fn inline_changes_follow_the_ignore_items() {
 }
 
 #[test]
+fn icase_compares_characters_as_it_compares_lines() {
+    // `İ` lowercases to two characters, `i` and a combining dot above.
+    let options = DiffOptions::parse(&["icase"]).expect("valid");
+    assert_ne!(normalize("İ", &options), normalize("i", &options));
+    assert_eq!(inline_changes("İ", "i", &options), one(0..2));
+    let simple = DiffOptions::parse(&["icase", "inline:simple"]).expect("valid");
+    assert_eq!(inline_changes("İx", "ix", &simple), one(0..2));
+    // Lines that compare equal have no changed characters.
+    assert_eq!(normalize("İ", &options), normalize("i\u{307}", &options));
+    assert!(inline_changes("İx", "i\u{307}x", &options).is_empty());
+    assert!(inline_changes("İx", "i\u{307}x", &simple).is_empty());
+}
+
+#[test]
 fn a_very_long_line_gets_one_span_from_the_first_difference_to_the_last() {
     let a = format!("x{}y{}z", "a".repeat(INLINE_LIMIT), "b".repeat(10));
     let b = format!("X{}y{}Z", "a".repeat(INLINE_LIMIT), "b".repeat(10));
@@ -254,6 +268,15 @@ fn corresponding_lines_and_tops_follow_the_alignment() {
     assert_eq!(c.align_top(1, 1, 3, 0), (1, 0));
 }
 
+/// Characters with the forms `icase` takes as equal: `İ` lowercases to `i` and a combining
+/// dot above.
+const FOLDS: [&[&str]; 4] = [
+    &["i", "I"],
+    &["İ", "i\u{307}", "I\u{307}"],
+    &["ß", "ẞ"],
+    &["x", "X"],
+];
+
 fn text_strategy() -> impl Strategy<Value = Vec<String>> {
     proptest::collection::vec("[abc]{0,2}", 0..14)
 }
@@ -310,6 +333,26 @@ proptest! {
                 prop_assert!(a.is_char_boundary(r.start) && a.is_char_boundary(r.end));
                 prop_assert!(r.start < r.end && r.end <= a.len());
             }
+        }
+    }
+
+    #[test]
+    fn with_icase_lines_that_compare_equal_have_no_changed_characters(
+        units in proptest::collection::vec((0..FOLDS.len(), 0..3_usize, 0..3_usize), 0..6),
+    ) {
+        // Both lines are made of the same characters, each written in any of its forms.
+        let line = |pick: fn(&(usize, usize, usize)) -> usize| -> String {
+            units
+                .iter()
+                .filter_map(|u| FOLDS.get(u.0).and_then(|forms| forms.get(pick(u) % forms.len())))
+                .copied()
+                .collect()
+        };
+        let (a, b) = (line(|u| u.1), line(|u| u.2));
+        for inline in [Inline::Simple, Inline::Char] {
+            let options = DiffOptions { inline, ignore_case: true, ..DiffOptions::default() };
+            prop_assert_eq!(normalize(&a, &options), normalize(&b, &options));
+            prop_assert!(inline_changes(&a, &b, &options).is_empty(), "{:?} and {:?}", a, b);
         }
     }
 }

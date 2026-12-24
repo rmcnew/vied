@@ -1969,7 +1969,7 @@ fn trust_shows_how_a_changed_project_configuration_changed() {
     );
     let _ = editor.handle(Event::Service(ServiceMessage::ApprovedConfigRead {
         hash: hash.clone(),
-        result: Ok(approved.clone()),
+        result: Ok(Text::from(approved.as_str())),
     }));
     let shown: Vec<String> = editor
         .output()

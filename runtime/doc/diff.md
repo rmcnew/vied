@@ -12,7 +12,8 @@ The buffers in diff mode belong to a tab page: each tab page can compare its own
 #### `vied -d {file1} {file2} [{file3} [{file4}]]` {#-d}
 
 Opens each file in a window of its own, side by side (stacked with `-o`), and puts every
-window in diff mode. `-d` takes two to four files.
+window in diff mode. `-d` takes two to four files. A count, as in `-o1` or `-O1`, opens that
+many windows, as in Vim, and only their buffers are compared.
 
 #### `:difft[his]` {#:diffthis} {#:difft}
 
@@ -71,9 +72,11 @@ the comparison, and these commands expand and collapse them:
 | `zR` {#diff-zR} | Expand every region |
 | `zM` {#diff-zM} | Collapse every region again |
 
-Outside a region, or outside diff mode: {#E490} "E490: No fold found". `j`, `k`, `+`, and `-`
-count a collapsed region as one line and stop on its summary line; a command that moves the
-cursor into a collapsed region, such as a search, expands it.
+Outside a region, or outside diff mode: {#E490} "E490: No fold found". Collapsing the region
+the cursor is in puts the cursor on its summary line. `j`, `k`, `+`, and `-` count a collapsed
+region as one line and stop on its summary line; a command that moves the cursor into a
+collapsed region, such as a search, expands it, and so do moving along its summary line and
+editing its first line. ['hlsearch'](#) highlights matches only in the lines shown.
 
 ## Jumping to changes {#jumpto-diffs}
 

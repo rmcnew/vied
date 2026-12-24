@@ -14,6 +14,7 @@ use super::files::{Prompt, PromptChoice, PromptPurpose};
 use super::{Editor, MessageKind};
 use crate::core::event::Effect;
 use crate::core::location::{EnvId, EnvPath};
+use crate::core::text::Text;
 use crate::core::trust::{ProjectConfigFile, SavedTrust, TrustDecision, TrustStore, covers};
 
 /// The editor's trust state.
@@ -481,7 +482,7 @@ impl Editor {
 
     /// The approved copy of the project configuration was read: shows how the file changed
     /// since, or the whole file if the copy could not be read, and asks.
-    pub(super) fn approved_config_read(&mut self, hash: &str, result: Result<String, String>) {
+    pub(super) fn approved_config_read(&mut self, hash: &str, result: Result<Text, String>) {
         let Some((env, root, wanted)) = self.trust.config_diff.take() else {
             return;
         };
@@ -491,7 +492,7 @@ impl Editor {
         }
         if let Some(project) = self.trust.project.as_ref().filter(|p| p.root == root) {
             let lines = match result {
-                Ok(approved) => config_changes(project, &approved),
+                Ok(approved) => config_changes(project, &approved.contents()),
                 Err(error) => {
                     let mut lines = vec![format!(
                         "vied: the approved copy of {} could not be read: {error}",

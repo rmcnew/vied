@@ -319,12 +319,23 @@ impl Editor {
         let insert = self.mode.is_insert();
         let left = geometry.left_col_for(cursor, self.window.left_col(), insert);
         let fill = geometry.fill_above(top);
-        if top != self.window.top_line().get() {
-            // A new top line shows all the filler rows above it.
-            self.window.set_top_fill(fill);
-        } else if self.window.top_fill() > fill {
-            self.window.set_top_fill(fill);
+        // A new top line shows all the filler rows above it.
+        let mut top_fill = if top == self.window.top_line().get() {
+            self.window.top_fill().min(fill)
+        } else {
+            fill
+        };
+        if top == line {
+            // The cursor line, and the 'scrolloff' lines below it where they fit, must show:
+            // the filler rows above it give way (Vim's check_topfill(); review M6 H-4).
+            let below: usize = geometry
+                .rows_from(line)
+                .take(need + 1 - line.min(need + 1))
+                .sum::<usize>()
+                .saturating_sub(geometry.fill_above(line));
+            top_fill = top_fill.min(geometry.height.saturating_sub(below));
         }
+        self.window.set_top_fill(top_fill);
         self.window.set_top_line(LineIdx::new(top));
         self.window.set_left_col(left);
     }
@@ -645,7 +656,7 @@ impl Geometry<'_> {
 
     /// Keeps a cursor line within the window that starts at `top`, with 'scrolloff' margins
     /// where the buffer has lines to fill them.
-    fn clamp_cursor(&self, top: usize, line: usize) -> usize {
+    pub(super) fn clamp_cursor(&self, top: usize, line: usize) -> usize {
         let above = if top == 0 {
             0
         } else {

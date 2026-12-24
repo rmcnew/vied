@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::core::buffer::BufferId;
+use crate::core::buffer::{BufferId, Encoding, SaveFormat};
 use crate::core::location::{EnvId, EnvPath};
 use crate::core::text::Text;
 
@@ -99,6 +99,8 @@ pub struct FileStatus {
     pub path: Vec<u8>,
     /// Its state.
     pub kind: StatusKind,
+    /// The object name of its version in the index (`hI`), for a changed or renamed file.
+    pub index_oid: Option<String>,
 }
 
 impl FileStatus {
@@ -227,6 +229,7 @@ pub fn parse_status(output: &[u8]) -> Result<RepoStatus, GitParseError> {
                 status.files.push(FileStatus {
                     path,
                     kind: StatusKind::Changed { index, worktree },
+                    index_oid: oid(fields.get(7).copied()),
                 });
             }
             Some(b'2') => {
@@ -247,6 +250,7 @@ pub fn parse_status(output: &[u8]) -> Result<RepoStatus, GitParseError> {
                         worktree,
                         from,
                     },
+                    index_oid: oid(fields.get(7).copied()),
                 });
             }
             Some(b'u') => {
@@ -255,6 +259,7 @@ pub fn parse_status(output: &[u8]) -> Result<RepoStatus, GitParseError> {
                 status.files.push(FileStatus {
                     path,
                     kind: StatusKind::Conflicted,
+                    index_oid: None,
                 });
             }
             Some(kind @ (b'?' | b'!')) => {
@@ -266,12 +271,18 @@ pub fn parse_status(output: &[u8]) -> Result<RepoStatus, GitParseError> {
                     } else {
                         StatusKind::Ignored
                     },
+                    index_oid: None,
                 });
             }
             _ => return Err(bad()),
         }
     }
     Ok(status)
+}
+
+/// An object name field of a status record.
+fn oid(field: Option<&[u8]>) -> Option<String> {
+    field.map(|f| String::from_utf8_lossy(f).into_owned())
 }
 
 /// Reads a `# branch.*` header; unknown headers are skipped, as Git's documentation asks.
@@ -497,6 +508,22 @@ pub enum GitError {
         /// What went wrong.
         message: String,
     },
+    /// The index version is not valid in the encoding of the buffer's file; vied does not
+    /// show it with characters replaced, which a reset would put into the buffer.
+    #[error("the index version is not valid {encoding}")]
+    Undecodable {
+        /// The encoding.
+        encoding: Encoding,
+    },
+    /// `git` found another repository than the one in the project's directory: `root/.git`
+    /// is no repository of its own.
+    #[error("git found the repository at {found}, not at {root}")]
+    OtherRepository {
+        /// The top directory `git` gave.
+        found: EnvPath,
+        /// The directory where vied found `.git`.
+        root: EnvPath,
+    },
     /// `git` gave output vied cannot read.
     #[error(transparent)]
     Parse(#[from] GitParseError),
@@ -509,6 +536,9 @@ pub struct Repository {
     pub root: EnvPath,
     /// Its Git directory, once `git rev-parse` gave it (only in a trusted project).
     pub git_dir: Option<EnvPath>,
+    /// Its common Git directory, which holds the branches: the Git directory, except in a
+    /// linked work tree.
+    pub common_dir: Option<EnvPath>,
 }
 
 /// A request from the core to the Git service.
@@ -555,6 +585,11 @@ pub enum GitCommand {
         serial: u64,
         /// The largest file read, in bytes.
         limit: u64,
+        /// The encoding the buffer's file was read with, which the index version is read
+        /// with too.
+        encoding: Encoding,
+        /// Whether the buffer is edited byte for byte (`binary`).
+        binary: bool,
     },
     /// Runs `git blame --porcelain -L <line>,<line> --contents - -- <path>` with `contents`
     /// on standard input, so that unsaved edits count.
@@ -569,8 +604,11 @@ pub enum GitCommand {
         path: Vec<u8>,
         /// The line, from 1.
         line: usize,
-        /// The buffer's text, with its final line break.
+        /// The buffer's text.
         contents: Text,
+        /// How the text becomes the bytes `git` compares with the file's history: the
+        /// encoding, line ending, and final line break of the buffer's file.
+        format: SaveFormat,
     },
     /// Stops watching a repository and forgets it.
     Close {
@@ -616,7 +654,12 @@ pub enum GitEvent {
         buffer: BufferId,
         /// The command's serial.
         serial: u64,
-        /// The text.
+        /// The file's path in the repository as `git` knows it: relative to the root, after
+        /// symbolic links to directories inside the repository.
+        path: Vec<u8>,
+        /// The text, read as the buffer's file is: in its encoding, without the line
+        /// ending's carriage returns, and without the final line break. `None` if the
+        /// index does not have the file.
         result: Result<Option<Text>, GitError>,
     },
     /// The answer to [`GitCommand::Blame`].

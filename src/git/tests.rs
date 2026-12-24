@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::core::buffer::{Encoding, LineEnding, SaveFormat};
 use crate::core::git::{Change, RepoStatus, StatusKind};
 use crate::env::LocalEnv;
 
@@ -114,21 +115,23 @@ impl Repo {
         std::fs::write(path, text).expect("write");
     }
 
+    fn write_bytes(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.root.join(name), bytes).expect("write");
+    }
+
+    /// Commits everything in the work tree.
+    fn commit_all(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", message]);
+    }
+
     fn path(&self) -> EnvPath {
         EnvPath::from_local(&self.root).expect("absolute")
     }
 
-    /// How the service runs `git` here. The service can add variables but not remove
-    /// inherited ones, so a commit hook's index and `-c` settings are replaced instead.
     fn config(&self) -> GitConfig {
-        let mut env = isolation(&self.home);
-        env.push((
-            "GIT_INDEX_FILE".into(),
-            self.root.join(".git").join("index").into_os_string(),
-        ));
-        env.push(("GIT_CONFIG_PARAMETERS".into(), OsString::new()));
         GitConfig {
-            env,
+            env: isolation(&self.home),
             ..GitConfig::default()
         }
     }
@@ -202,7 +205,10 @@ impl Harness {
         loop {
             match self.next().await {
                 GitEvent::Opened { result, .. } => {
-                    result.expect("opened");
+                    let repository = result.expect("opened");
+                    let git_dir = root.join(b".git").expect("path");
+                    assert_eq!(repository.git_dir.as_ref(), Some(&git_dir));
+                    assert_eq!(repository.common_dir, Some(git_dir));
                     opened = true;
                 }
                 GitEvent::Unwatched { .. } => watched = false,
@@ -229,19 +235,7 @@ async fn discovery_runs_no_git_in_an_untrusted_repository() {
     let repo = Repo::new();
     // A repository that runs a program whenever `git` reads its index or files: through
     // `core.fsmonitor` and a filter driver.
-    let marker = repo.home.join("ran");
-    let hook = repo.home.join("hook.sh");
-    std::fs::write(
-        &hook,
-        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-    )
-    .expect("hook");
-    Command::new("chmod")
-        .arg("+x")
-        .arg(&hook)
-        .status()
-        .expect("chmod");
-    let hook = hook.to_string_lossy().into_owned();
+    let (marker, hook) = marker_hook(&repo.home);
     repo.git(&["config", "core.fsmonitor", &hook]);
     repo.git(&["config", "filter.evil.clean", &hook]);
     repo.git(&["config", "filter.evil.smudge", &hook]);
@@ -348,6 +342,8 @@ async fn the_index_version_of_a_file_is_read_within_the_limit() {
         buffer: crate::core::buffer::BufferId::default(),
         serial,
         limit,
+        encoding: Encoding::Utf8,
+        binary: false,
     };
 
     harness.send(request(b"a.txt", 1, 1024));
@@ -377,6 +373,151 @@ async fn the_index_version_of_a_file_is_read_within_the_limit() {
     harness.stop().await;
 }
 
+/// Asks for the index version of `path`, read in `encoding`, and returns the answer.
+async fn index_version(
+    harness: &mut Harness,
+    repo: &Repo,
+    path: &str,
+    encoding: Encoding,
+) -> (Vec<u8>, Result<Option<Text>, GitError>) {
+    harness.send(GitCommand::IndexText {
+        env: EnvId::Local,
+        root: repo.path(),
+        path: path.as_bytes().to_vec(),
+        buffer: crate::core::buffer::BufferId::default(),
+        serial: 1,
+        limit: 1024,
+        encoding,
+        binary: false,
+    });
+    match harness.next().await {
+        GitEvent::IndexText { path, result, .. } => (path, result),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// Blames line 1 of `path` with `contents`, written in `format`, and returns its commit.
+async fn blame_commit(
+    harness: &mut Harness,
+    repo: &Repo,
+    path: &str,
+    contents: &str,
+    format: SaveFormat,
+) -> Option<String> {
+    harness.send(GitCommand::Blame {
+        request: 1,
+        env: EnvId::Local,
+        root: repo.path(),
+        path: path.as_bytes().to_vec(),
+        line: 1,
+        contents: Text::from(contents),
+        format,
+    });
+    match harness.next().await {
+        GitEvent::Blame { result, .. } => result.expect("blamed").commit,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// Review M6 H-2: the index version of a file with CRLF line endings is read as the file
+/// is, without its carriage returns, and blame compares the buffer's lines with CRLF, so
+/// that unchanged lines are neither changed nor uncommitted.
+#[tokio::test]
+async fn crlf_files_are_read_and_blamed_as_their_files_are() {
+    if !have_git() {
+        return;
+    }
+    let repo = Repo::new();
+    repo.write_bytes("dos.txt", b"one\r\ntwo\r\n");
+    repo.write_bytes("noeol.txt", b"last");
+    repo.commit_all("dos");
+    let mut harness = Harness::start(repo.config());
+    let (_, result) = index_version(&mut harness, &repo, "dos.txt", Encoding::Utf8).await;
+    assert_eq!(
+        result.expect("read").expect("in the index").contents(),
+        "one\ntwo"
+    );
+    let dos = SaveFormat {
+        line_ending: LineEnding::Dos,
+        final_newline: true,
+        ..SaveFormat::default()
+    };
+    let commit = blame_commit(&mut harness, &repo, "dos.txt", "one\ntwo", dos).await;
+    assert!(commit.is_some(), "an unchanged CRLF line is committed");
+    // A file without a final line break is blamed without one.
+    let noeol = SaveFormat::default();
+    let commit = blame_commit(&mut harness, &repo, "noeol.txt", "last", noeol).await;
+    assert!(commit.is_some(), "an unchanged last line is committed");
+    harness.stop().await;
+}
+
+/// Review M6 H-2: the index version is read in the buffer's encoding, and one that is not
+/// valid in it is refused rather than shown with replacement characters.
+#[tokio::test]
+async fn the_index_version_is_read_in_the_buffers_encoding() {
+    if !have_git() {
+        return;
+    }
+    let repo = Repo::new();
+    repo.write_bytes("latin1.txt", b"caf\xe9\n");
+    repo.commit_all("latin1");
+    let mut harness = Harness::start(repo.config());
+    let (_, result) = index_version(&mut harness, &repo, "latin1.txt", Encoding::Latin1).await;
+    assert_eq!(
+        result.expect("read").expect("in the index").contents(),
+        "caf\u{e9}"
+    );
+    let (_, result) = index_version(&mut harness, &repo, "latin1.txt", Encoding::Utf8).await;
+    assert_eq!(
+        result,
+        Err(GitError::Undecodable {
+            encoding: Encoding::Utf8
+        })
+    );
+    let latin1 = SaveFormat {
+        encoding: Encoding::Latin1,
+        final_newline: true,
+        ..SaveFormat::default()
+    };
+    let commit = blame_commit(&mut harness, &repo, "latin1.txt", "caf\u{e9}", latin1).await;
+    assert!(commit.is_some(), "an unchanged Latin-1 line is committed");
+    harness.stop().await;
+}
+
+/// Review M6 M-3: a file opened through a symbolic link to a directory of the repository
+/// is read and blamed by the path `git` knows it by; a link out of the repository leads to
+/// no index version.
+#[tokio::test]
+async fn files_behind_symbolic_links_are_found_by_their_git_path() {
+    if !have_git() {
+        return;
+    }
+    let repo = Repo::new();
+    repo.write("v2/b.txt", "bee\n");
+    std::os::unix::fs::symlink("v2", repo.root.join("current")).expect("link");
+    let outside = tempfile::tempdir().expect("temporary directory");
+    std::fs::write(outside.path().join("x.txt"), "x\n").expect("write");
+    std::os::unix::fs::symlink(outside.path(), repo.root.join("out")).expect("link");
+    repo.commit_all("links");
+    let mut harness = Harness::start(repo.config());
+    let (path, result) = index_version(&mut harness, &repo, "current/b.txt", Encoding::Utf8).await;
+    assert_eq!(path, b"v2/b.txt");
+    assert_eq!(
+        result.expect("read").expect("in the index").contents(),
+        "bee"
+    );
+    let format = SaveFormat {
+        final_newline: true,
+        ..SaveFormat::default()
+    };
+    let commit = blame_commit(&mut harness, &repo, "current/b.txt", "bee", format).await;
+    assert!(commit.is_some(), "blamed through the link");
+    let (path, result) = index_version(&mut harness, &repo, "out/x.txt", Encoding::Utf8).await;
+    assert_eq!(path, b"out/x.txt");
+    assert_eq!(result, Ok(None));
+    harness.stop().await;
+}
+
 #[tokio::test]
 async fn blame_counts_the_buffers_unsaved_lines() {
     if !have_git() {
@@ -391,6 +532,10 @@ async fn blame_counts_the_buffers_unsaved_lines() {
         path: b"a.txt".to_vec(),
         line,
         contents: Text::from(contents),
+        format: SaveFormat {
+            final_newline: true,
+            ..SaveFormat::default()
+        },
     };
 
     harness.send(blame(2, "one\ntwo", 1));
@@ -430,6 +575,15 @@ async fn a_change_to_the_index_is_noticed() {
         harness.stop().await;
         return;
     }
+    // Reading the repository changes nothing: the service's own `git status` sends no
+    // notice, which would ask for the status again and again.
+    harness.send(GitCommand::Status {
+        env: EnvId::Local,
+        root: repo.path(),
+    });
+    assert!(matches!(harness.next_any().await, GitEvent::Status { .. }));
+    let quiet = tokio::time::timeout(Duration::from_millis(500), harness.events.recv()).await;
+    assert!(quiet.is_err(), "reading is no change: {quiet:?}");
     repo.write("a.txt", "staged\n");
     repo.git(&["add", "a.txt"]);
     harness.expect_changed(&repo).await;
@@ -438,6 +592,11 @@ async fn a_change_to_the_index_is_noticed() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     while harness.events.try_recv().is_ok() {}
     repo.git(&["reset", "-q"]);
+    harness.expect_changed(&repo).await;
+    // A new branch touches neither the index nor `HEAD` (review M6 M-2).
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while harness.events.try_recv().is_ok() {}
+    repo.git(&["branch", "other"]);
     harness.expect_changed(&repo).await;
     // Closing stops the watch: a later change sends nothing.
     harness.send(GitCommand::Close {
@@ -468,6 +627,85 @@ async fn a_missing_git_is_reported() {
         GitEvent::Opened { result, .. } => assert_eq!(result, Err(GitError::Missing)),
         other => panic!("unexpected {other:?}"),
     }
+    harness.stop().await;
+}
+
+/// A program that leaves the file it returns behind when it runs, for a repository's
+/// `core.fsmonitor` and filter drivers: the code an untrusted repository would run.
+fn marker_hook(dir: &Path) -> (std::path::PathBuf, String) {
+    let marker = dir.join("ran");
+    let hook = dir.join("hook.sh");
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .expect("hook");
+    Command::new("chmod")
+        .arg("+x")
+        .arg(&hook)
+        .status()
+        .expect("chmod");
+    (marker, hook.to_string_lossy().into_owned())
+}
+
+/// Review M6 H-1: where the `.git` vied found is no repository, `git` does not use the
+/// repository around it, whose project the user did not trust.
+#[tokio::test]
+async fn git_never_uses_a_repository_above_the_root() {
+    if !have_git() {
+        return;
+    }
+    let outer = Repo::new();
+    let (marker, hook) = marker_hook(&outer.home);
+    outer.git(&["config", "core.fsmonitor", &hook]);
+    outer.write("inner/.git/junk", "");
+    let inner = outer.path().join(b"inner").expect("path");
+    let mut harness = Harness::start(outer.config());
+    harness.send(GitCommand::Open {
+        env: EnvId::Local,
+        root: inner.clone(),
+    });
+    match harness.next().await {
+        GitEvent::Opened { result, .. } => {
+            assert!(matches!(result, Err(GitError::Failed { .. })), "{result:?}");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    harness.send(GitCommand::Status {
+        env: EnvId::Local,
+        root: inner,
+    });
+    match harness.next().await {
+        GitEvent::Status { result, .. } => assert!(result.is_err(), "{result:?}"),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(!marker.exists(), "git ran the outer repository's program");
+    harness.stop().await;
+}
+
+/// Review M6 H-1: a repository opens only if `git`'s top directory is the one vied found.
+#[tokio::test]
+async fn opening_refuses_another_top_directory() {
+    let (dir, config) = fake_git("printf '/elsewhere\\n/elsewhere/.git\\n'");
+    let mut harness = Harness::start(config);
+    let root = EnvPath::from_local(dir.path()).expect("absolute");
+    harness.send(GitCommand::Open {
+        env: EnvId::Local,
+        root: root.clone(),
+    });
+    match harness.next().await {
+        GitEvent::Opened { result, .. } => assert_eq!(
+            result,
+            Err(GitError::OtherRepository {
+                found: EnvPath::new("/elsewhere").expect("absolute"),
+                root,
+            })
+        ),
+        other => panic!("unexpected {other:?}"),
+    }
+    // A failed opening is neither watched nor followed by the status.
+    let quiet = tokio::time::timeout(Duration::from_millis(300), harness.events.recv()).await;
+    assert!(quiet.is_err(), "{quiet:?}");
     harness.stop().await;
 }
 
@@ -524,6 +762,8 @@ async fn output_past_the_limit_is_refused() {
         buffer: crate::core::buffer::BufferId::default(),
         serial: 1,
         limit: 10,
+        encoding: Encoding::Utf8,
+        binary: false,
     });
     match harness.next().await {
         GitEvent::IndexText { result, .. } => assert_eq!(
@@ -562,9 +802,11 @@ async fn a_failing_git_reports_its_first_error_line_without_controls() {
 /// Set in the child process of [`the_variables_a_commit_hook_gives_change_nothing`].
 const HOOK_CHILD: &str = "VIED_TEST_GIT_HOOK_CHILD";
 
-/// The `pre-commit` hook runs these tests with the variables `git commit` gives its hooks.
-/// The Git service's tests run again in a child process with such variables, an absolute
-/// index among them, and must pass without writing to that index.
+/// The `pre-commit` hook runs these tests with the variables `git commit` gives its hooks,
+/// and `git commit` starts vied with them as the editor of the message (review M6 H-1). The
+/// Git service's tests run again in a child process with such variables, among them an
+/// absolute index and the commit's repository, and must pass without writing to that index or
+/// running that repository's programs.
 #[test]
 fn the_variables_a_commit_hook_gives_change_nothing() {
     if std::env::var_os(HOOK_CHILD).is_some() || !have_git() {
@@ -572,9 +814,18 @@ fn the_variables_a_commit_hook_gives_change_nothing() {
     }
     let dir = tempfile::tempdir().expect("temporary directory");
     let outer_index = dir.path().join("outer-index");
+    // The repository of the commit, which runs a program whenever `git` reads its index.
+    let outer = Repo::new();
+    let (marker, hook) = marker_hook(&outer.home);
+    outer.git(&["config", "core.fsmonitor", &hook]);
     let output = Command::new(std::env::current_exe().expect("the test binary"))
         .args(["git::tests::", "--test-threads=4"])
         .env(HOOK_CHILD, "1")
+        .env("GIT_DIR", outer.root.join(".git"))
+        .env("GIT_WORK_TREE", &outer.root)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_0", &hook)
         .env("GIT_AUTHOR_NAME", "Hook Author")
         .env("GIT_AUTHOR_EMAIL", "hook@example.com")
         .env("GIT_AUTHOR_DATE", "@0 +0000")
@@ -594,4 +845,8 @@ fn the_variables_a_commit_hook_gives_change_nothing() {
         "{stdout}"
     );
     assert!(!outer_index.exists(), "the hook's index was written");
+    assert!(
+        !marker.exists(),
+        "git ran the program of the commit's repository"
+    );
 }

@@ -97,9 +97,15 @@ fn git_busy(command: crate::core::git::GitCommand) -> Option<crate::core::git::G
             root,
             result: Err(busy()),
         },
-        GitCommand::IndexText { buffer, serial, .. } => GitEvent::IndexText {
+        GitCommand::IndexText {
             buffer,
             serial,
+            path,
+            ..
+        } => GitEvent::IndexText {
+            buffer,
+            serial,
+            path,
             result: Err(busy()),
         },
         GitCommand::Blame { request, .. } => GitEvent::Blame {

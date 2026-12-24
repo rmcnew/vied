@@ -293,6 +293,7 @@ pub struct CommandSpec {
     args: Vec<OsString>,
     cwd: Option<EnvPath>,
     env: Vec<(OsString, OsString)>,
+    env_removed: Vec<OsString>,
     stdin: StdioSpec,
     stdout: StdioSpec,
     stderr: StdioSpec,
@@ -308,6 +309,7 @@ impl CommandSpec {
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
+            env_removed: Vec::new(),
             stdin: StdioSpec::Null,
             stdout: StdioSpec::Null,
             stderr: StdioSpec::Null,
@@ -344,6 +346,23 @@ impl CommandSpec {
     #[must_use]
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// Keeps a variable of vied's own environment from the process. Variables added with
+    /// [`CommandSpec::env`] are set after the removals, so they are kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vied::env::CommandSpec;
+    ///
+    /// let spec = CommandSpec::new("git").env_remove("GIT_DIR");
+    /// assert_eq!(spec.removed_env_vars(), ["GIT_DIR"]);
+    /// ```
+    #[must_use]
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env_removed.push(key.into());
         self
     }
 
@@ -397,6 +416,12 @@ impl CommandSpec {
     #[must_use]
     pub fn env_vars(&self) -> &[(OsString, OsString)] {
         &self.env
+    }
+
+    /// Returns the variables of vied's environment kept from the process.
+    #[must_use]
+    pub fn removed_env_vars(&self) -> &[OsString] {
+        &self.env_removed
     }
 
     /// Returns how (standard input, output, error) are connected.

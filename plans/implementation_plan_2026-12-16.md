@@ -1901,6 +1901,39 @@ change it:
   changes from the approved copy (`trust/<hash>.toml`, read by the file service), as a unified
   diff in the output view before the question, which is modal; without the copy it shows the
   whole file, with why.
+- The code review (`code_reviews/m6-git-and-diff-mode.md`, 2026-12-24) led to these changes,
+  each with regression tests:
+  - `git` works on the repository found and no other: `CommandSpec::env_remove` (a new
+    environment API) keeps `git rev-parse --local-env-vars` and the author and committer
+    variables out of its environment, `GIT_CEILING_DIRECTORIES` stops it at the root's
+    parent, and opening refuses a repository whose top directory is not the root
+    (`GitError::OtherRepository`). Each `git` runs in a process group of its own.
+  - The index version is decoded in the buffer's encoding and line endings (an invalid one is
+    `GitError::Undecodable`), blame gets the buffer encoded as a write would store it, and
+    files are named to `git` by their canonical path in the repository, through symbolic
+    links, for the status, signs, blame, and `:Git diff`.
+  - The watch also covers `packed-refs`, `refs/`, and `reftable/` in the common directory and
+    ignores access events and lock files. Ignoring access events fixed a loop found while
+    testing: every `git status` opens `HEAD`, which reported a change, which asked for
+    another status. A polled repository reads index versions again when the index changes,
+    and the status refreshes (after a write, on focus, after a shell command) look again at
+    directories found outside every repository, for a `git init` since.
+  - A renamed buffer's signs start over; a `DiffBase` buffer is wiped out when its last window
+    closes, even with 'hidden', so `:Git diff` opens again; 'diffopt' `closeoff` ends diff
+    mode as `:diffoff` does; a fifth buffer gives E96 before `:Git diff` opens a window.
+  - Diff mode: the cursor line stays visible under filler taller than the window (Vim's
+    `check_topfill`), 'cursorbind' scrolls the other window by its own rows, the fold
+    commands use a fresh comparison and put the cursor on the collapsed region, editing or
+    moving along a collapsed region's first line expands it, 'hlsearch' skips collapsed
+    regions, and `icase` compares characters whose lowercase form is several characters (`İ`)
+    as it compares lines.
+  - `:Git blame` and the `[git] blame` option have request slots of their own; the approved
+    copy of a project configuration travels as `Text`, which leaves it out of debug output.
+  - Two findings were left as they are because vied already matches Vim 9.1 (checked with
+    Vim, and pinned by tests): `vied -d -o1 a b` opens one window (as `vim -d -o1` does), and
+    `:diffget` followed by `|` and another command, or inside a macro, is one undo step with
+    it (the editing cases `diffget_and_a_command_after_a_bar_are_one_undo_step` and
+    `a_macro_with_diffget_is_one_undo_step`).
 
 | Phase | Title | Size | Requires |
 |-------|-------|------|----------|
@@ -2453,3 +2486,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-23 | M4: fixed the code review findings (`code_reviews/m4-quickfix-and-jobs.md`) and recorded the changes and two agreed Vim deviations in the M4 notes. |
 | 2026-12-23 | M5 implemented. Approved B5 with `lsp-types` alone and recorded D19 (own transport), A8, G12, G16, G20, G21, G29, and Q10 as decided (§3.3, §3.4); added implementation notes and the spike's results to M5, and the `lsp-servers` CI job (§3.5). |
 | 2026-12-23 | M6 implemented. Approved B6 (§3.3) and recorded D18 and D22 as decided (§3.4); added implementation notes and the spike's (S8) results to M6. |
+| 2026-12-24 | M6: fixed the code review findings (`code_reviews/m6-git-and-diff-mode.md`) and recorded the changes, and the two findings where vied already matches Vim, in the M6 notes. |

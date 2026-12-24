@@ -562,7 +562,9 @@ fn mark_block<S: AsRef<str>>(block: &mut Block, buffers: &[Vec<S>], options: &Di
 }
 
 /// A character of a line as the inline diff compares it: its bytes in the line and what it
-/// is compared as.
+/// is compared as. With `icase` a character whose lowercase form is several characters
+/// (`İ` is `i` and a combining dot) is one piece for each of them, all with its bytes, so
+/// that the pieces compare as [`normalize`] compares the line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Piece {
     bytes: Range<usize>,
@@ -595,12 +597,14 @@ fn pieces(line: &str, options: &DiffOptions) -> Vec<Piece> {
             out.push(Piece { bytes, value: ' ' });
             continue;
         }
-        let value = if options.ignore_case {
-            c.to_lowercase().next().unwrap_or(c)
+        if options.ignore_case {
+            out.extend(c.to_lowercase().map(|value| Piece {
+                bytes: bytes.clone(),
+                value,
+            }));
         } else {
-            c
-        };
-        out.push(Piece { bytes, value });
+            out.push(Piece { bytes, value: c });
+        }
     }
     out
 }

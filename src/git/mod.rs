@@ -23,7 +23,8 @@ use crate::core::event::ServiceMessage;
 use crate::core::git::{GitCommand, GitError, GitEvent, Repository, parse_blame, parse_status};
 use crate::core::location::{EnvId, EnvPath};
 use crate::core::text::Text;
-use crate::env::{CommandSpec, EnvErrorKind, EnvHandle, EnvResolver, StdioSpec};
+use crate::env::{CommandSpec, EnvErrorKind, EnvHandle, EnvResolver, ProcessGroup, StdioSpec};
+use crate::files::{DecodeOptions, Decoder, encode_all};
 
 /// How many commands wait for the service.
 const COMMAND_QUEUE: usize = 256;
@@ -39,6 +40,37 @@ const BLAME_LIMIT: u64 = 1024 * 1024;
 
 /// The most of a failing `git`'s standard error kept for its message.
 const ERROR_LIMIT: u64 = 4096;
+
+/// The variables of vied's environment that `git` does not get. A `git` that starts vied
+/// (as the editor of a commit message, or from a hook) gives it the variables that name its
+/// own repository (the list of `git rev-parse --local-env-vars`, which `git` itself clears
+/// before it works in another repository, such as a submodule), and its author. Taken over,
+/// they would make `git` read another repository than the one vied found and the user
+/// trusted (plan A12), or another index.
+const REMOVED_VARIABLES: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+];
 
 /// How `git` is run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +137,7 @@ enum Done {
         env: EnvId,
         root: EnvPath,
         git_dir: Option<EnvPath>,
+        common_dir: Option<EnvPath>,
     },
 }
 
@@ -152,12 +185,12 @@ async fn run(
             Some(done) = tasks.join_next(), if !tasks.is_empty() => {
                 let event = match done {
                     Ok(Some(Done::Event(event))) => event,
-                    Ok(Some(Done::Opened { event, env, root, git_dir })) => {
+                    Ok(Some(Done::Opened { event, env, root, git_dir, common_dir })) => {
                         if send(&services, event).await.is_err() {
                             break;
                         }
                         let watched = git_dir.as_ref().is_some_and(|dir| {
-                            watch(env, &root, dir, &changes_tx)
+                            watch(env, &root, dir, common_dir.as_ref(), &changes_tx)
                                 .map(|w| watches.insert((env, root.clone()), w))
                                 .is_some()
                         });
@@ -223,26 +256,43 @@ struct Watch {
     pending: Arc<AtomicBool>,
 }
 
-/// Watches the index and `HEAD` of a repository on the local machine: `git` replaces them by
-/// renaming a lock file, so the Git directory itself is watched.
+/// Watches a repository on the local machine: its index and `HEAD`, which `git` replaces by
+/// renaming a lock file, so the Git directory itself is watched; and its branches, which a
+/// commit, a fetch, or a push moves without touching either (review M6 M-2): the loose ones
+/// under `refs/` (or `reftable/`) and `packed-refs`, in the common Git directory.
 fn watch(
     env: EnvId,
     root: &EnvPath,
     git_dir: &EnvPath,
+    common_dir: Option<&EnvPath>,
     changes: &mpsc::Sender<(EnvId, EnvPath)>,
 ) -> Option<Watch> {
     if env != EnvId::Local {
         return None;
     }
+    let git_dir = git_dir.to_local();
+    let common = common_dir.map_or_else(|| git_dir.clone(), EnvPath::to_local);
+    let refs = [common.join("refs"), common.join("reftable")];
     let changes = changes.clone();
     let root = root.clone();
     let pending = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&pending);
+    let branches = refs.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
+        // Reading a file changes nothing: every `git`, the service's own `git status` among
+        // them, opens `HEAD`, which would wake the watch again and again.
+        if matches!(event.kind, notify::EventKind::Access(_)) {
+            return;
+        }
         let touched = event.paths.iter().any(|path| {
-            path.file_name()
-                .is_some_and(|name| name == "index" || name == "HEAD")
+            let name = path.file_name().unwrap_or_default();
+            // The lock file is renamed to the file it replaces, which counts then.
+            !name.as_encoded_bytes().ends_with(b".lock")
+                && (name == "index"
+                    || name == "HEAD"
+                    || name == "packed-refs"
+                    || branches.iter().any(|dir| path.starts_with(dir)))
         });
         if touched
             && !flag.swap(true, Ordering::AcqRel)
@@ -254,9 +304,15 @@ fn watch(
         }
     })
     .ok()?;
-    watcher
-        .watch(&git_dir.to_local(), RecursiveMode::NonRecursive)
-        .ok()?;
+    watcher.watch(&git_dir, RecursiveMode::NonRecursive).ok()?;
+    // Where these cannot be watched (a repository has only one of `refs/` and `reftable/`),
+    // the index and `HEAD` still are.
+    if common != git_dir {
+        let _ = watcher.watch(&common, RecursiveMode::NonRecursive);
+    }
+    for dir in &refs {
+        let _ = watcher.watch(dir, RecursiveMode::Recursive);
+    }
     Some(Watch {
         _watcher: watcher,
         pending,
@@ -271,7 +327,17 @@ async fn execute(env: &EnvHandle, config: &GitConfig, command: GitCommand) -> Op
         }),
         GitCommand::Open { env: id, root } => {
             let result = open(env, config, &root).await;
-            let git_dir = result.as_ref().ok().and_then(|r| r.git_dir.clone());
+            let (git_dir, common_dir) = match &result {
+                Ok(repository) => (repository.git_dir.clone(), repository.common_dir.clone()),
+                // Nothing to watch, and no status to follow.
+                Err(_) => {
+                    return Some(Done::Event(GitEvent::Opened {
+                        env: id,
+                        root,
+                        result,
+                    }));
+                }
+            };
             // The core names the repository by the directory where it found `.git`, which
             // its buffers' paths start with, also where `git` spells the top directory
             // differently (through a symbolic link).
@@ -284,6 +350,7 @@ async fn execute(env: &EnvHandle, config: &GitConfig, command: GitCommand) -> Op
                 env: id,
                 root,
                 git_dir,
+                common_dir,
             }
         }
         GitCommand::Status { env: id, root } => {
@@ -309,23 +376,46 @@ async fn execute(env: &EnvHandle, config: &GitConfig, command: GitCommand) -> Op
             buffer,
             serial,
             limit,
+            encoding,
+            binary,
             ..
-        } => Done::Event(GitEvent::IndexText {
-            buffer,
-            serial,
-            result: index_text(env, config, &root, &path, limit).await,
-        }),
+        } => {
+            let (path, result) = match git_path(env, &root, &path).await {
+                Some(path) => {
+                    let options = DecodeOptions {
+                        binary,
+                        encoding: Some(encoding),
+                        ignore_bom: false,
+                    };
+                    let result = index_text(env, config, &root, &path, limit, options).await;
+                    (path, result)
+                }
+                // A link out of the repository: the index has no such file.
+                None => (path, Ok(None)),
+            };
+            Done::Event(GitEvent::IndexText {
+                buffer,
+                serial,
+                path,
+                result,
+            })
+        }
         GitCommand::Blame {
             request,
             root,
             path,
             line,
             contents,
+            format,
             ..
-        } => Done::Event(GitEvent::Blame {
-            request,
-            result: blame(env, config, &root, &path, line, &contents).await,
-        }),
+        } => {
+            let path = git_path(env, &root, &path).await.unwrap_or(path);
+            let input = encode_all(&contents, format);
+            Done::Event(GitEvent::Blame {
+                request,
+                result: blame(env, config, &root, &path, line, input).await,
+            })
+        }
         // The service's loop handles it before it gets here.
         GitCommand::Close { .. } => return None,
     })
@@ -346,13 +436,19 @@ async fn discover(env: &EnvHandle, dir: &EnvPath) -> Option<EnvPath> {
     None
 }
 
-/// `git rev-parse --show-toplevel --absolute-git-dir` in `root`.
+/// `git rev-parse --show-toplevel --absolute-git-dir --git-common-dir` in `root`, which
+/// must name `root` itself: the repository whose project the user trusted.
 async fn open(env: &EnvHandle, config: &GitConfig, root: &EnvPath) -> Result<Repository, GitError> {
     let out = git(
         env,
         config,
         root,
-        &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
         None,
         STATUS_LIMIT,
     )
@@ -363,20 +459,77 @@ async fn open(env: &EnvHandle, config: &GitConfig, root: &EnvPath) -> Result<Rep
         command: "rev-parse".into(),
         message: "no top directory".into(),
     })?;
+    // `git` spells the top directory without symbolic links.
+    let expected = env.canonicalize(root).await.map_err(|e| GitError::Env {
+        message: e.to_string(),
+    })?;
+    if top != expected {
+        return Err(GitError::OtherRepository {
+            found: top,
+            root: root.clone(),
+        });
+    }
+    let git_dir = path(lines.next());
+    // Relative to `root`, where `git` ran, unless it is a linked work tree's.
+    let common_dir = lines.next().and_then(|line| {
+        if line.starts_with(b"/") {
+            EnvPath::new(line.to_vec()).ok()
+        } else {
+            root.join(line).ok()
+        }
+    });
     Ok(Repository {
         root: top,
-        git_dir: path(lines.next()),
+        git_dir,
+        common_dir,
     })
 }
 
+/// The path `git` knows a file by, relative to `root`: the core gives the path the buffer
+/// was opened by, in which a directory may be a symbolic link that `git` keeps as a link, not
+/// as the directory it leads to. `None` if the file is outside the repository once links are
+/// followed; the path as given if it cannot be resolved.
+async fn git_path(env: &EnvHandle, root: &EnvPath, path: &[u8]) -> Option<Vec<u8>> {
+    let Ok(lexical) = root.join(path) else {
+        return Some(path.to_vec());
+    };
+    let Ok(top) = env.canonicalize(root).await else {
+        return Some(path.to_vec());
+    };
+    let resolved = match env.canonicalize(&lexical).await {
+        Ok(file) => file,
+        // A file not written yet: its directory may still be a link.
+        Err(_) => {
+            let (Some(dir), Some(name)) = (lexical.parent(), lexical.file_name()) else {
+                return Some(path.to_vec());
+            };
+            match env.canonicalize(&dir).await.map(|d| d.join(name)) {
+                Ok(Ok(file)) => file,
+                _ => return Some(path.to_vec()),
+            }
+        }
+    };
+    let rest = resolved.as_bytes().strip_prefix(top.as_bytes())?;
+    let rest = match rest.strip_prefix(b"/") {
+        Some(rest) => rest,
+        // `top` is `/`, or `resolved` only starts with its name (`/repo2` and `/repo`).
+        None if top.as_bytes().ends_with(b"/") => rest,
+        None => return None,
+    };
+    (!rest.is_empty()).then(|| rest.to_vec())
+}
+
 /// The index version of `path`: its size first (`git cat-file -s`), so that a file over the
-/// limit is never read; `None` if the index does not have it.
+/// limit is never read; `None` if the index does not have it. It is decoded as the buffer's
+/// file was (design §5.6): in the buffer's encoding, with CRLF line endings recognized, and
+/// without the final line break, which the buffer keeps as 'endofline'.
 async fn index_text(
     env: &EnvHandle,
     config: &GitConfig,
     root: &EnvPath,
     path: &[u8],
     limit: u64,
+    options: DecodeOptions,
 ) -> Result<Option<Text>, GitError> {
     let mut spec = b":".to_vec();
     spec.extend_from_slice(path);
@@ -403,25 +556,30 @@ async fn index_text(
         return Err(GitError::TooLarge { size, limit });
     }
     let out = git_os(env, config, root, &[os("show".into()), spec], None, limit).await?;
-    // The buffer's text keeps its final line break as 'endofline', so the base does too.
-    let text = String::from_utf8_lossy(&out);
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    Ok(Some(Text::from(text)))
+    let encoding = options.encoding.unwrap_or_default();
+    let undecodable = GitError::Undecodable { encoding };
+    let mut decoder = Decoder::with_options(options);
+    decoder.push(&out);
+    let decoded = decoder.finish().map_err(|_| undecodable.clone())?;
+    // Bytes that are not UTF-8 are read as ISO-8859-1 instead, as a file is, which the
+    // buffer's text is not in.
+    if decoded.metadata.conversion_error || decoded.metadata.encoding != encoding {
+        return Err(undecodable);
+    }
+    Ok(Some(decoded.text))
 }
 
-/// `git blame --porcelain -L <line>,<line> --contents - -- <path>`, with `contents` on
-/// standard input.
+/// `git blame --porcelain -L <line>,<line> --contents - -- <path>`, with `input` (the
+/// buffer's text, encoded as its file is) on standard input.
 async fn blame(
     env: &EnvHandle,
     config: &GitConfig,
     root: &EnvPath,
     path: &[u8],
     line: usize,
-    contents: &Text,
+    input: Vec<u8>,
 ) -> Result<crate::core::git::Blame, GitError> {
     let range = format!("{line},{line}");
-    let mut input = contents.contents().into_bytes();
-    input.push(b'\n');
     let args = [
         os("blame".into()),
         os("--porcelain".into()),
@@ -466,9 +624,20 @@ async fn git_os(
         .first()
         .map(|a| a.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut spec = CommandSpec::new(config.program.clone())
+    let mut spec = CommandSpec::new(config.program.clone());
+    for key in REMOVED_VARIABLES {
+        spec = spec.env_remove(*key);
+    }
+    // `git` looks no higher than `root` for its repository: where `root/.git` is no
+    // repository, it fails instead of using one around `root`, which is not trusted.
+    if let Some(parent) = root.parent() {
+        spec = spec.env("GIT_CEILING_DIRECTORIES", os(parent.as_bytes().to_vec()));
+    }
+    let mut spec = spec
         .args(args.iter().cloned())
         .current_dir(root.clone())
+        // Killing `git` on a timeout also kills the programs it started (filters, hooks).
+        .process_group(ProcessGroup::Own)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(if input.is_some() {

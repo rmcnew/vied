@@ -19,7 +19,7 @@ use crate::core::diff::{
     MAX_BUFFERS,
 };
 use crate::core::edit::motion::{Curswant, MotionOutcome};
-use crate::core::edit::{Count, FoldCommand, MotionKind};
+use crate::core::edit::{Count, FoldCommand, Mode, MotionKind};
 use crate::core::event::{Effect, TimerId};
 use crate::core::layout::{DiffSaved, Direction, Window, WindowId};
 use crate::core::options::{OptionId, OptionValue};
@@ -222,6 +222,18 @@ impl Editor {
         true
     }
 
+    /// Whether the diff of the current tab page can take a new buffer and `buffer` too (if
+    /// not in it already); `false`, with E96, if not.
+    pub(super) fn diff_has_room_for_base(&mut self, buffer: BufferId) -> bool {
+        let group = &self.tab.diff.buffers;
+        let wanted = group.len() + 1 + usize::from(!group.contains(&buffer));
+        if wanted > MAX_BUFFERS {
+            self.error(format!("E96: Cannot diff more than {MAX_BUFFERS} buffers"));
+            return false;
+        }
+        true
+    }
+
     /// Removes `buffer` from the diff of the current tab page.
     fn remove_diff_buffer(&mut self, buffer: BufferId) {
         let group = &mut self.tab.diff;
@@ -250,11 +262,9 @@ impl Editor {
             .iter()
             .any(|id| !existing.contains(id));
         if options.close_off && closed_one && self.tab.diff.windows.len() >= 2 && ids.len() == 1 {
-            if let Some(&(id, buffer)) = windows.first() {
-                self.reset_diff_window_options(id, options.follow_wrap);
-                self.remove_diff_buffer(buffer);
-            }
-            self.tab.diff.windows = Vec::new();
+            // Vim runs `:diffoff!`: hidden buffers leave the diff too, the closed window's
+            // among them (review M6 H-3).
+            self.ex_diffoff(true);
             return;
         }
         self.tab.diff.windows = ids;
@@ -497,11 +507,17 @@ impl Editor {
     /// first line, where the summary line shows it (as Vim's 'foldopen' opens a fold that a
     /// command moves the cursor into).
     pub(super) fn open_region_at_cursor(&mut self) {
-        let line = self.window.cursor().line.get();
+        let cursor = self.window.cursor();
+        let line = cursor.line.get();
         let Some(region) = self.closed_region_at(line) else {
             return;
         };
-        if region.start == line {
+        // The region's summary line stands for its first line, where the cursor may rest;
+        // the region opens once that line is edited, selected, or moved along, which would
+        // otherwise happen out of sight (review M6 M-4).
+        let on_summary =
+            cursor.col == ByteCol::ZERO && matches!(self.mode, Mode::Normal | Mode::CommandLine);
+        if region.start == line && on_summary {
             return;
         }
         let Some(index) = self.tab.diff.index_of(self.window.buffer()) else {
@@ -994,7 +1010,9 @@ impl Editor {
     pub(super) fn fold_command(&mut self, command: FoldCommand) {
         let buffer = self.window.buffer();
         let in_diff = self.window_flag(&self.window, OptionId::Diff) && self.in_diff(buffer);
-        if !in_diff || self.tab.diff.comparison.is_none() {
+        // The regions of the text as it is, also within the comparison's debounce (review
+        // M6 M-4).
+        if !in_diff || !self.ensure_diff_fresh() || self.tab.diff.comparison.is_none() {
             self.error("E490: No fold found");
             self.fail();
             return;
@@ -1010,6 +1028,7 @@ impl Editor {
             FoldCommand::CloseAll => {
                 group.all_open = false;
                 group.toggled.clear();
+                self.cursor_to_closed_region();
                 return;
             }
             _ => {}
@@ -1020,7 +1039,7 @@ impl Editor {
             .diff
             .index_of(buffer)
             .and_then(|index| self.tab.diff.region_at(index, line));
-        let Some((key, lines)) = region else {
+        let Some((key, _)) = region else {
             self.error("E490: No fold found");
             self.fail();
             return;
@@ -1034,11 +1053,19 @@ impl Editor {
         };
         group.toggled.insert(key, want);
         if !want {
-            // The cursor goes to the summary line, as on a closed fold in Vim.
-            let col = ByteCol::ZERO;
-            self.window
-                .set_cursor_keep_curswant(Position::new(LineIdx::new(lines.start), col));
+            self.cursor_to_closed_region();
         }
+    }
+
+    /// Puts the cursor on the summary line of the collapsed region it is in, as on a closed
+    /// fold in Vim, and scrolls to it (review M6 M-4).
+    fn cursor_to_closed_region(&mut self) {
+        let line = self.window.cursor().line.get();
+        if let Some(region) = self.closed_region_at(line) {
+            let at = Position::new(LineIdx::new(region.start), ByteCol::ZERO);
+            self.window.set_cursor_keep_curswant(at);
+        }
+        self.scroll_to_cursor();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1125,19 +1152,25 @@ impl Editor {
         let Some(other) = self.window_by_id_mut(id) else {
             return;
         };
-        other.set_top_line(LineIdx::new(top.min(lines.saturating_sub(1))));
+        let top = top.min(lines.saturating_sub(1));
+        other.set_top_line(LineIdx::new(top));
         other.set_top_fill(fill);
-        // The cursor stays in the window, as Vim's cursor_correct() keeps it.
-        let height = other.height();
-        let cursor = other.cursor();
-        let line = cursor
-            .line
-            .get()
-            .clamp(top, (top + height.saturating_sub(1)).max(top))
-            .min(lines.saturating_sub(1));
-        if line != cursor.line.get() {
-            other.set_cursor_keep_curswant(Position::new(LineIdx::new(line), cursor.col));
-        }
+        // The cursor stays in the window, as Vim's cursor_correct() keeps it, among the
+        // lines the window shows: collapsed regions take one row, filler rows take rows of
+        // their own (review M6 H-4).
+        let _ = self.with_window(id, |editor| {
+            let cursor = editor.window.cursor();
+            let Some(line) = editor
+                .geometry()
+                .map(|g| g.clamp_cursor(top, cursor.line.get()))
+            else {
+                return;
+            };
+            if line != cursor.line.get() {
+                let at = Position::new(LineIdx::new(line), cursor.col);
+                editor.window.set_cursor_keep_curswant(at);
+            }
+        });
         self.clamp_window_cursor(id);
         self.redraw = true;
     }
@@ -1166,17 +1199,9 @@ impl Editor {
         };
         other.set_cursor(Position::new(LineIdx::new(line), cursor.col), curswant);
         self.clamp_window_cursor(id);
-        // Scroll it to show the cursor, if 'scrollbind' did not.
-        let Some(other) = self.window_by_id_mut(id) else {
-            return;
-        };
-        let (top, height) = (other.top_line().get(), other.height());
-        let line = other.cursor().line.get();
-        if line < top {
-            other.set_top_line(LineIdx::new(line));
-        } else if line >= top + height {
-            other.set_top_line(LineIdx::new(line + 1 - height));
-        }
+        // Scroll it to show the cursor, if 'scrollbind' did not, counting its collapsed
+        // regions and filler rows (review M6 H-4).
+        let _ = self.with_window(id, Self::scroll_to_cursor);
         self.redraw = true;
     }
 

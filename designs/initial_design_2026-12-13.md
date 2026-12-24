@@ -1732,7 +1732,7 @@ environment, Git features are disabled there with a message.
 
 | Need | Command |
 |------|---------|
-| Repository root | `git rev-parse --show-toplevel` |
+| Repository root, Git directory, common directory | `git rev-parse --show-toplevel --absolute-git-dir --git-common-dir` |
 | Status, branch, ahead/behind | `git status --porcelain=v2 --branch -z` |
 | Index version of a file | `git show :<repo-relative-path>` |
 | Line blame (including unsaved edits) | `git blame --porcelain -L <n>,<n> --contents - -- <path>` with the buffer text on stdin |
@@ -1740,8 +1740,8 @@ environment, Git features are disabled there with a message.
 ### 12.2 Features
 
 - **Status:** file tree decorations, buffer status in the status line, and branch with
-  ahead/behind counts. Refreshed after writes, on focus, after shell commands, when `.git/index`
-  or `HEAD` changes (local), and on a slow timer (remote).
+  ahead/behind counts. Refreshed after writes, on focus, after shell commands, when `.git/index`,
+  `HEAD`, or a ref changes (local), and on a slow timer (remote).
 - **Change signs:** the index version of each open file is diffed against the buffer snapshot
   with `imara-diff` in the background, debounced after edits; added, changed, and deleted lines
   get signs.
@@ -1761,20 +1761,32 @@ Staging, committing, and history views are deferred (D15).
 - **Trust:** an untrusted project's repository is found by looking for `.git` through the
   environment, which runs nothing; `git` runs once the project is trusted, and stops running
   when trust is revoked (A12). The status line says `Git off: untrusted` meanwhile.
-- **The service** (`crate::git`) runs `git` through `Environment::spawn`, without a shell, with
-  `GIT_OPTIONAL_LOCKS=0` (so that `git status` never rewrites the index it watches) and
-  `GIT_TERMINAL_PROMPT=0`; at most four at a time, each with a 10 s timeout. Output is limited
+- **The service** (`crate::git`) runs `git` through `Environment::spawn`, without a shell, in
+  a process group of its own, with `GIT_OPTIONAL_LOCKS=0` (so that `git status` never rewrites
+  the index it watches) and `GIT_TERMINAL_PROMPT=0`; at most four at a time, each with a 10 s
+  timeout. `git` works on the repository found and no other: the service removes the
+  variables of `git rev-parse --local-env-vars` and the author and committer variables from
+  its environment (`CommandSpec::env_remove`), sets `GIT_CEILING_DIRECTORIES` to the parent of
+  the root, and refuses a repository whose top directory is not the root. Output is limited
   (64 MiB for the status, 1 MiB for blame, `max_file_size_mib` for an index version, whose size
   `git cat-file -s` gives first), and a failure's message is the first line of standard error
   without control characters. Local repositories are watched through `notify` (the Git
-  directory, for `index` and `HEAD`), and a burst of changes is reported once; others are
-  polled every 30 s.
+  directory for `index` and `HEAD`, the common directory for `packed-refs`, and its `refs/`
+  and `reftable/`; access events and lock files are ignored), and a burst of changes is
+  reported once; others are polled every 30 s, and a polled repository's index versions are
+  read again when the index has new ones.
+- **Paths and text:** files are named to `git` by their path in the repository through
+  symbolic links (the canonical path). The index version is decoded in the buffer's encoding
+  and line endings, and blame is given the buffer's text encoded as writing it would store it,
+  so that both compare with the file as `git` sees it.
 - **Signs:** the index version is compared with the buffer in the diff worker 100 ms after the
   last change. Signs are `+`, `~`, `_` (lines deleted below), and `‾` (deleted above the first
   line); diagnostics take precedence over them, and they over marks. `:Git diff` and the other
-  diff integrations show the other text in a read-only `DiffBase` buffer.
+  diff integrations show the other text in a read-only `DiffBase` buffer, wiped out when its
+  last window closes.
 - **Blame** with the `[git] blame` option is asked for 300 ms after the cursor stops, once per
-  line and revision.
+  line and revision; `:Git blame` has a request slot of its own, so that the automatic blame
+  never replaces its answer.
 - **Configuration:** `[git]` (`enabled`, `signs`, `blame`), read at startup from the user
   configuration only.
 

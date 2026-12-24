@@ -848,8 +848,11 @@ AI providers. Treat every boundary as hostile.
   compares the line diff with Vim's on the fixtures in [`tests/diff/`](tests/diff/) and on
   generated texts. The Git service's tests (`src/git/tests.rs`) run the real `git` in
   temporary repositories, isolated from the user's and the system's configuration through
-  `GitConfig::env` (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `HOME`). Without `vim` or
-  `git`, local runs skip them with a notice; CI fails instead.
+  `GitConfig::env` (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `HOME`), and from the
+  `GIT_*` variables that a Git hook running the tests passes on: the service removes them
+  from `git`'s environment with `CommandSpec::env_remove`, and the tests' own `git` commands
+  do the same. A test reruns the module in a child process with such variables set. Without
+  `vim` or `git`, local runs skip them with a notice; CI fails instead.
 - **Environment conformance.** Every `Environment` implementation passes the shared suite in
   `src/testing/conformance.rs`, run by [`tests/env_conformance.rs`](tests/env_conformance.rs).
   For writes, `MemoryEnv::fail_write_at` injects a failure at each step of a safe write; the

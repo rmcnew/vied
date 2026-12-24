@@ -61,6 +61,16 @@ u UU N... 100644 100644 100644 100644 a1 b2 c3 conflict.rs\0\
             from: b"old.rs".to_vec()
         })
     );
+    // The index's object names, which tell when the index changed (review M6 M-2).
+    let oids: Vec<Option<&str>> = status
+        .files
+        .iter()
+        .map(|f| f.index_oid.as_deref())
+        .collect();
+    assert_eq!(
+        oids,
+        [Some("bbbb"), Some("cccc"), Some("eeee"), None, None, None]
+    );
 }
 
 #[test]
@@ -156,7 +166,18 @@ fn file() -> impl Strategy<Value = FileStatus> {
         Just(StatusKind::Untracked),
         Just(StatusKind::Ignored),
     ];
-    (path(), kind).prop_map(|(path, kind)| FileStatus { path, kind })
+    (path(), kind).prop_map(|(path, kind)| {
+        let index_oid = matches!(
+            kind,
+            StatusKind::Changed { .. } | StatusKind::Renamed { .. }
+        )
+        .then(|| "bbbb".to_string());
+        FileStatus {
+            path,
+            kind,
+            index_oid,
+        }
+    })
 }
 
 /// Writes a status as `git status --porcelain=v2 --branch -z` would.

@@ -20,6 +20,7 @@ use crate::core::event::{
     WriteFailure, WriteRequest,
 };
 use crate::core::location::{EnvId, EnvPath, Location};
+use crate::core::text::Text;
 use crate::core::tree::TreeOperation;
 use crate::env::{EnvHandle, EnvResolver, FileKind};
 use crate::persist::SkipList;
@@ -394,7 +395,9 @@ async fn serve(
         }
         FileRequest::ReadApprovedConfig { hash } => {
             let result = match (envs.resolve(EnvId::Local), &config.trust_dir) {
-                (Some(env), Some(dir)) => crate::config::read_approved_copy(&env, dir, &hash).await,
+                (Some(env), Some(dir)) => crate::config::read_approved_copy(&env, dir, &hash)
+                    .await
+                    .map(|text| Text::from(text.as_str())),
                 _ => Err("approved copies are not kept in this session".to_string()),
             };
             Some(ServiceMessage::ApprovedConfigRead { hash, result })

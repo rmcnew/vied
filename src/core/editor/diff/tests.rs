@@ -247,6 +247,25 @@ fn closing_one_of_two_diff_windows_ends_diff_mode_with_closeoff() {
     assert!(!flag(&editor, OptionId::Diff));
 }
 
+/// Review M6 H-3: with 'closeoff', closing one of two diff windows takes the hidden buffer
+/// out of the diff too (Vim's `:diffoff!`), so that a new `:diffsplit` compares two buffers,
+/// not three.
+#[test]
+fn closeoff_takes_the_closed_windows_buffer_out_of_the_diff() {
+    let mut editor = diff_editor("a\n", "b\n");
+    let a = editor.window().buffer();
+    let b = other_buffer(&editor);
+    run(&mut editor, "<C-w>p:close<CR>", &[]);
+    assert_eq!(editor.window().buffer(), a);
+    assert!(!editor.in_diff(a));
+    assert!(!editor.in_diff(b), "the hidden buffer left the diff");
+    let texts = [("c.txt", "c\n")];
+    run(&mut editor, ":vert diffsplit c.txt<CR><C-w>p", &texts);
+    assert!(!editor.in_diff(b));
+    run(&mut editor, "do", &texts);
+    assert_eq!(current_text(&editor), "c\n");
+}
+
 #[test]
 fn unchanged_lines_far_from_changes_are_collapsed() {
     let lines: Vec<String> = (1..=30).map(|n| n.to_string()).collect();
@@ -282,6 +301,61 @@ fn unchanged_lines_far_from_changes_are_collapsed() {
     assert_eq!(view.closed_region(25), Some(21..30));
 }
 
+/// Thirty lines, of which `b.txt` changes the fifteenth: lines 1-8 and 22-30 are collapsed.
+fn thirty_lines() -> (String, String) {
+    let lines: Vec<String> = (1..=30).map(|n| n.to_string()).collect();
+    let a = format!("{}\n", lines.join("\n"));
+    let b = a.replace("\n15\n", "\nfifteen\n");
+    (a, b)
+}
+
+/// Review M6 M-4: fold commands use the regions of the text as it is, also before the
+/// background comparison of an edit answers.
+#[test]
+fn fold_commands_use_the_regions_of_the_text_as_it_is() {
+    let (a, b) = thirty_lines();
+    let mut editor = diff_editor(&a, &b);
+    // Lines 1-5 deleted, and the comparison not run again: a.txt's lines 17-25 are
+    // collapsed now, where the old comparison had none.
+    let _ = keys(&mut editor, "gg5dd20G");
+    let _ = keys(&mut editor, "zc");
+    assert_ne!(message_text(&editor), "E490: No fold found");
+    let view = editor.diff_view(editor.window()).expect("a comparison");
+    assert_eq!(view.closed_region(19), Some(16..25));
+}
+
+/// Review M6 M-4: `zM` and `zc` put the cursor on the summary line of the region it is in,
+/// which stays closed, and keep it in the window.
+#[test]
+fn zm_and_zc_put_the_cursor_on_the_closed_region() {
+    let (a, b) = thirty_lines();
+    let mut editor = diff_editor(&a, &b);
+    run(&mut editor, "zR4G", &[]);
+    run(&mut editor, "zM", &[]);
+    assert_eq!(cursor_line(&editor), 1);
+    let view = editor.diff_view(editor.window()).expect("view");
+    assert_eq!(view.closed_region(0), Some(0..8), "the region stays closed");
+    run(&mut editor, "zRG", &[]);
+    run(&mut editor, "zc", &[]);
+    assert_eq!(cursor_line(&editor), 22);
+    let window = editor.window();
+    assert!(window.top_line().get() <= window.cursor().line.get());
+}
+
+/// Review M6 M-4: editing the first line of a collapsed region opens it, rather than
+/// changing a line out of sight behind the summary.
+#[test]
+fn editing_a_collapsed_regions_first_line_opens_it() {
+    let (a, b) = thirty_lines();
+    let mut editor = diff_editor(&a, &b);
+    run(&mut editor, "gg", &[]);
+    let view = editor.diff_view(editor.window()).expect("view");
+    assert_eq!(view.closed_region(0), Some(0..8));
+    run(&mut editor, "i", &[]);
+    let view = editor.diff_view(editor.window()).expect("view");
+    assert_eq!(view.closed_region(0), None);
+}
+
 #[test]
 fn zc_outside_a_region_reports_no_fold() {
     let mut editor = diff_editor("a\n", "b\n");
@@ -309,6 +383,53 @@ fn the_cursor_and_the_view_of_the_other_window_follow() {
     assert_eq!(window.cursor().line.get() + 1, 53);
     let top = editor.window().top_line().get();
     assert_eq!(window.top_line().get(), top + 3);
+}
+
+/// Review M6 H-4: on a line with more filler rows above it than the window has rows, the
+/// filler rows give way, so that the cursor line shows (Vim's check_topfill()).
+#[test]
+fn the_cursor_line_shows_below_filler_taller_than_the_window() {
+    let lines: Vec<String> = (1..=60).map(|n| n.to_string()).collect();
+    let a = format!("{}\n", lines.join("\n"));
+    let extra: Vec<String> = (1..=40).map(|n| format!("x{n}")).collect();
+    let b = a.replacen("\n31\n", &format!("\n{}\n31\n", extra.join("\n")), 1);
+    let mut editor = diff_editor(&a, &b);
+    run(&mut editor, "gg31G", &[]);
+    let window = editor.window();
+    assert_eq!(window.top_line().get(), 30);
+    assert!(window.top_fill() > 0, "some filler rows still show");
+    assert!(
+        window.top_fill() < window.height(),
+        "{} filler rows in {} rows",
+        window.top_fill(),
+        window.height()
+    );
+}
+
+/// Review M6 H-4: with 'cursorbind', the other window scrolls by the rows it shows, which a
+/// collapsed region takes one of, not by the lines of its buffer.
+#[test]
+fn cursorbind_scrolls_the_other_window_by_its_rows() {
+    let lines: Vec<String> = (1..=100).map(|n| n.to_string()).collect();
+    let a = format!("{}\n", lines.join("\n"));
+    let b = a.replace("\n80\n", "\neighty\n");
+    let mut editor = diff_editor(&a, &b);
+    run(&mut editor, "ggj", &[]);
+    // Lines 1-73 are one row; line 74 is the second.
+    assert_eq!(cursor_line(&editor), 74);
+    assert_eq!(editor.window().top_line().get(), 0);
+    let other = editor
+        .window_ids()
+        .into_iter()
+        .find(|&id| id != editor.window_id())
+        .expect("another window");
+    let window = editor.window_by_id(other).expect("the other window");
+    assert_eq!(window.cursor().line.get() + 1, 74);
+    assert_eq!(
+        window.top_line().get(),
+        0,
+        "the other window shows the same rows"
+    );
 }
 
 #[test]

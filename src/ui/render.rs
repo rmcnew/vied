@@ -27,7 +27,7 @@ use crate::core::git::conflict_marker;
 use crate::core::location::EnvId;
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::presentation::StatusComponent;
-use crate::core::search::LineMatches;
+use crate::core::search::{LineMatches, Pattern};
 use crate::core::text::{
     ByteCol, CellContent, DisplayCell, DisplayCol, LineCells, LineIdx, Position, Text,
     display_col_of, line_width, tab_width,
@@ -331,77 +331,25 @@ struct SearchMatches {
 }
 
 impl SearchMatches {
-    /// Finds the matches on `rows` lines from `top`, searching a slice of the text made of
-    /// those lines and a margin around them (design §7.4).
-    fn find(editor: &Editor, text: &Text, top: LineIdx, rows: usize, current: bool) -> Self {
+    /// Finds the matches on the runs of lines a window shows, each `(top, rows)`: `rows`
+    /// lines from `top`, searching a slice of the text made of those lines and a margin
+    /// around them (design §7.4). Diff mode's collapsed regions lie between runs and are not
+    /// searched (review M6 M-5); the bytes searched are bounded over all runs together.
+    fn find(editor: &Editor, text: &Text, runs: &[(LineIdx, usize)], current: bool) -> Self {
         // An incremental search shows its match in the current window only.
         let preview = editor.search_preview().filter(|_| current);
-        let Some(pattern) = editor.search_highlight() else {
-            return Self {
-                ranges: Vec::new(),
-                preview,
-            };
-        };
-        let first = top.get().saturating_sub(HLSEARCH_MARGIN);
-        let last = top
-            .get()
-            .saturating_add(rows)
-            .saturating_add(HLSEARCH_MARGIN)
-            .min(text.last_line().get());
-        let mut slice = String::new();
-        let mut line_starts = Vec::new();
-        for line in first..=last {
-            if slice.len() > HLSEARCH_MAX_BYTES {
-                break;
-            }
-            if line > first {
-                slice.push('\n');
-            }
-            line_starts.push(slice.len());
-            if let Some(content) = text.line(LineIdx::new(line)) {
-                for chunk in content.chunks() {
-                    slice.push_str(chunk);
-                }
-            }
-        }
-        // Matches come in order: one that starts below the window's last line, and every
-        // later one, is not shown. The text below stays in the slice for matches that start
-        // in the window and end below it.
-        let below = top
-            .get()
-            .saturating_add(rows)
-            .checked_sub(first)
-            .and_then(|i| line_starts.get(i))
-            .copied()
-            .unwrap_or(usize::MAX);
         let mut ranges = Vec::new();
-        for found in LineMatches::new(pattern, &slice, 0) {
-            // A failed search (the backtrack limit) leaves the rest unhighlighted.
-            let Ok(found) = found else { break };
-            if found.start >= below {
-                break;
-            }
-            if found.is_empty() {
-                continue;
-            }
-            // A match may span lines: split it at each line break.
-            let mut index = line_starts.partition_point(|&s| s <= found.start) - 1;
-            let mut start = found.start;
-            while start < found.end {
-                let line_start = line_starts.get(index).copied().unwrap_or(0);
-                let line_end = line_starts
-                    .get(index + 1)
-                    .map_or(slice.len(), |next| next - 1);
-                let end = found.end.min(line_end);
-                if end > start {
-                    ranges.push((
-                        LineIdx::new(first + index),
-                        start - line_start,
-                        end - line_start,
-                    ));
+        if let Some(pattern) = editor.search_highlight() {
+            let mut budget = HLSEARCH_MAX_BYTES;
+            for (i, &(top, rows)) in runs.iter().enumerate() {
+                // Only the first run looks above itself, for a match that starts above the
+                // window; the others start below the region before them, so that the ranges
+                // stay in order.
+                let margin = if i == 0 { HLSEARCH_MARGIN } else { 0 };
+                search_run(pattern, text, (top, rows), margin, &mut budget, &mut ranges);
+                if budget == 0 {
+                    break;
                 }
-                index += 1;
-                start = line_end + 1;
             }
         }
         Self { ranges, preview }
@@ -760,6 +708,110 @@ fn summary_text(first: &str, count: usize, width: usize) -> String {
     shown
 }
 
+/// Adds the matches on `rows` lines from `top` to `ranges`, searching those lines, `margin`
+/// lines above them, and [`HLSEARCH_MARGIN`] lines below, at most `budget` bytes, which it
+/// lowers by the bytes it searched.
+fn search_run(
+    pattern: &Pattern,
+    text: &Text,
+    (top, rows): (LineIdx, usize),
+    margin: usize,
+    budget: &mut usize,
+    ranges: &mut Vec<(LineIdx, usize, usize)>,
+) {
+    let first = top.get().saturating_sub(margin);
+    let last = top
+        .get()
+        .saturating_add(rows)
+        .saturating_add(HLSEARCH_MARGIN)
+        .min(text.last_line().get());
+    let mut slice = String::new();
+    let mut line_starts = Vec::new();
+    for line in first..=last {
+        if slice.len() > *budget {
+            break;
+        }
+        if line > first {
+            slice.push('\n');
+        }
+        line_starts.push(slice.len());
+        if let Some(content) = text.line(LineIdx::new(line)) {
+            for chunk in content.chunks() {
+                slice.push_str(chunk);
+            }
+        }
+    }
+    *budget = budget.saturating_sub(slice.len());
+    // Matches come in order: one that starts below the run's last line, and every later
+    // one, is not shown. The text below stays in the slice for matches that start in the
+    // run and end below it.
+    let below = top
+        .get()
+        .saturating_add(rows)
+        .checked_sub(first)
+        .and_then(|i| line_starts.get(i))
+        .copied()
+        .unwrap_or(usize::MAX);
+    for found in LineMatches::new(pattern, &slice, 0) {
+        // A failed search (the backtrack limit) leaves the rest unhighlighted.
+        let Ok(found) = found else { break };
+        if found.start >= below {
+            break;
+        }
+        if found.is_empty() {
+            continue;
+        }
+        // A match may span lines: split it at each line break.
+        let mut index = line_starts.partition_point(|&s| s <= found.start) - 1;
+        let mut start = found.start;
+        while start < found.end {
+            let line_start = line_starts.get(index).copied().unwrap_or(0);
+            let line_end = line_starts
+                .get(index + 1)
+                .map_or(slice.len(), |next| next - 1);
+            let end = found.end.min(line_end);
+            if end > start {
+                ranges.push((
+                    LineIdx::new(first + index),
+                    start - line_start,
+                    end - line_start,
+                ));
+            }
+            index += 1;
+            start = line_end + 1;
+        }
+    }
+}
+
+/// The runs of lines a window shows from `top` to `last`, each `(first line, lines)`: one
+/// run, or in diff mode the lines between collapsed regions, whose text is not shown.
+fn shown_runs(diff: Option<&DiffView<'_>>, top: usize, last: usize) -> Vec<(LineIdx, usize)> {
+    let Some(view) = diff.filter(|v| v.has_closed()) else {
+        return vec![(LineIdx::new(top), last.saturating_sub(top) + 1)];
+    };
+    let mut runs = Vec::new();
+    let mut start = None;
+    let mut line = top;
+    while line <= last {
+        match view.closed_region(line) {
+            Some(region) => {
+                if let Some(from) = start.take() {
+                    runs.push((LineIdx::new(from), line - from));
+                }
+                line = region.end.max(line + 1);
+            }
+            None => {
+                start.get_or_insert(line);
+                line += 1;
+            }
+        }
+    }
+    if let Some(from) = start {
+        runs.push((LineIdx::new(from), last + 1 - from));
+    }
+    runs
+}
+
 /// The last line a window starting at `top` shows on `rows` rows when diff mode collapsed
 /// some lines, each region taking one row; a bound, as wrapped lines and filler rows take
 /// more.
@@ -823,8 +875,8 @@ fn draw_window(
         usize::from(rect.height),
         text.last_line().get(),
     ));
-    let rows_searched = last_shown.get().saturating_sub(line.get()) + 1;
-    let matches = SearchMatches::find(editor, text, line, rows_searched, shown.current);
+    let runs = shown_runs(diff.as_ref(), line.get(), last_shown.get());
+    let matches = SearchMatches::find(editor, text, &runs, shown.current);
     let signs = editor.signs(window.buffer(), line, last_shown);
     let cursor_line = options
         .flag(OptionId::CursorLine, context)
@@ -2819,6 +2871,35 @@ mod tests {
         insta::assert_snapshot!("diff_changes", style_map(&editor));
     }
 
+    /// Review M6 M-5: 'hlsearch' finds the matches below a collapsed region holding more
+    /// text than one frame searches, which it skips.
+    #[test]
+    fn hlsearch_skips_collapsed_regions() {
+        let lines: Vec<String> = (1..=12_000)
+            .map(|n| format!("line {n} {}", "x".repeat(100)))
+            .collect();
+        let mut a = lines.clone();
+        let mut b = lines;
+        if let (Some(first), Some(last)) = (b.get_mut(1), a.get_mut(11_996)) {
+            *first = "changed".into();
+            *last = "needle one".into();
+        }
+        if let Some(last) = b.get_mut(11_996) {
+            *last = "needle two".into();
+        }
+        let mut editor = diff_editor(&a.join("\n"), &b.join("\n"), 80, 30);
+        keys_with_searches(&mut editor, ":set hlsearch<CR>/needle<CR>gg");
+        let _ = editor.prepare_draw();
+        let styled = styled_screen(&editor);
+        assert!(styled.contains("needle one"), "{styled}");
+        assert!(styled.contains('Y'), "{styled}");
+    }
+
+    #[test]
+    fn shown_runs_without_collapsed_regions_are_one_run() {
+        assert_eq!(shown_runs(None, 3, 7), vec![(LineIdx::new(3), 5)]);
+    }
+
     #[test]
     fn diff_mode_collapses_unchanged_lines() {
         let lines: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
@@ -2893,6 +2974,7 @@ mod tests {
                                 result: Ok(Repository {
                                     root: root.clone(),
                                     git_dir: None,
+                                    common_dir: None,
                                 }),
                             }),
                         ))));
@@ -2907,9 +2989,15 @@ mod tests {
                         root,
                         result: Ok(status.clone()),
                     },
-                    GitCommand::IndexText { buffer, serial, .. } => GitEvent::IndexText {
+                    GitCommand::IndexText {
                         buffer,
                         serial,
+                        path,
+                        ..
+                    } => GitEvent::IndexText {
+                        buffer,
+                        serial,
+                        path,
                         result: Ok(index.map(Text::from)),
                     },
                     GitCommand::Blame { request, .. } => GitEvent::Blame {
@@ -2954,6 +3042,7 @@ mod tests {
             files: vec![crate::core::git::FileStatus {
                 path: path.as_bytes().to_vec(),
                 kind,
+                index_oid: None,
             }],
         }
     }

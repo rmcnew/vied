@@ -11,13 +11,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::core::buffer::{BufferId, BufferKind, LoadState, Revision};
+use crate::core::buffer::{BufferId, BufferKind, LoadState, Revision, SaveFormat};
 use crate::core::diff::{DiffError, DiffJob, DiffJobKind, DiffKey, DiffOptions, DiffOutcome, Hunk};
 use crate::core::edit::motion::{Curswant, MotionOutcome};
 use crate::core::edit::{Count, MotionKind};
 use crate::core::event::{Effect, TimerId};
 use crate::core::git::{
-    Blame, GitCommand, GitError, GitEvent, GitSettings, RepoStatus, StatusKind,
+    Blame, Change, GitCommand, GitError, GitEvent, GitSettings, RepoStatus, StatusKind,
 };
 use crate::core::layout::Direction;
 use crate::core::location::{EnvId, EnvPath, Location};
@@ -94,6 +94,14 @@ pub(super) enum BaseState {
 /// What the editor knows of a buffer's changes against the index.
 #[derive(Debug, Clone, Default)]
 pub(super) struct BufferSigns {
+    /// The file the signs are of: when the buffer is renamed (`:saveas`, `:file`, a rename
+    /// in the file tree), they start over for its new file (review M6 H-5).
+    location: Option<Location>,
+    /// The file's path in the repository as `git` knows it, once the service gave it: after
+    /// symbolic links to directories inside the repository (review M6 M-3).
+    git_path: Option<Vec<u8>>,
+    /// Why the base could not be read, for `:Git diff` and `:Git hunk reset` to show.
+    base_error: Option<String>,
     /// The file's text in the index, or `None` if it is not there (a new file).
     pub(super) base: Option<Text>,
     /// Where getting the base stands.
@@ -111,9 +119,12 @@ pub(super) struct BufferSigns {
 /// The blame asked for and the one shown.
 #[derive(Debug, Clone, Default)]
 struct BlameState {
-    /// The request on its way: its number, the buffer, the line, the revision, and whether
-    /// `:Git blame` asked for it (and shows it as a message).
-    pending: Option<(u64, BufferId, usize, Revision, bool)>,
+    /// The request `:Git blame` made, on its way: its number, the buffer, the line, and the
+    /// revision. Its answer is shown as a message.
+    command: Option<(u64, BufferId, usize, Revision)>,
+    /// The request `[git] blame` made, on its way. It has a slot of its own, so that moving
+    /// the cursor does not drop the answer to `:Git blame`.
+    automatic: Option<(u64, BufferId, usize, Revision)>,
     /// The blame of a line: the buffer, the line, the revision, and the text.
     shown: Option<(BufferId, usize, Revision, String)>,
     /// The line the cursor was on when the blame timer was set.
@@ -247,8 +258,10 @@ impl Editor {
     }
 
     /// Asks for the status of every open repository: after a write, on focus, and after a
-    /// shell command.
+    /// shell command. Directories found outside every repository are looked at again, for
+    /// a `git init` since (review M6 M-2).
     pub(super) fn git_refresh(&mut self) {
+        self.git.outside.clear();
         for index in 0..self.git.repos.len() {
             self.request_status(index);
         }
@@ -376,7 +389,8 @@ impl Editor {
                             self.redraw = true;
                         }
                     }
-                    // Not asked again for this directory, also when the service was busy.
+                    // Not asked again for this directory until the next refresh (a write, the
+                    // terminal's focus, a shell command), also when the service was busy.
                     Ok(None) | Err(_) => {
                         self.git.outside.insert((env, dir));
                     }
@@ -387,8 +401,9 @@ impl Editor {
             GitEvent::IndexText {
                 buffer,
                 serial,
+                path,
                 result,
-            } => self.index_text_arrived(buffer, serial, result),
+            } => self.index_text_arrived(buffer, serial, path, result),
             GitEvent::Blame { request, result } => self.blame_arrived(request, result),
             GitEvent::Changed { env, root } => {
                 if let Some(index) = self.find_repo(env, &root) {
@@ -432,10 +447,21 @@ impl Editor {
         let Some(index) = self.find_repo(env, root) else {
             return;
         };
+        // The service checked that `git` opened the repository at `root`; it opens only in
+        // a project that is still trusted.
+        let trusted = self.trust_of(env, root) == Some(true);
         let Some(repo) = self.git.repos.get_mut(index) else {
             return;
         };
         if repo.state != RepoState::Opening {
+            return;
+        }
+        if !trusted {
+            repo.state = RepoState::Untrusted;
+            self.git_effect(GitCommand::Close {
+                env,
+                root: root.clone(),
+            });
             return;
         }
         match result {
@@ -471,13 +497,24 @@ impl Editor {
         }
         repo.status_pending = false;
         let again = std::mem::take(&mut repo.status_again);
+        let mut index_changed = false;
         match result {
             Ok(status) => {
+                // Without a watch on the repository, the status tells when its index changed
+                // (review M6 M-2).
+                index_changed = repo.polled
+                    && repo
+                        .status
+                        .as_ref()
+                        .is_some_and(|old| index_key(old) != index_key(&status));
                 repo.marks = status_marks(&repo.root, &status);
                 repo.status = Some(status);
                 self.redraw = true;
             }
             Err(error) => self.error(format!("vied: git: {error}")),
+        }
+        if index_changed {
+            self.index_changed(index);
         }
         if again {
             self.request_status(index);
@@ -517,7 +554,7 @@ impl Editor {
             RepoState::Untrusted => Some("Git off: untrusted".to_string()),
             RepoState::Open => {
                 let branch = repo.status.as_ref()?.branch.to_string();
-                Some(match repo.marks.get(location.path.as_bytes()) {
+                Some(match self.file_mark(buffer, repo, location) {
                     Some(letter) => format!("{branch} {letter}"),
                     None => branch,
                 })
@@ -564,8 +601,22 @@ impl Editor {
         };
         self.repo_index(location)
             .and_then(|i| self.git.repos.get(i))
-            .and_then(|r| r.marks.get(location.path.as_bytes()))
-            == Some(&'U')
+            .and_then(|r| self.file_mark(buffer, r, location))
+            == Some('U')
+    }
+
+    /// The status letter of a buffer's file in `repo`, found by the path `git` knows the file
+    /// by, which differs from the buffer's where a directory on the way is a symbolic link.
+    fn file_mark(&self, buffer: BufferId, repo: &Repo, location: &Location) -> Option<char> {
+        let git_path = self
+            .git
+            .signs
+            .get(&buffer)
+            .and_then(|s| s.git_path.as_deref());
+        match git_path.map(|path| repo.root.join(path)) {
+            Some(Ok(path)) => repo.marks.get(path.as_bytes()).copied(),
+            _ => repo.marks.get(location.path.as_bytes()).copied(),
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -575,21 +626,36 @@ impl Editor {
     /// Asks for the index versions that are not known, and sets the timer that finds the
     /// hunks of buffers that changed.
     fn collect_signs(&mut self) {
-        let buffers: Vec<BufferId> = self.buffers.iter().map(|(id, _)| id).collect();
+        // Buffers wiped out since.
+        let before = self.git.signs.len();
+        let buffers = &self.buffers;
+        self.git.signs.retain(|id, _| buffers.get(*id).is_some());
+        let mut changed = self.git.signs.len() != before;
+        let ids: Vec<BufferId> = self.buffers.iter().map(|(id, _)| id).collect();
         let mut stale = false;
-        for buffer in buffers {
-            let Some((index, path)) = self.open_repo_of(buffer) else {
+        for buffer in ids {
+            let Some(buf) = self.buffers.get(buffer) else {
                 continue;
             };
-            let loaded = self
-                .buffers
-                .get(buffer)
-                .is_some_and(|b| matches!(b.load_state(), LoadState::Loaded | LoadState::New));
-            if !loaded {
+            let loaded = matches!(buf.load_state(), LoadState::Loaded | LoadState::New);
+            let (location, revision) = (buf.location().cloned(), buf.revision());
+            let (encoding, binary) = (buf.file().encoding, buf.file().binary);
+            // Unloaded, or no longer in an open repository (renamed out of it, or its
+            // project is no longer trusted): no signs.
+            let found = self.open_repo_of(buffer).filter(|_| loaded);
+            let Some((index, path)) = found else {
+                changed |= self.git.signs.remove(&buffer).is_some();
                 continue;
-            }
-            let revision = self.buffers.get(buffer).map(|b| b.revision());
+            };
             let signs = self.git.signs.entry(buffer).or_default();
+            if signs.location != location {
+                // A new file (or the first look): its own index version.
+                changed |= !signs.hunks.is_empty();
+                *signs = BufferSigns {
+                    location,
+                    ..BufferSigns::default()
+                };
+            }
             match signs.base_state {
                 BaseState::Unknown => {
                     self.git.next_request += 1;
@@ -605,18 +671,23 @@ impl Editor {
                         buffer,
                         serial,
                         limit: self.git.settings.index_limit,
+                        encoding,
+                        binary,
                     };
                     self.git_effect(command);
                 }
                 BaseState::Pending(_) => {}
                 BaseState::Known => {
-                    let wanted = revision.map(|r| (r, signs.base_serial));
+                    let wanted = Some((revision, signs.base_serial));
                     let asked = signs.pending.map(|(_, r, b)| (r, b));
                     if signs.compared != wanted && asked != wanted {
                         stale = true;
                     }
                 }
             }
+        }
+        if changed {
+            self.redraw = true;
         }
         if stale && !self.git.signs_timer {
             self.git.signs_timer = true;
@@ -706,6 +777,7 @@ impl Editor {
         &mut self,
         buffer: BufferId,
         serial: u64,
+        path: Vec<u8>,
         result: Result<Option<Text>, GitError>,
     ) {
         let Some(signs) = self.git.signs.get_mut(&buffer) else {
@@ -716,14 +788,38 @@ impl Editor {
         }
         signs.base_state = BaseState::Known;
         signs.base_serial += 1;
-        signs.base = match result {
-            Ok(base) => base,
-            // Over the size limit, or `git` failed: no signs for the file.
+        signs.git_path = Some(path);
+        (signs.base, signs.base_error) = match result {
+            Ok(base) => (base, None),
+            // Over the size limit, not valid in the buffer's encoding, or `git` failed: no
+            // signs for the file.
             Err(error) => {
                 tracing::debug!(%error, "no index version for change signs");
-                None
+                (None, Some(error.to_string()))
             }
         };
+        self.redraw = true;
+    }
+
+    /// The index version of the current buffer's file, or why there is none (with a message
+    /// shown).
+    fn index_version(&mut self) -> Option<Text> {
+        let signs = self.git.signs.get(&self.window.buffer());
+        match signs.map(|s| (s.base_state, s.base.clone(), s.base_error.clone())) {
+            Some((BaseState::Known, Some(base), _)) => Some(base),
+            Some((BaseState::Known, None, Some(error))) => {
+                self.error(format!("vied: git: {error}"));
+                None
+            }
+            Some((BaseState::Known, None, None)) => {
+                self.error("vied: the file is not in the index");
+                None
+            }
+            _ => {
+                self.error("vied: the index version is not read yet; try again");
+                None
+            }
+        }
     }
 
     /// The index of a repository changed: the index versions of its files are read again.
@@ -950,8 +1046,7 @@ impl Editor {
             self.error("vied: no hunk at the cursor");
             return;
         };
-        let buffer = self.window.buffer();
-        let Some(base) = self.git.signs.get(&buffer).and_then(|s| s.base.clone()) else {
+        let Some(base) = self.index_version() else {
             return;
         };
         let lines: Vec<String> = hunk
@@ -995,12 +1090,25 @@ impl Editor {
             return;
         };
         let (revision, contents) = (buf.revision(), buf.text().clone());
+        // The bytes of the file as `git` compares them with its history: as it was read.
+        let file = buf.file();
+        let format = SaveFormat {
+            encoding: file.encoding,
+            bom: file.bom,
+            line_ending: file.line_ending,
+            final_newline: file.end_of_line,
+        };
         let Some(repo) = self.git.repos.get(index) else {
             return;
         };
         self.git.next_request += 1;
         let request = self.git.next_request;
-        self.git.blame.pending = Some((request, buffer, line, revision, command));
+        let pending = Some((request, buffer, line, revision));
+        if command {
+            self.git.blame.command = pending;
+        } else {
+            self.git.blame.automatic = pending;
+        }
         let blame = GitCommand::Blame {
             request,
             env: repo.env,
@@ -1008,25 +1116,33 @@ impl Editor {
             path,
             line: line + 1,
             contents,
+            format,
         };
         self.git_effect(blame);
     }
 
     fn blame_arrived(&mut self, request: u64, result: Result<Blame, GitError>) {
-        let Some((pending, buffer, line, revision, command)) = self.git.blame.pending else {
-            return;
-        };
-        if pending != request {
-            return;
-        }
-        self.git.blame.pending = None;
+        let blame = &mut self.git.blame;
+        let (command, (_, buffer, line, revision)) =
+            if let Some(pending) = blame.command.take_if(|p| p.0 == request) {
+                (true, pending)
+            } else if let Some(pending) = blame.automatic.take_if(|p| p.0 == request) {
+                (false, pending)
+            } else {
+                return;
+            };
         match result {
             Ok(blame) => {
                 let text = blame.to_string();
+                // The blame at the end of the cursor line stays the cursor line's.
+                let on_line =
+                    self.window.buffer() == buffer && self.window.cursor().line.get() == line;
                 if command {
                     self.info(text.clone());
                 }
-                self.git.blame.shown = Some((buffer, line, revision, text));
+                if !command || on_line {
+                    self.git.blame.shown = Some((buffer, line, revision, text));
+                }
                 self.redraw = true;
             }
             Err(error) if command => self.error(format!("vied: git: {error}")),
@@ -1050,6 +1166,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|(b, l, r, _)| (*b, *l, *r) == here);
         if shown
+            || self.blame_commanded(here)
             || self.git.blame.waiting == Some(here)
             || self.git.blame.asked == Some(here)
             || self.open_repo_of(buffer).is_none()
@@ -1071,10 +1188,19 @@ impl Editor {
         let here = self.buffers.get(buffer).map(|b| b.revision()) == Some(revision)
             && self.window.buffer() == buffer
             && self.window.cursor().line.get() == line;
-        if here {
+        if here && !self.blame_commanded((buffer, line, revision)) {
             self.git.blame.asked = Some((buffer, line, revision));
             self.request_blame(buffer, line, false);
         }
+    }
+
+    /// Whether an answer to `:Git blame` for the line is on its way: it is shown at the end
+    /// of the line too, so `[git] blame` need not ask.
+    fn blame_commanded(&self, here: (BufferId, usize, Revision)) -> bool {
+        self.git
+            .blame
+            .command
+            .is_some_and(|(_, b, l, r)| (b, l, r) == here)
     }
 
     /// The blame shown at the end of a line with `[git] blame`.
@@ -1094,19 +1220,15 @@ impl Editor {
         let Some((_, path)) = self.require_repo() else {
             return;
         };
-        let buffer = self.window.buffer();
-        let signs = self.git.signs.get(&buffer);
-        let base = match signs.map(|s| (s.base_state, s.base.clone())) {
-            Some((BaseState::Known, Some(base))) => base,
-            Some((BaseState::Known, None)) => {
-                self.error("vied: the file is not in the index");
-                return;
-            }
-            _ => {
-                self.error("vied: the index version is not read yet; try again");
-                return;
-            }
+        let Some(base) = self.index_version() else {
+            return;
         };
+        let path = self
+            .git
+            .signs
+            .get(&self.window.buffer())
+            .and_then(|s| s.git_path.clone())
+            .unwrap_or(path);
         let name = format!("[index] {}", String::from_utf8_lossy(&path));
         self.open_diff_base(&name, base);
     }
@@ -1114,6 +1236,10 @@ impl Editor {
     /// Splits the window to the left, shows `text` there in a new read-only buffer named
     /// `name`, and compares it with the current buffer in diff mode.
     pub(super) fn open_diff_base(&mut self, name: &str, text: Text) {
+        // Both must fit in the diff, or neither is added (review M6 H-3).
+        if !self.diff_has_room_for_base(self.window.buffer()) {
+            return;
+        }
         let current = self.window_id();
         let base = self.add_buffer(None, None);
         if let Some(buf) = self.buffers.get_mut(base) {
@@ -1129,6 +1255,32 @@ impl Editor {
             self.ex_diffthis();
         }
         self.layout();
+    }
+}
+
+/// What a status says of a repository's index: the commit `HEAD` names, and the files whose
+/// index version differs from it, with the version's object name. It changes whenever the
+/// index version of a file changes, and not when only the work tree does.
+#[derive(Debug, PartialEq, Eq)]
+struct IndexKey<'a> {
+    head: Option<&'a str>,
+    staged: Vec<(&'a [u8], Option<&'a str>)>,
+}
+
+/// The [`IndexKey`] of a status.
+fn index_key(status: &RepoStatus) -> IndexKey<'_> {
+    let staged = status.files.iter().filter(|file| match &file.kind {
+        StatusKind::Changed { index, .. } | StatusKind::Renamed { index, .. } => {
+            *index != Change::Unmodified
+        }
+        StatusKind::Conflicted => true,
+        StatusKind::Untracked | StatusKind::Ignored => false,
+    });
+    IndexKey {
+        head: status.branch.oid.as_deref(),
+        staged: staged
+            .map(|file| (file.path.as_slice(), file.index_oid.as_deref()))
+            .collect(),
     }
 }
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::super::Editor;
 use super::super::tests::{classify, files_config, keys, message_text};
 use super::{GIT_BLAME_TIMER, GIT_SIGNS_TIMER};
-use crate::core::buffer::{BufferId, BufferKind, FileMetadata};
+use crate::core::buffer::{BufferId, BufferKind, Encoding, FileMetadata, LineEnding, SaveFormat};
 use crate::core::clock::ManualClock;
 use crate::core::diff::{self, DiffKey};
 use crate::core::event::{Effect, Event, LoadedFile, ServiceMessage};
@@ -34,6 +34,12 @@ struct World {
     git: Vec<GitCommand>,
     /// The index version the scripted service gives for `a.txt`.
     index: Option<&'static str>,
+    /// What the scripted service gives instead of the index version.
+    index_error: Option<GitError>,
+    /// The path the scripted service says `git` knows the file by, if not the one asked for.
+    git_path: Option<&'static str>,
+    /// How the file was read.
+    metadata: FileMetadata,
 }
 
 impl World {
@@ -43,6 +49,17 @@ impl World {
     }
 
     fn with_settings(trusted: bool, git: GitSettings) -> Self {
+        Self::build(
+            trusted,
+            git,
+            FileMetadata {
+                end_of_line: true,
+                ..FileMetadata::default()
+            },
+        )
+    }
+
+    fn build(trusted: bool, git: GitSettings, metadata: FileMetadata) -> Self {
         let config = crate::core::editor::EditorConfig {
             git,
             ..files_config()
@@ -51,6 +68,9 @@ impl World {
             editor: Editor::new(config, Arc::new(ManualClock::default())),
             git: Vec::new(),
             index: Some(INDEX),
+            index_error: None,
+            git_path: None,
+            metadata,
         };
         let trust = if trusted {
             vec![SavedTrust {
@@ -96,10 +116,7 @@ impl World {
                                 buffer,
                                 result: Ok(LoadedFile {
                                     text: Text::from(text),
-                                    metadata: FileMetadata {
-                                        end_of_line: true,
-                                        ..FileMetadata::default()
-                                    },
+                                    metadata: self.metadata,
                                     bytes: 0,
                                 }),
                             },
@@ -159,6 +176,7 @@ impl World {
                         result: Ok(Repository {
                             root: root.clone(),
                             git_dir: Some(path("/test/.git")),
+                            common_dir: Some(path("/test/.git")),
                         }),
                     };
                     self.event(opened);
@@ -173,10 +191,19 @@ impl World {
                     root,
                     result: Ok(status.clone()),
                 },
-                GitCommand::IndexText { buffer, serial, .. } => GitEvent::IndexText {
+                GitCommand::IndexText {
                     buffer,
                     serial,
-                    result: Ok(self.index.map(Text::from)),
+                    path,
+                    ..
+                } => GitEvent::IndexText {
+                    buffer,
+                    serial,
+                    path: self.git_path.map_or(path, |p| p.as_bytes().to_vec()),
+                    result: match &self.index_error {
+                        Some(error) => Err(error.clone()),
+                        None => Ok(self.index.map(Text::from)),
+                    },
                 },
                 GitCommand::Blame { .. } => {
                     kept.push(command);
@@ -238,6 +265,7 @@ fn status(files: &[(&str, StatusKind)]) -> RepoStatus {
             .map(|(p, kind)| FileStatus {
                 path: p.as_bytes().to_vec(),
                 kind: kind.clone(),
+                index_oid: None,
             })
             .collect(),
     }
@@ -479,6 +507,101 @@ fn the_blame_option_shows_the_cursor_lines_blame() {
     assert_eq!(world.editor.line_blame(buffer, LineIdx::ZERO), None);
 }
 
+fn blame_by(author: &str) -> Blame {
+    Blame {
+        commit: Some("abc".into()),
+        author: author.into(),
+        time: 0,
+        summary: "Start".into(),
+    }
+}
+
+fn blame_world() -> World {
+    let mut world = World::with_settings(
+        true,
+        GitSettings {
+            blame: true,
+            ..GitSettings::default()
+        },
+    );
+    world.answer_all(&status(&[]));
+    let request = match world.take().as_slice() {
+        [GitCommand::Blame { request, .. }] => *request,
+        other => panic!("{other:?}"),
+    };
+    world.event(GitEvent::Blame {
+        request,
+        result: Ok(blame_by("Ada")),
+    });
+    world
+}
+
+/// Review M6 L-1: with `[git] blame`, moving the cursor while `:Git blame` runs neither
+/// drops its answer nor puts it at the end of the line the cursor moved to.
+#[test]
+fn moving_the_cursor_keeps_the_answer_to_git_blame() {
+    let mut world = blame_world();
+    world.keys(":Git blame<CR>");
+    let command = match world.take().as_slice() {
+        [
+            GitCommand::Blame {
+                request, line: 1, ..
+            },
+        ] => *request,
+        other => panic!("{other:?}"),
+    };
+    world.keys("j");
+    let automatic = match world.take().as_slice() {
+        [
+            GitCommand::Blame {
+                request, line: 2, ..
+            },
+        ] => *request,
+        other => panic!("{other:?}"),
+    };
+    world.event(GitEvent::Blame {
+        request: automatic,
+        result: Ok(blame_by("Bea")),
+    });
+    world.event(GitEvent::Blame {
+        request: command,
+        result: Ok(blame_by("Cy")),
+    });
+    assert_eq!(message_text(&world.editor), "Cy, 1970-01-01 · Start");
+    let buffer = world.buffer();
+    assert_eq!(
+        world.editor.line_blame(buffer, LineIdx::new(1)),
+        Some("Bea, 1970-01-01 · Start")
+    );
+    assert_eq!(world.editor.line_blame(buffer, LineIdx::ZERO), None);
+}
+
+/// Review M6 L-1: `[git] blame` does not ask again for the line `:Git blame` asked about.
+#[test]
+fn git_blame_and_the_blame_option_ask_about_a_line_once() {
+    let mut world = blame_world();
+    world.keys("j:Git blame<CR>");
+    let request = match world.take().as_slice() {
+        [
+            GitCommand::Blame {
+                request, line: 2, ..
+            },
+        ] => *request,
+        other => panic!("{other:?}"),
+    };
+    world.event(GitEvent::Blame {
+        request,
+        result: Ok(blame_by("Bea")),
+    });
+    assert_eq!(message_text(&world.editor), "Bea, 1970-01-01 · Start");
+    assert_eq!(
+        world.editor.line_blame(world.buffer(), LineIdx::new(1)),
+        Some("Bea, 1970-01-01 · Start")
+    );
+    world.keys("<C-l>");
+    assert_eq!(world.take(), Vec::new(), "the line's blame is shown");
+}
+
 #[test]
 fn git_diff_compares_the_buffer_with_its_index_version() {
     let mut world = open_world();
@@ -660,6 +783,7 @@ fn signs_come_from_a_background_comparison_keyed_by_buffer() {
             GitEvent::IndexText {
                 buffer,
                 serial,
+                path: b"a.txt".to_vec(),
                 result: Ok(Some(Text::from(INDEX))),
             },
         ))));
@@ -709,4 +833,227 @@ fn a_line_without_blame_is_not_asked_about_again() {
         world.take().as_slice(),
         [GitCommand::Blame { line: 2, .. }]
     ));
+}
+
+/// Review M6 H-5: a renamed buffer's signs start over for its new file, and leave when the
+/// buffer leaves the repository or is wiped out.
+#[test]
+fn renaming_a_buffer_starts_its_signs_over() {
+    let mut world = open_world();
+    let buffer = world.buffer();
+    assert_eq!(world.signs(), vec![(1, "~".into()), (3, "+".into())]);
+    world.keys(":file /test/b.txt<CR>");
+    assert_eq!(world.signs(), Vec::new(), "a.txt's signs are gone at once");
+    let asked: Vec<Vec<u8>> = world
+        .git
+        .iter()
+        .filter_map(|c| match c {
+            GitCommand::IndexText { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![b"b.txt".to_vec()]);
+    world.index = None;
+    world.answer_all(&status(&[("b.txt", StatusKind::Untracked)]));
+    assert_eq!(world.signs(), Vec::new());
+    world.keys("gg]h");
+    assert_eq!(world.editor.window().cursor().line.get(), 0);
+    world.keys(":Git hunk reset<CR>");
+    assert_eq!(world.text(), FILE.trim_end());
+    // Out of every repository: no signs kept at all.
+    world.keys(":file /elsewhere/c.txt<CR>");
+    world.answer_all(&status(&[]));
+    assert!(!world.editor.git.signs.contains_key(&buffer));
+    // Back in it, then wiped out.
+    world.index = Some(INDEX);
+    world.keys(":file /test/a.txt<CR>");
+    world.answer_all(&status(&[("a.txt", modified())]));
+    assert!(world.editor.git.signs.contains_key(&buffer));
+    world.keys(":enew<CR>:bwipeout! 1<CR>");
+    assert!(!world.editor.git.signs.contains_key(&buffer));
+}
+
+/// Review M6 M-3: the status letter of a file opened through a symbolic link is found by
+/// the path `git` knows it by.
+#[test]
+fn the_status_of_a_file_behind_a_link_is_found_by_its_git_path() {
+    let mut world = World::new(true);
+    world.git_path = Some("v2/a.txt");
+    world.answer_all(&status(&[("v2/a.txt", modified())]));
+    assert_eq!(
+        world.editor.git_status_line(world.buffer()).as_deref(),
+        Some("main \u{2191}1 M")
+    );
+    world.keys(":Git diff<CR>");
+    world.keys("<C-w>h");
+    let base = world.editor.current_buffer().expect("the base");
+    assert_eq!(world.editor.buffer_name(base), "[index] v2/a.txt");
+}
+
+/// Review M6 H-2: the index version is asked for in the encoding the file was read with,
+/// blame gets the file's line ending and final line break, and an index version that cannot
+/// be read says why.
+#[test]
+fn git_reads_the_file_as_it_was_read() {
+    let mut world = World::build(
+        true,
+        GitSettings::default(),
+        FileMetadata {
+            encoding: Encoding::Latin1,
+            line_ending: LineEnding::Dos,
+            end_of_line: false,
+            ..FileMetadata::default()
+        },
+    );
+    world.index_error = Some(GitError::Undecodable {
+        encoding: Encoding::Latin1,
+    });
+    let mut asked = None;
+    for _ in 0..10 {
+        if let Some(found) = world.git.iter().find_map(|c| match c {
+            GitCommand::IndexText {
+                encoding, binary, ..
+            } => Some((*encoding, *binary)),
+            _ => None,
+        }) {
+            asked = Some(found);
+        }
+        world.answer(&status(&[("a.txt", modified())]));
+    }
+    assert_eq!(asked, Some((Encoding::Latin1, false)));
+    assert_eq!(world.signs(), Vec::new());
+    world.keys(":Git diff<CR>");
+    assert_eq!(
+        message_text(&world.editor),
+        "vied: git: the index version is not valid latin1"
+    );
+    world.keys(":Git blame<CR>");
+    let format = world.take().into_iter().find_map(|c| match c {
+        GitCommand::Blame { format, .. } => Some(format),
+        _ => None,
+    });
+    assert_eq!(
+        format,
+        Some(SaveFormat {
+            encoding: Encoding::Latin1,
+            bom: false,
+            line_ending: LineEnding::Dos,
+            final_newline: false,
+        })
+    );
+}
+
+/// The number of buffers holding the other text of a diff.
+fn diff_bases(world: &World) -> usize {
+    world
+        .editor
+        .buffers
+        .values()
+        .filter(|b| b.kind() == BufferKind::DiffBase)
+        .count()
+}
+
+/// Review M6 H-3: closing `:Git diff`'s window wipes out the index version's buffer, so that
+/// `:Git diff` can be used again and again, and a diff that is full takes no new window.
+#[test]
+fn git_diff_can_be_opened_again_after_closing_it() {
+    let mut world = open_world();
+    let file = world.buffer();
+    for _ in 0..5 {
+        world.keys(":Git diff<CR>");
+        assert_eq!(diff_bases(&world), 1);
+        world.keys("<C-w>o");
+        assert_eq!(diff_bases(&world), 0, "the closed base is wiped out");
+        assert!(!world.editor.in_diff(file));
+    }
+    world.keys(":Git diff<CR>");
+    // Two buffers: `do` knows which one to take the change from.
+    world.keys("ggjdo");
+    assert_eq!(world.text(), "one\ntwo\nthree\nfour");
+    // Two more bases fill the diff; a fourth would not fit with them.
+    world.keys(":Git diff<CR>:Git diff<CR>");
+    let windows = world.editor.window_ids().len();
+    world.keys(":Git diff<CR>");
+    assert_eq!(
+        message_text(&world.editor),
+        "E96: Cannot diff more than 4 buffers"
+    );
+    assert_eq!(world.editor.window_ids().len(), windows);
+    assert_eq!(diff_bases(&world), 3);
+}
+
+fn index_texts_asked(world: &World) -> usize {
+    world
+        .git
+        .iter()
+        .filter(|c| matches!(c, GitCommand::IndexText { .. }))
+        .count()
+}
+
+/// Review M6 M-2: a repository the service cannot watch reads its files' index versions
+/// again when its status says the index changed, and not when only the work tree did.
+#[test]
+fn a_polled_repository_reads_the_index_again_when_it_changed() {
+    let mut world = open_world();
+    world.event(GitEvent::Unwatched {
+        env: EnvId::Local,
+        root: path("/test"),
+    });
+    let status_event = |status: RepoStatus| GitEvent::Status {
+        env: EnvId::Local,
+        root: path("/test"),
+        result: Ok(status),
+    };
+    // Another file changed in the work tree.
+    world.event(status_event(status(&[
+        ("a.txt", modified()),
+        ("b.txt", modified()),
+    ])));
+    assert_eq!(index_texts_asked(&world), 0);
+    // `git add a.txt` in another terminal.
+    let mut staged = status(&[(
+        "a.txt",
+        StatusKind::Changed {
+            index: Change::Modified,
+            worktree: Change::Unmodified,
+        },
+    )]);
+    if let Some(file) = staged.files.first_mut() {
+        file.index_oid = Some("abc123".into());
+    }
+    world.event(status_event(staged.clone()));
+    assert_eq!(index_texts_asked(&world), 1);
+    world.answer_all(&staged);
+    // A commit moves `HEAD`, which the index is compared with.
+    let mut committed = status(&[]);
+    committed.branch.oid = Some("fedcba9876543210".into());
+    world.event(status_event(committed));
+    assert_eq!(index_texts_asked(&world), 1);
+}
+
+/// Review M6 M-2: a directory found outside every repository is looked at again after a
+/// shell command or when the terminal regains focus, for a `git init` since.
+#[test]
+fn directories_outside_a_repository_are_looked_at_again_on_refresh() {
+    let mut world = open_world();
+    let effects = world
+        .editor
+        .open(vec![Location::local(path("/elsewhere/x.txt"))]);
+    world.settle(effects);
+    let discovers = |world: &World| {
+        world
+            .git
+            .iter()
+            .filter(|c| matches!(c, GitCommand::Discover { .. }))
+            .count()
+    };
+    assert_eq!(discovers(&world), 1);
+    world.answer_all(&status(&[("a.txt", modified())]));
+    world.keys("<C-l>");
+    assert_eq!(discovers(&world), 0, "not asked again at once");
+    let effects = world.editor.handle(Event::Terminal(
+        crate::core::event::TerminalEvent::FocusGained,
+    ));
+    world.settle(effects);
+    assert_eq!(discovers(&world), 1);
 }
