@@ -259,6 +259,18 @@ pub enum NamedAction {
     GitBlame,
     /// `git.diff`: compares the buffer with its index version, as `:Git diff` does.
     GitDiff,
+    /// `agent.toggle`: shows or hides the agent pane, as `:Agent toggle` does.
+    AgentToggle,
+    /// `agent.new`: starts a new agent session, as `:Agent new` does.
+    AgentNew,
+    /// `agent.add`: attaches the current buffer to the next prompt, as `:Agent add` does.
+    AgentAdd,
+    /// `agent.send`: sends the prompt, as `:Agent send` does.
+    AgentSend,
+    /// `agent.cancel`: cancels the agent's turn, as `:Agent cancel` does.
+    AgentCancel,
+    /// `agent.review`: reviews the agent's turn, as `:Agent review` does.
+    AgentReview,
 }
 
 impl NamedAction {
@@ -293,6 +305,12 @@ impl NamedAction {
         Self::GitHunkReset,
         Self::GitBlame,
         Self::GitDiff,
+        Self::AgentToggle,
+        Self::AgentNew,
+        Self::AgentAdd,
+        Self::AgentSend,
+        Self::AgentCancel,
+        Self::AgentReview,
     ];
 
     /// The name configuration uses for the action.
@@ -328,6 +346,12 @@ impl NamedAction {
             Self::GitHunkReset => "git.hunk_reset",
             Self::GitBlame => "git.blame",
             Self::GitDiff => "git.diff",
+            Self::AgentToggle => "agent.toggle",
+            Self::AgentNew => "agent.new",
+            Self::AgentAdd => "agent.add",
+            Self::AgentSend => "agent.send",
+            Self::AgentCancel => "agent.cancel",
+            Self::AgentReview => "agent.review",
         }
     }
 

@@ -68,8 +68,15 @@ pub enum BufferKind {
     /// The output of a background job (`:grep`, `:make`): unlisted, and not modifiable.
     Job,
     /// A version of a file that diff mode compares a buffer with (`:Git diff`, the recovery
-    /// prompt's differences, `:Trust`'s changes): unlisted, and not modifiable.
+    /// prompt's differences, `:Trust`'s changes, an agent's turn under review): unlisted, and
+    /// not modifiable.
     DiffBase,
+    /// The transcript of an agent session (design §16.4): unlisted, and not modifiable.
+    AgentTranscript,
+    /// The prompt of an agent session (design §16.4): unlisted and without a file, edited
+    /// like any buffer; its text is never "modified", so that it never keeps vied from
+    /// quitting.
+    AgentPrompt,
 }
 
 /// A character encoding of a file (design §5.6).
@@ -441,6 +448,27 @@ impl Buffer {
         self.revision = self.revision.next();
     }
 
+    /// Replaces the text of a buffer that [`Buffer::set_listing`] made from byte `from` to
+    /// its end with `text`, without undo history: the end of an agent's transcript, rendered
+    /// again. A `from` past the end, or inside a character, replaces the whole text.
+    pub(crate) fn replace_listing_end(&mut self, from: usize, text: &str) {
+        let from = crate::core::text::ByteIdx::new(from);
+        if !self.text.is_char_boundary(from) || self.text.truncate(from).is_err() {
+            self.text = Text::new();
+        }
+        self.text.push_str(text);
+        self.revision = self.revision.next();
+    }
+
+    /// Makes the buffer the prompt of an agent session, named `name`: unlisted, without a
+    /// file, and modifiable.
+    pub(crate) fn set_agent_prompt(&mut self, name: &str) {
+        self.kind = BufferKind::AgentPrompt;
+        self.tree_name = Some(name.to_string());
+        self.listed = false;
+        self.load = LoadState::NoFile;
+    }
+
     /// Renames a buffer that [`Buffer::set_listing`] made.
     pub(crate) fn set_listing_name(&mut self, name: &str) {
         self.tree_name = Some(name.to_string());
@@ -552,6 +580,9 @@ impl Buffer {
     /// change (`file_ff_differs()`).
     #[must_use]
     pub fn is_modified(&self) -> bool {
+        if self.kind == BufferKind::AgentPrompt {
+            return false;
+        }
         self.undo.is_modified() || self.format_changed()
     }
 

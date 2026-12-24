@@ -269,7 +269,8 @@ impl Editor {
             | PromptPurpose::BackwardsRange { .. }
             | PromptPurpose::TreeDelete { .. }
             | PromptPurpose::Trust { .. }
-            | PromptPurpose::LspMessage { .. } => {}
+            | PromptPurpose::LspMessage { .. }
+            | PromptPurpose::Agent(_) => {}
         }
     }
 

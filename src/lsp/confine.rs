@@ -13,8 +13,9 @@ use crate::core::location::EnvPath;
 use crate::core::lsp::uri::uri_to_path;
 use crate::env::EnvHandle;
 
-/// Directories inside a project that no workspace edit may touch.
-const PROTECTED: &[&[u8]] = &[b".git", b".vied", b".devcontainer"];
+/// Directories inside a project that no workspace edit may touch: their files run code (Git
+/// hooks, vied's project configuration, the development container's definition).
+pub(crate) const PROTECTED: &[&[u8]] = &[b".git", b".vied", b".devcontainer"];
 
 /// The documents an edit touches, or why it is rejected before any path is looked at. Both
 /// `changes` and `documentChanges` are checked, although the editor applies only the second
@@ -43,7 +44,7 @@ fn documents(edit: &WorkspaceEdit) -> Result<Vec<&Uri>, String> {
 }
 
 /// Returns the part of `path` under `root`, or `None` if it is not under it.
-fn under<'a>(root: &EnvPath, path: &'a EnvPath) -> Option<&'a [u8]> {
+pub(crate) fn under<'a>(root: &EnvPath, path: &'a EnvPath) -> Option<&'a [u8]> {
     let rest = path.as_bytes().strip_prefix(root.as_bytes())?;
     if root.as_bytes().ends_with(b"/") {
         return Some(rest);
@@ -62,14 +63,22 @@ fn check(root: &EnvPath, path: &EnvPath) -> Result<(), String> {
     let Some(rest) = under(root, path) else {
         return Err(format!("{path} is outside the project {root}"));
     };
-    if rest.split(|&b| b == b'/').any(|component| {
-        PROTECTED
-            .iter()
-            .any(|protected| component.eq_ignore_ascii_case(protected))
-    }) {
+    if protected_dir(rest).is_some() {
         return Err(format!("{path} is in a protected directory of the project"));
     }
     Ok(())
+}
+
+/// The protected directory a path relative to a project root lies in, if any, as named in
+/// [`PROTECTED`]. Names are compared without regard to ASCII case, because on a
+/// case-insensitive file system `.GIT` is `.git`.
+pub(crate) fn protected_dir(relative: &[u8]) -> Option<&'static [u8]> {
+    relative.split(|&b| b == b'/').find_map(|component| {
+        PROTECTED
+            .iter()
+            .copied()
+            .find(|protected| component.eq_ignore_ascii_case(protected))
+    })
 }
 
 /// Checks that `edit` touches only files of the project at `root`.

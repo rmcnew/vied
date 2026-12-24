@@ -116,6 +116,39 @@ fn git_busy(command: crate::core::git::GitCommand) -> Option<crate::core::git::G
     })
 }
 
+/// What the core learns when an agent command cannot be queued (design §4.7): a start or a
+/// prompt fails, a request of the agent's is answered with an error, so that the agent does
+/// not wait for it; the others are dropped.
+fn agent_busy(
+    command: crate::core::agent::protocol::AgentCommand,
+) -> Option<crate::core::agent::protocol::AgentEvent> {
+    use crate::core::agent::protocol::{AgentCommand, AgentEvent};
+    const BUSY: &str = "the agent service is busy";
+    match command {
+        AgentCommand::Start { session, .. } | AgentCommand::Authenticate { session, .. } => {
+            Some(AgentEvent::StartFailed {
+                session,
+                error: BUSY.into(),
+            })
+        }
+        AgentCommand::Prompt { session, turn, .. } => Some(AgentEvent::TurnEnded {
+            session,
+            turn,
+            result: Err(BUSY.into()),
+        }),
+        AgentCommand::Reply { session, .. }
+        | AgentCommand::ReadFile { session, .. }
+        | AgentCommand::RunTerminal { session, .. }
+        | AgentCommand::SetMode { session, .. } => Some(AgentEvent::Notice {
+            session,
+            text: BUSY.into(),
+        }),
+        AgentCommand::Cancel { .. } | AgentCommand::Stop { .. } | AgentCommand::ReadLog { .. } => {
+            None
+        }
+    }
+}
+
 /// What the core learns when an LSP command cannot be queued (design §4.7): a document
 /// change makes the document go whole with its next change, a request fails as busy, and a
 /// start fails; the others are dropped.
@@ -237,6 +270,8 @@ pub struct Dispatcher {
     picker: Option<std_mpsc::SyncSender<PickerRequest>>,
     /// The LSP service.
     lsp: Option<crate::lsp::LspService>,
+    /// The ACP service.
+    acp: Option<crate::acp::AcpService>,
     /// The remote service.
     remote: Option<super::remote::RemoteService>,
     /// The state file, for writes before exit (trust decisions).
@@ -268,6 +303,7 @@ impl Dispatcher {
             background: None,
             picker: None,
             lsp: None,
+            acp: None,
             remote: None,
             state: None,
             state_write: None,
@@ -458,6 +494,13 @@ impl Dispatcher {
     #[must_use]
     pub fn with_lsp(mut self, lsp: crate::lsp::LspService) -> Self {
         self.lsp = Some(lsp);
+        self
+    }
+
+    /// Sends agent commands to the ACP service.
+    #[must_use]
+    pub fn with_acp(mut self, acp: crate::acp::AcpService) -> Self {
+        self.acp = Some(acp);
         self
     }
 
@@ -966,6 +1009,18 @@ impl Dispatcher {
                     && let Some(event) = lsp_busy(*command)
                 {
                     feedback.push(Event::Service(ServiceMessage::Lsp(Box::new(event))));
+                }
+                None
+            }
+            Effect::Agent(command) => {
+                let refused = match &self.acp {
+                    Some(acp) => acp.send(*command).err(),
+                    None => Some(command),
+                };
+                if let Some(command) = refused
+                    && let Some(event) = agent_busy(*command)
+                {
+                    feedback.push(Event::Service(ServiceMessage::Agent(Box::new(event))));
                 }
                 None
             }

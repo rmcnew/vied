@@ -28,7 +28,12 @@ or Docker) as if they were local, through names such as `ssh://build-01/~/notes.
 with a remote working directory (`:cd ssh://build-01/srv/app`, `:Remote ssh`, `:Container
 attach`, or `:Container up` for a Dev Container), shell commands, `:grep`, `:make`, Git, and
 language servers run there, and it asks for SSH passwords and passphrases on its command line.
-The rest of the planned features are described in the
+It hosts AI coding agents that speak the Agent Client Protocol, such as Claude
+(`claude-agent-acp`) and Google Antigravity (`agy acp`), in a pane beside your files
+(`:Agent`, `<Leader>aa`): the agent runs in the project, wherever the project is, reads your
+buffers with their unsaved changes, and writes files and runs commands only when you allow it;
+each turn's changes are saved, can be reviewed in diff mode, and can be rejected
+(`:help agent`). The rest of the planned features are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
@@ -144,8 +149,8 @@ than four times `[files] max_file_size_mib` is reported instead of read.
   file that cannot be read instead of running its command in an empty buffer.
 - vied has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree,
   `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker, and
-  `<Leader>hp`, `<Leader>hr`, `<Leader>hb`, and `<Leader>hd` for Git. A mapping of the same
-  keys replaces them.
+  `<Leader>hp`, `<Leader>hr`, `<Leader>hb`, and `<Leader>hd` for Git, and `<Leader>aa`,
+  `<Leader>an`, and `<Leader>ac` for the agent pane. A mapping of the same keys replaces them.
 - Diff mode compares with the histogram algorithm by default ('diffopt' has
   `algorithm:histogram`); Vim's default is Myers. The patience and minimal algorithms,
   `linematch:`, and `inline:word` are not available.

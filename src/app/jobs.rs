@@ -443,6 +443,9 @@ fn shell_command(job: &ShellJob) -> CommandSpec {
     if let Some(cwd) = &job.cwd {
         spec = spec.current_dir(cwd.clone());
     }
+    for (key, value) in &job.environment {
+        spec = spec.env(key, value);
+    }
     spec
 }
 
@@ -816,6 +819,7 @@ mod tests {
                 input: input.map(str::to_string),
                 limit,
             },
+            environment: Vec::new(),
         }
     }
 

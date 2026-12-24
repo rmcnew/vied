@@ -171,7 +171,7 @@ document; they stand unless changed during review. Items still needing a decisio
 | D11 | Plugins | None in 1.0; internal seams kept | Decided |
 | D12 | SSH transport | System OpenSSH through the `openssh` crate, file I/O over SFTP | Decided |
 | D13 | Devcontainers | Attach to running containers; start them with the `devcontainer` CLI | Decided |
-| D14 | AI agents | ACP client only; agents supply models, auth, and tools | Decided |
+| D14 | AI agents | ACP client only; agents supply models, auth, and tools; the protocol's types from `agent-client-protocol-schema`, carried by vied's own JSON-RPC transport with limits on every message | Decided (transport: M8) |
 | D15 | Git scope | Status, change signs, hunks, current-line blame | Decided |
 | D16 | File browser | Tree sidebar plus fuzzy finder | Decided |
 | D17 | Extra Vim features in 1.0 | Quickfix/`:grep`/`:make`; persistent state | Decided |
@@ -181,7 +181,7 @@ document; they stand unless changed during review. Items still needing a decisio
 | D21 | Fuzzy matching | `nucleo` | Decided (M3) |
 | D22 | Diff algorithm | `imara-diff` (histogram by default, a deviation from Vim's `myers`) | Decided (M6) |
 | D23 | Clipboard | `arboard`, with OSC 52 for remote terminal sessions | Decided |
-| D24 | Where agents run | In the same environment as the project | Proposed |
+| D24 | Where agents run | In the same environment as the project, with the project root as working directory | Decided (M8) |
 | D25 | Agent edits | Applied to the buffer and saved to disk once permitted; rejecting a turn restores buffer and disk from the pre-turn snapshot | Decided |
 | D26 | Crash recovery | Per-buffer snapshot plus append-only edit journal, outside the edited file's directory | Decided |
 | D27 | Option defaults | Vim semantics with modernized defaults (as Neovim chose), including `mouse=nvi` | Proposed (`mouse=nvi` decided) |
@@ -1982,19 +1982,36 @@ or tab; `<C-q>` sends all results to the quickfix list.
 ### 16.1 Model
 
 `vied` is an ACP client (D14). It speaks the stable ACP protocol version 1 over JSON-RPC on the
-agent's stdin and stdout, using the official Rust SDK, the `agent-client-protocol` crate
-(Apache-2.0). Agents bring their own models, authentication, and tools; vied provides the
-user interface, file access (including unsaved buffer contents), terminals, and permission
-prompts.
+agent's stdin and stdout: one message per line, with the protocol's types from the
+`agent-client-protocol-schema` crate (Apache-2.0, without its `schemars` feature), the schema
+of the official Rust SDK. The messages travel over vied's own JSON-RPC code (`crate::lsp`'s
+messages, [§11.2](#112-transport-and-types)) with a size limit on each line
+(`message_limit_mib`, 64 MiB by default; a longer line stops the agent), bounded queues, and
+timeouts on every request but `session/prompt`. M8's spike found that the SDK itself, the
+`agent-client-protocol` crate, reads lines without a size limit and queues messages in
+unbounded channels, the two problems that ruled out `async-lsp` in M5 (D19). Agents bring their
+own models, authentication, and tools; vied provides the user interface, file access
+(including unsaved buffer contents), terminals, and permission prompts.
+
+The `acp` service (`src/acp/`) owns the agents' processes and their connections; the core
+sends it `AgentCommand`s and gets `AgentEvent`s back (`core::agent::protocol`), including the
+agent's requests, which the core answers. Every path an agent sends is resolved by the service
+through the environment, following symbolic links, and classified as inside the project,
+outside it, or in a protected directory (G20) before the core sees the request.
 
 **Presets** (each can be overridden or extended in configuration):
 
 | Agent | Command | Requirements | Authentication |
 |-------|---------|--------------|----------------|
-| Google Antigravity | `agy acp` | Antigravity CLI | Google account; sign in once with `agy` or `agy acp --login` |
+| Google Antigravity | `agy acp` | Antigravity CLI | Google account; sign in once with `agy` |
 | Claude (Anthropic) | `claude-agent-acp` | npm package `@agentclientprotocol/claude-agent-acp`, Node.js 22 or newer | Handled by the adapter (for example, an Anthropic API key) |
 
 Any other ACP agent can be added with `[agents.<name>]` in configuration.
+
+Antigravity's terms for third-party clients were checked on 2026-12-24 ([§26](#26-risks)):
+section 6 permits wrapping the unmodified agent "with a third-party user interface (e.g., via
+agent client protocol)", and forbids using Antigravity's OAuth tokens directly in third-party
+software, which vied never does: `agy` signs itself in.
 
 ### 16.2 Where agents run
 
@@ -2003,55 +2020,82 @@ host, or inside the container, launched through `Environment::spawn` with the pr
 its working directory. This matters because agents also use their own tools (searching,
 reading files, running programs) in the directory they are given; an agent running locally
 against a remote project would see the wrong file system. As a consequence, the agent and its
-credentials must be available in that environment (see [§27](#27-open-questions)).
+credentials must be available in that environment (Q2): agents are installed and signed in
+wherever they run. vied forwards none of its own environment variables to an agent in another
+environment; `[agents.<name>] environment` sets variables for an agent, as
+`[language_servers.<name>] environment` does for a server. The project root is the working
+directory of the tab page where `:Agent new` runs.
 
 ### 16.3 Protocol usage
 
 | ACP message | vied behavior |
 |-------------|---------------|
 | `initialize` | Advertise client capabilities: `fs.readTextFile`, `fs.writeTextFile`, `terminal`. |
-| `authenticate` | When the agent requires it, offer the agent's authentication methods; methods that need a browser or terminal run with the TUI suspended. |
+| `authenticate` | When `session/new` fails with "authentication required", offer the agent's methods. An ordinary method is sent with `authenticate`; a terminal method (ACP's `terminal-auth`) runs the agent's program with its arguments and environment with the terminal handed over, like a shell command, and the session is then opened again without `authenticate`. |
 | `session/new` | Working directory is the project root in the agent's environment. |
 | `session/load`, `session/resume` | Used when the agent advertises support, to continue earlier sessions. |
-| `session/prompt` | Text plus context attachments as resource links or embedded resources. |
+| `session/prompt` | Text plus context attachments: a file's or a selection's text, from its buffer, as an embedded resource when the agent supports them (`promptCapabilities.embeddedContext`) and otherwise as text in a code block, after its URI; diagnostics as text. |
 | `session/update` | Render message chunks, thoughts, plans, tool calls and their updates, diffs, available commands, and mode changes. |
-| `session/request_permission` | Show the agent's options (allow once, allow always, reject) in a prompt in the pane. |
+| `session/request_permission` | Show the agent's options (allow once, allow always, reject) as a one-key prompt. Allowing an edit also allows the turn's writes in the project; allowing a command allows the turn's commands. |
 | `session/cancel` | Sent by `<C-c>` in the pane or `:Agent cancel`. |
 | `session/set_mode` | `:Agent mode {mode}` when the agent offers modes. |
 | `fs/read_text_file` | Serve the buffer's current text (including unsaved changes) if the file is open; otherwise read through the environment. Honors `line` and `limit`. |
-| `fs/write_text_file` | Apply to the buffer and save to disk once permitted ([§16.5](#165-reviewing-agent-changes)). |
+| `fs/write_text_file` | Apply to the buffer and save to disk once permitted ([§16.5](#165-reviewing-agent-changes)). Refused outside a turn. |
 | `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` | Run the command in the project environment from an argument vector, stream output into the pane, enforce the output byte limit. Requires confirmation unless allowed for the session. After the command exits, vied checks project buffers for external changes (`checktime`). |
 
 ### 16.4 Pane layout and interaction
 
 ```text
-┌ Agent: claude ── session 2 ── mode: default ── ● working ┐
-│ ## You                                                   │
-│ Explain why parse_count fails on "0".                    │
-│ ## claude                                                │
-│ The precondition count > 0 is violated...                │
-│ ▸ Read src/grammar.rs                       completed    │
-│ ▸ Edit src/grammar.rs           3 changes  [review: gr]  │
-│ ▸ Run: cargo test grammar       awaiting permission      │
-│   [a] allow once  [A] always  [r] reject                 │
-├──────────────────────────────────────────────────────────┤
-│ Context: src/grammar.rs:10-42 (selection)                │
-│ > Now add a regression test._                            │
-└──────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────┐
+│ ## You (1)                                                 │
+│ Explain why parse_count fails on "0".                      │
+│                                                            │
+│ ## Agent                                                   │
+│ The precondition count > 0 is violated...                  │
+│                                                            │
+│ ▸ Read src/grammar.rs  [completed]                         │
+│                                                            │
+│ ▸ Edit src/grammar.rs  [completed]                         │
+│   diff /p/src/grammar.rs  +3 -1                            │
+│ claude #2 [default]: ● waiting for you                     │ ← transcript's status line
+├────────────────────────────────────────────────────────────┤
+│ Now add a regression test._                                │
+│                                                            │
+│ Context: src/grammar.rs:10-42                              │ ← prompt's status line
+└────────────────────────────────────────────────────────────┘
+Agent claude (session 2) wants to run cargo test grammar in /p
+[R]efuse, (A)llow once, (S)ession:
 ```
 
 - The pane is a right-hand panel with a **transcript** (a read-only buffer: Vim motions,
-  search, and yank all work) and a **prompt** (an editable buffer with full Vim editing).
+  search, and yank all work) and a **prompt** (an editable buffer with full Vim editing). The
+  panel is two fifths of the screen wide, from 30 to 80 columns; the prompt is 6 lines high.
+  Both are ordinary windows of the tab page, so window commands work in them; their buffers
+  are unlisted and have no file, and the prompt never counts as modified.
+- The **header** is the transcript window's status line: the agent, the session's number, the
+  agent's mode, and the state (`starting`, `signing in`, `ready`, `● working`,
+  `● waiting for you`, `failed`, `ended`). The prompt window's status line shows the context
+  attached to the next prompt, or `Prompt (<CR> sends)`.
 - `<CR>` in Normal mode in the prompt (or `:Agent send`) sends; Insert-mode `<CR>` inserts a
-  newline.
+  newline. Sending empties the prompt as one undoable change. `<C-c>` in Normal mode in either
+  buffer cancels the turn.
 - **Context:** `:Agent add` attaches the current buffer; `:'<,'>Agent add` attaches a
-  selection; `:Agent add diagnostics` attaches the buffer's diagnostics. Attachments appear
-  above the prompt and are sent as resources.
-- **Sessions:** `:Agent new [agent]`, `:Agent sessions` (picker), `:Agent cancel`,
-  `:Agent stop`. Several agents can run; the pane shows one session at a time.
-- **Rendering:** a Markdown subset (headings, emphasis, lists, block quotes, code blocks with
-  syntax highlighting), tool call cards with status, and plan checklists. All agent text is
-  sanitized: control characters are shown visibly, never sent to the terminal.
+  selection; `:Agent add diagnostics` attaches the buffer's diagnostics. Attachments are
+  listed in the prompt's status line and in the transcript under the prompt they went with.
+- **Sessions:** `:Agent new [agent]`, `:Agent sessions` (picker), `:Agent show`,
+  `:Agent cancel`, `:Agent stop`, `:Agent restart`, `:Agent log`. Several agents can run; the
+  pane shows one session at a time. Sessions end when vied exits.
+- **Questions:** permission requests, writes and reads that need confirmation, commands, sign-in
+  methods, and the review at the end of a turn are vied's one-key prompts (Vim's
+  `confirm()`), in the message area, the safe answer first. They wait until vied is in Normal
+  mode with no keys pending, and come one at a time, so keys typed for something else never
+  answer them.
+- **Rendering:** a Markdown buffer that tree-sitter highlights (headings, emphasis, lists,
+  block quotes, code blocks with syntax highlighting), tool call cards with status, files, and
+  diff summaries, plan checklists, and command output in code blocks. After each event, only
+  the entries that changed are rendered again, from the first of them to the end. All agent
+  text is sanitized: control characters are shown visibly, never sent to the terminal; titles
+  stay on one line, and code blocks an entry leaves open are closed.
 
 ### 16.5 Reviewing agent changes
 
@@ -2083,9 +2127,11 @@ sequenceDiagram
 ```
 
 - **Permission.** A write is accepted when the user granted permission for an edit in the
-  current turn (`session/request_permission`). Otherwise vied asks before writing, showing the
-  file and a summary of the change. Per-agent configuration can allow writes for a whole
-  session.
+  current turn (`session/request_permission`), or for writes in the session. Otherwise vied
+  asks before writing, showing the file and a summary of the change (lines added and removed).
+  Per-agent configuration (`allow_writes`) can allow writes for a whole session. No permission
+  covers a write outside the project or to `.git/`, `.vied/`, or `.devcontainer/` (G20): each
+  asks, naming the risk. Writes outside a turn are refused.
 - **Clean start.** When the user sends a prompt while project buffers have unsaved changes, vied
   offers to save them first. An agent write to a file that still has unsaved user changes,
   from before or during the turn, asks which version to keep, so an agent's save never writes
@@ -2094,13 +2140,18 @@ sequenceDiagram
   content before the turn, or that the file did not exist.
 - **Write path.** Each write becomes one transaction in the file's buffer (loading the file as
   a buffer if needed), tagged with the agent turn, and the buffer is then saved atomically
-  ([§5.6](#56-loading-and-saving-files)).
-- **Review.** `gr` on a turn in the transcript, or `:Agent review`, opens diff mode comparing
-  each pre-turn snapshot with the current buffer; `do` and `dp` move individual hunks.
+  ([§5.6](#56-loading-and-saving-files)), in the file's own format and line endings, without
+  format-on-save. The agent hears that the write succeeded once the file is saved, or why it
+  failed. Agent saves wait in a queue of their own, so they never overlap the user's writes.
+- **Review.** `gr` on a turn in the transcript, or `:Agent review`, opens a tab page per file
+  in diff mode, comparing each pre-turn snapshot (a scratch buffer, `[before turn N] {file}`)
+  with the current buffer; `do` and `dp` move individual hunks.
 - **Accept and reject.** Accepting drops the snapshots. Rejecting restores every file the
   agent wrote in that turn, in the buffer and on disk, as one undo step per file, and deletes
-  files the agent created. With `review = "always"` (the default), vied asks for a decision when
-  the turn ends; with `review = "on-demand"`, changes stay until the user reviews them.
+  files the agent created. A file that changed since the agent's last write in the turn asks
+  first; a file whose restore fails keeps its snapshot, so the reject can be retried. With
+  `review = "always"` (the default), vied asks for a decision when the turn ends; with
+  `review = "on-demand"`, changes stay until the user reviews them.
 - **Limits.** Rejecting covers only writes made through ACP. Files changed by commands the
   agent ran (formatters, code generators) or by the agent's own tools are picked up by
   `checktime` when the command exits but are not part of the snapshot; Git shows those
@@ -2108,10 +2159,17 @@ sequenceDiagram
 
 ### 16.6 Failure handling
 
-- Missing agent program: a message names the command and how to install it.
+- Missing agent program: a message names the command and how to install it (the presets'
+  hints).
 - Protocol version mismatch: reported with both versions.
 - Agent process exit: the session is marked ended, its stderr tail is shown, and
-  `:Agent restart` starts a new process (and loads the session if the agent supports it).
+  `:Agent restart` starts a new process (and loads or resumes the session if the agent supports
+  it, else starts a new one and says so). The agent's stderr is kept in a ring buffer of
+  256 KiB for `:Agent log`.
+- Limits: a line longer than `message_limit_mib` stops the agent; invalid messages are logged
+  and skipped; requests other than `session/prompt` time out after `request_timeout_ms`, and
+  `authenticate` after 10 minutes, since it may wait for the user in a browser. Questions whose
+  request is gone (the agent stopped or cancelled the turn) are dropped.
 - Hung requests: cancellable from the pane; vied never blocks the editor waiting for an agent.
 
 ---
@@ -2179,7 +2237,7 @@ trust the project.
 | `[syntax]` | Highlighting limits: file size, line length, parse time ([§9.3](#93-safeguards)) |
 | `[statusline]` | The status line's `left` and `right` components ([§8.3](#83-status-line-tab-line-messages)) |
 | `[language_servers.<name>]` | `command`, `args`, `environment`, `initialization_options`, `settings`, `root_markers`, `message_limit_mib`, `request_timeout_ms`; `language_servers` and `format_on_save` go in `[languages.<name>]` |
-| `[agents.<name>]` | Command, arguments, environment variables, review policy |
+| `[agents.<name>]` | `command`, `args`, `environment`, `review` (`"always"` or `"on-demand"`), `confirm_commands`, `allow_writes`, `message_limit_mib`, `request_timeout_ms`, `output_limit_mib`; a preset is changed field by field; user configuration only, since an agent's command runs with the user's credentials |
 | `[git]` | Enable signs, blame display |
 | `[grep]`, `[make]` | The program (`program`, which sets `grepprg` or `makeprg`), the error formats in order (`error_formats`), formats of the user's own (`[[make.custom_formats]]`: `name`, `pattern`, optional `continuation`), and the output limit (`output_limit_mib`) ([§15](#15-quickfix-grep-and-make)) |
 | `[search]` | Total search-cache memory (`cache_limit`), look-ahead for matches that span lines (`lookahead`) |
@@ -2393,12 +2451,13 @@ vied/
 │   │   ├── tree.rs        # the file tree's model
 │   │   ├── picker.rs      # the picker's state, items, and previews
 │   │   ├── quickfix/
+│   │   ├── agent/         # agent configuration, messages, the transcript (pure)
 │   │   └── diff/
 │   ├── env/               # Environment trait, local, ssh, container
 │   ├── files/             # decode, encode, save, recovery, the tree's file operations
 │   ├── lsp/
 │   ├── git/
-│   ├── acp/
+│   ├── acp/               # the ACP service: agent processes, path checks, terminals
 │   ├── jobs/
 │   ├── picker/            # the picker service: nucleo, sources, previews
 │   ├── persist/
@@ -2435,7 +2494,7 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 | grammar crates: `tree-sitter-bash`, `-c`, `-containerfile`, `-cpp`, `-css`, `-diff`, `-gitcommit`, `-go`, `-html`, `-java`, `-javascript`, `-json`, `-lua`, `-make`, `-md`, `-python`, `-rust`, `-toml-ng`, `-typescript`, `-yaml` | various | MIT; WTFPL for `tree-sitter-gitcommit` | Language grammars, each behind a `lang-*` feature | Approved (D8) for the languages in [§9.2](#92-tree-sitter-integration); others need approval |
 | `openssh` | 0.11.x | MIT / Apache-2.0 | SSH via system OpenSSH | Approved (D12) |
 | `openssh-sftp-client` | 0.15.x | MIT | SFTP file operations | Approved (D12) |
-| `agent-client-protocol` | 5.x | Apache-2.0 | ACP client | Approved (D14) |
+| `agent-client-protocol-schema` (no default features) | 1.26.x | Apache-2.0 | ACP's types, carried by vied's own JSON-RPC transport; brings `derive_more`, `indexmap`, `serde_with`, `strum`, and `anyhow` (used only inside it), and turns on `serde_json`'s `preserve_order` | Approved (D14, M8, in place of the `agent-client-protocol` SDK) |
 | `serde`, `toml` | 1.x | MIT / Apache-2.0 | Configuration | Approved (D10) |
 | `crossterm` (feature `event-stream`) | same as ratatui | MIT | Async terminal input | Approved (B1) |
 | `lsp-types` | 0.97.x | MIT | LSP types | Approved (B5) |
@@ -2505,8 +2564,8 @@ The hex editing mode (D33) follows in a 1.x release.
 | Searching requires contiguous text (fancy-regex has no rope input) | Memory for one extra copy of each recently searched buffer; the first search in a large buffer copies the text (about 60 ms for 100 MiB) | Cache kept current in place and capped in total size (D41); viewport-only `hlsearch` ([§7.4](#74-search)); revisit if a chunked regex input becomes available. |
 | tree-sitter grammar crates lag behind tree-sitter releases | Some languages unavailable | Pin tree-sitter to the version most grammars support; vendor grammars when needed. |
 | Agents bypass ACP file access and use their own tools | Agents may read stale disk contents or write files directly | Run agents in the project environment (D24); document that agent-side tools act on disk; review buffer changes; prefer agents that use client file access. |
-| Antigravity terms of service for third-party clients | Preset may be disallowed | Confirm terms before shipping the preset; presets are configuration and can be changed without code changes. |
-| ACP is evolving | API changes in the SDK | Use stable protocol v1 only; isolate ACP in the `acp` module; pin SDK versions. |
+| Antigravity terms of service for third-party clients | Preset may be disallowed | Terms checked on 2026-12-24: they permit ACP clients ([§16.1](#161-model)); presets are configuration and can be changed without code changes. |
+| ACP is evolving | Changes in the protocol's types | Use stable protocol v1 only; isolate ACP in the `acp` module; pin the schema crate's version in `Cargo.lock`; unknown session updates are skipped. |
 | SSH interactive authentication | Hosts needing passwords or 2FA unusable at first | Key/agent authentication first; askpass support (open question). |
 | Remote non-UTF-8 file names | Some remote files cannot be opened | Clear error; revisit with a byte-based remote path type if needed. |
 | Clipboard over SSH (OSC 52) not supported by every terminal, and size-limited | Copy to the local clipboard fails | Size cap with a message ([§6.5](#65-registers-and-clipboard)); registers still work; document supported terminals. |
@@ -2522,12 +2581,10 @@ The hex editing mode (D33) follows in a 1.x release.
 
 | # | Question | Proposed answer |
 |---|----------|-----------------|
-| Q2 | How do agents get credentials on SSH hosts and in containers? | Document that agents must be installed and signed in within that environment; consider forwarding `ANTHROPIC_API_KEY`-style variables only when configured per agent. |
 | Q5 | Which format for undo files: JSON or a compact binary format? | Start with versioned JSON behind a magic number and format version, so a later switch to a compact or compressed format (needs a dependency) keeps users' history. |
 | Q6 | Which other option defaults should differ from Vim's (D27)? | The table in [§6.7](#67-options); `mouse=nvi` is decided; confirm `undofile` on. |
 | Q10 | Should LSP snippets be expanded with tab stops? | Plain-text insertion in 1.0; snippet navigation in 1.x. |
 | Q11 | Should Vim's `:source` run files of ex commands? | Deferred; configuration covers startup needs. |
-| Q12 | Is requiring Node.js 22 or newer for the Claude preset acceptable? | Yes: the official Claude ACP adapter is an npm package. A native Anthropic Messages API client was considered and not chosen (D14). |
 | Q13 | Is the default persistence skip list right? | As listed in [§18](#18-persistent-state); extend it with paths found during the self-hosting checkpoint. |
 | Q14 | Which journal sync interval and compaction limits? | `fsync` after 1 second of idle time; compact at 1 MiB of journal or 10,000 records. Kept after the M1 benchmarks: an `fsync` costs about 4 ms, a compaction snapshot of a 10,000-line buffer about 1 ms (of 1,000,000 lines, about 90 ms, on the writer thread), and replaying 10,000 records about 70 ms. |
 
@@ -2544,6 +2601,13 @@ The hex editing mode (D33) follows in a 1.x release.
 |---|------------|
 | Q7 | The grammar set of [§9.2](#92-tree-sitter-integration), with `tree-sitter-containerfile` for Dockerfiles; no runtime grammar loading in 1.x. |
 | Q9 | A single crate: the grammars' build time does not call for a workspace ([§24.1](#241-source-layout)). |
+
+**Resolved in M8 (2026-12-24)**
+
+| # | Resolution |
+|---|------------|
+| Q2 | Agents are installed and signed in in the environment where they run; vied forwards no environment variables of its own to them, and `[agents.<name>] environment` sets variables for an agent ([§16.2](#162-where-agents-run)). |
+| Q12 | The Claude preset requires Node.js 22 or newer: the official Claude ACP adapter is an npm package. A native Anthropic Messages API client was considered and not chosen (D14). |
 
 ---
 
@@ -2630,6 +2694,11 @@ command = "claude-agent-acp"
 review = "always"          # or "on-demand"; edits are saved to disk either way
 confirm_commands = true
 
+[agents.mine]               # any other ACP agent
+command = "my-agent"
+args = ["--acp"]
+environment = { MY_AGENT_TOKEN = "..." }
+
 [grep]
 program = "rg --vimgrep --smart-case"
 
@@ -2683,3 +2752,4 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-23 | M6 implementation. Decided D18 (in trusted projects only) and D22 (histogram by default); recorded diff groups, filler lines, collapsed regions, the background comparison, and the refused 'diffopt' items ([§13](#13-diff-mode)); the Git service's environment, limits, watching, and polling, the signs, blame, and `[git]` ([§12.3](#123-implementation)); "Show differences" in the recovery prompt (§5.7) and the `:Trust` diff (§17.1). |
 | 2026-12-24 | M7 implementation. Resolved Q1 (the askpass helper, hardened as G23) and Q3 (the names as proposed, with `//` for a root directory `~`), and recorded the remote naming, the working directory as a location, command lines that wait for a connection, and the registry's factory, states, and idle disconnect ([§10.1](#101-the-environment-abstraction)); the SSH master vied starts itself, control sockets, the POSIX process wrapper, and backups beside remote files ([§10.3](#103-ssh-environment)); container users, the shell-less mode, and `openat` host paths (G22, [§10.4](#104-devcontainer-environment)); `[remote]` and `[container]` ([§17.2](#172-structure)). The integration tests start their own `sshd` instead of an SSH server container. |
 | 2026-12-24 | M7 review. Bind mounts are verified before their host paths are used, and host writes need the container's user to be vied's ([§10.4](#104-devcontainer-environment)); `:Container up` needs a trusted folder; startup waits for the connections its names need; connections whose files are shown stay open ([§10.1](#101-the-environment-abstraction)). |
+| 2026-12-24 | M8 implementation. Decided D14's transport (`agent-client-protocol-schema` with vied's own JSON-RPC transport, after the spike found the SDK without message limits and bounded queues) and D24, resolved Q2 and Q12, and recorded the check of Antigravity's terms ([§16.1](#161-model), [§16.2](#162-where-agents-run), [§26](#26-risks)); the service and the core's messages, sign-in through a terminal, and prompts with context ([§16.3](#163-protocol-usage)); the pane as two windows with the header in the transcript's status line and questions as one-key prompts ([§16.4](#164-pane-layout-and-interaction)); write permissions, saves, review tab pages, and retried rejects ([§16.5](#165-reviewing-agent-changes)); limits and timeouts ([§16.6](#166-failure-handling)); the keys of `[agents.<name>]` ([§17.2](#172-structure)). |

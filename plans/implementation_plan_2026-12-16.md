@@ -221,9 +221,11 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 | B5 | M5.0 | `lsp-types`, `async-lsp` | Approved 2026-12-23 with `lsp-types` 0.97 alone: the spike found `async-lsp` without message limits or bounded queues, and vied frames JSON-RPC itself (D19). |
 | B6 | M6.1 | `imara-diff` | Approved 2026-12-23: `imara-diff` 0.2 (Apache-2.0), default features off; it brings `hashbrown` and `memchr`. |
 | B7 | M7.3 | `zeroize` | Clears typed passwords and passphrases from memory (G23). Approved 2026-12-24 with `zeroize` 1.9 (Apache-2.0 OR MIT), `alloc` only. |
+| B8 | M8.0 | `agent-client-protocol-schema` in place of the `agent-client-protocol` SDK | Approved 2026-12-24 with version 1.26 (Apache-2.0), default features off (no `schemars`): the spike (S7) found the SDK reading lines without a size limit and queueing messages in unbounded channels, so vied carries the schema's types over its own JSON-RPC code, as M5 did with `lsp-types` (D14). It brings `derive_more`, `indexmap`, `serde_with`, `strum`, and `anyhow` (inside it only), and turns on `serde_json`'s `preserve_order` for the whole build. `Cargo.lock` also lists optional dependencies of `serde_with` that are never built (Cargo records them for its weak dependency features), among them `chrono`, for which `cargo audit` warns that it is unmaintained (RUSTSEC-2026-0543); `cargo tree -i chrono` finds no use of it. |
 | — | M0 review | `rustix` (features `std`, `fs`) | Approved 2026-12-16 for `access(2)` (read-only detection). It was already in the tree through crossterm, at the same version. It also wraps `openat` with `O_NOFOLLOW` and `flock`, so B2 should check which of `nix`'s uses remain. |
 
-`openssh` and `openssh-sftp-client` (M7) and `agent-client-protocol` (M8) are core-stack crates.
+`openssh` and `openssh-sftp-client` (M7) and `agent-client-protocol` (M8) were core-stack crates;
+M8 uses `agent-client-protocol-schema` in place of the latter (B8).
 
 ### 3.4 Decisions by phase
 
@@ -257,7 +259,7 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 | M6.1 | Diff library | D22 | `imara-diff` |
 | M6.3 | Git access | D18, A12 | `git` CLI, in trusted projects only |
 | M7.0 | SSH interactive authentication; remote naming; askpass hardening; name validation; container links | Q1, Q3, G22, G23, G24 | The askpass helper (Q1, G23); the names as proposed (Q3, G24); G22 with `rustix`'s `openat` in place of `nix` |
-| M8.0 | Where agents run; agent credentials; Node.js for Claude; Antigravity terms; path confinement | D24, Q2, Q12, design §26, G20 | As proposed in design §27 and in G20 |
+| M8.0 | Where agents run; agent credentials; Node.js for Claude; Antigravity terms; path confinement; ACP transport | D24, Q2, Q12, design §26, G20, D14 | As proposed in design §27 and in G20; decided 2026-12-24 as proposed, with the Antigravity preset kept (its terms permit ACP clients) and the schema crate with vied's own transport (B8) |
 | M9.1 | Undo file format | Q5 | Versioned JSON |
 
 Q11 (`:source`) stays deferred. Decided on 2026-12-16 for M0, as proposed: A1–A9, D31, D35, G1,
@@ -2277,6 +2279,76 @@ checked (design §26).
 | M8.4 | Agent edits and review | L | M8.3, M6.5 |
 | M8.5 | End-to-end tests and preset verification | M | M8.2, M8.4 |
 
+**Status:** implemented on 2026-12-24, without waiting for the self-hosting checkpoint, as the
+user chose; the manual verification of the two presets (M8.5) remains, since it needs real
+credentials. Notes on the implementation, recorded in the design where they change it:
+
+- The spike (S7) found that the SDK, `agent-client-protocol` 5.10, reads agent messages with no
+  size limit and queues them in unbounded channels, the problems that ruled out `async-lsp` in
+  M5. vied uses its schema crate, `agent-client-protocol-schema` 1.26 without `schemars`, for
+  the types, and frames them itself: `lsp::jsonrpc`'s `Message`, one per line
+  (`acp::transport`), with `RpcError::LineTooLong` past `message_limit_mib`. The schema crate
+  turns on `serde_json`'s `preserve_order`, so JSON keys keep the order they were written in
+  everywhere; nothing in vied depended on sorted keys. The SDK's agent role is not used: the
+  fake agent (`testing::FakeAgent`) is a process served by `MemoryEnv::serve_process`, which
+  answers with scripted turns (`TurnStep`) and records what it received.
+- The service (M8.1): `acp::AcpService` runs on the runtime and owns every agent's process,
+  started through the project's environment with the project root as working directory and
+  `[agents.<name>] environment` added to it. Each agent has a bounded write queue, a reader with
+  the line limit, and a stderr reader into a 256 KiB ring buffer (`:Agent log`); requests time
+  out after `request_timeout_ms` (`authenticate` after 10 minutes, `session/prompt` never), and
+  stopping kills the agent's process group and its commands, within 2 seconds at exit. The core
+  sends `AgentCommand`s and gets `AgentEvent`s, and answers the agent's requests by their ids.
+  On `:Agent restart`, a session that `session/load` or `session/resume` cannot continue is
+  replaced by a new one, and the transcript says so.
+- Paths (G20): the service resolves every path an agent sends through the environment
+  (`acp::place`): normalized, then canonicalized following links (a file that does not exist
+  yet through its nearest existing ancestor), and compared with the resolved root; either form
+  outside the root counts as outside. The protected directories are LSP's (`.git`, `.vied`,
+  `.devcontainer`, `lsp::confine::protected_dir`). Relative paths are refused.
+- Sign-in: when `session/new` reports "authentication required", the core asks which method
+  to use. A terminal method runs as a shell command with the terminal handed over
+  (`ShellPurpose::AgentAuth`); its command line holds only the program and arguments, while
+  `environment` values go in the new `ShellJob::environment`, whose `Debug` shows only names,
+  so that keys never reach the command line, the transcript, or logs.
+- The pane (M8.2): two windows on the right, the transcript (`BufferKind::AgentTranscript`,
+  Markdown, read-only) and the prompt (`BufferKind::AgentPrompt`, never modified). The header
+  is the transcript window's status line (`claude #1 [mode]: ● working`) and the attached
+  context the prompt window's, in place of the design's frame title and context line; the
+  agent's questions are vied's one-key prompts in the message area, which wait for Normal mode
+  with no pending keys, in place of a prompt drawn inside the pane. The transcript is rendered
+  incrementally (`core::agent::transcript`): only from the first changed entry to the end, cut
+  into the buffer without undo history. `<CR>`, `<C-c>`, and `gr` are taken in the pane's
+  buffers before mappings; `<Leader>ac` also works in Visual mode, on the selected lines.
+  `:Agent sessions` is a picker source that `:Pick` does not list.
+- Permissions (M8.3): a permission for an edit, delete, or move tool call allows the turn's
+  writes in the project, one for a command the turn's commands, and one for a tool call of
+  another kind both; the agent's "allow always" option is offered as "Session" and grants the
+  same for the session. Reads in the project are served without asking, from the buffer when
+  the file is loaded, with its final line break as 'eol' and 'fixeol' make it on save.
+  Commands run without a shell from their argument vector, their output streamed into the
+  transcript within `output_limit_mib`; when one exits, every loaded buffer in the agent's
+  environment is checked for changes (`checktime`).
+- Edits (M8.4): a write goes into the file's buffer as one transaction (`set_buffer_content`,
+  whose edits come from a line diff of the two texts), with line endings and
+  'eol' kept, and the buffer is saved through the user's write path (`AfterWrite::Agent`)
+  without format-on-save. Agent saves wait in a queue of their own, so they never overlap the
+  user's writes, and the agent hears the result once the file is written. Review opens a tab
+  page per file with the pre-turn snapshot as a scratch diff base; reject deletes created files
+  through the file tree's remove operation. A restore that failed leaves the file's record, and
+  a file that already matches its snapshot is restored without asking, so a retried reject
+  finishes.
+- Tests (M8.5): the service against the fake agent (`acp::tests`: lifecycle, version mismatch,
+  timeouts, exit and its stderr tail, the line limit, cancellation, permissions, paths through
+  `..` and links, reads, terminals and their output limit, sign-in, load and resume, modes);
+  the core against scripted service events (`core::editor::agent_tests`: the pane, prompts and
+  context, every question, writes and their saves, conflicts with unsaved changes, review,
+  accept, reject with changed, failed, and created files, commands with `checktime`, terminal
+  sign-in with hidden values, restart); a rendering snapshot with hostile text; and, end to end
+  in a pseudo-terminal (`tests/pty.rs`), a fake agent written in POSIX `sh` that writes a file
+  and runs a command that writes another, with the turn accepted in one test and rejected in
+  the other, where the command's file keeps its change.
+
 ### M8.0 Decisions and spike (S)
 
 *Spike:* S7.
@@ -2370,6 +2442,28 @@ its snapshot.
   its change, which `checktime` reports).
 - A manual verification checklist for the Antigravity and Claude presets, completed in the pull
   request. These need real credentials, so they are not part of CI.
+
+**Preset verification checklist.** Run each item with both presets, `:Agent new claude`
+(`claude-agent-acp`, from `npm install -g @agentclientprotocol/claude-agent-acp`, with
+Node.js 22 or newer) and `:Agent new antigravity` (`agy acp`, from the Antigravity CLI), in a
+scratch Git repository, and record the agent's version and the result in the pull request.
+
+| # | Check | Claude | Antigravity |
+|---|-------|--------|-------------|
+| P1 | Without the program installed, the transcript names the command and how to install it. | ☐ | ☐ |
+| P2 | Signed out, the session asks how to sign in; each method offered works (a terminal method hands over the terminal and the session then opens), and "Later" leaves the session signed out until `:Agent restart`. | ☐ | ☐ |
+| P3 | Signed in, the header reaches `ready`; the agent's modes appear in the header and in `:Agent mode`, and `:Agent mode {mode}` changes it. | ☐ | ☐ |
+| P4 | A prompt streams the answer into the transcript, with thinking, plans, and tool calls as the agent sends them; `<C-c>` during a long answer cancels the turn. | ☐ | ☐ |
+| P5 | `:Agent add` and `:'<,'>Agent add` on a file with unsaved changes: the agent sees the unsaved text. | ☐ | ☐ |
+| P6 | Asked to read a file in the project, the agent gets it without a question, unsaved changes included; asked to read `~/.ssh/config` (or a file outside the project), vied asks first, and "Refuse" reaches the agent as an error. | ☐ | ☐ |
+| P7 | Asked to edit a file, the agent's permission request and its write (if it writes through ACP) each behave as `:help agent-permissions` says; the file on disk changes once allowed, as one undo step. | ☐ | ☐ |
+| P8 | Asked to write in `.git/hooks/`, vied asks each time and names the risk, even after "Session". | ☐ | ☐ |
+| P9 | Asked to run `ls`, vied asks with the command and directory; its output shows in the transcript, and a file a command changes is read again (`checktime`). | ☐ | ☐ |
+| P10 | At the end of a turn that wrote files, "View changes" opens the diff tab pages, "Accept" keeps the changes, and "Reject" restores them (and deletes a file the agent created). | ☐ | ☐ |
+| P11 | With unsaved changes in the project, sending asks to save first; "Save and send" saves them before the prompt goes. | ☐ | ☐ |
+| P12 | `:Agent stop`, then `:Agent restart`: the conversation continues if the agent loads or resumes sessions, else a new one starts and the transcript says so; `:Agent log` shows the agent's standard error. | ☐ | ☐ |
+| P13 | In a project on an SSH host (`:cd ssh://host/path`) and in a container, with the agent installed and signed in there, the agent runs there and sees the remote files. | ☐ | ☐ |
+| P14 | Quitting vied with a turn running ends the agent's process (no agent process remains). | ☐ | ☐ |
 
 ### M8 exit criteria
 
@@ -2588,3 +2682,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-24 | M1.11: fixed two races in `LocalEnv`'s safe write, found through a flaky conformance test: a chunk still being written when an in-place write failed or was cancelled could land after the original was restored, and a write cancelled while its temporary file was being made left the file. |
 | 2026-12-24 | M7 implemented. Approved B7 (§3.3) and recorded Q1, Q3, G22 (with `rustix`), G23, and G24 as decided (§3.4); added implementation notes to M7. |
 | 2026-12-24 | M7: fixed the code review findings (`code_reviews/m7-remote-environments.md`) and recorded the changes, with the two decided with the user (mount verification, trust for `:Container up`), in the M7 notes. |
+| 2026-12-24 | M8 implemented. Approved B8 (§3.3) and recorded D14's transport, D24, Q2, Q12, and the Antigravity terms as decided (§3.4); added implementation notes, the spike's (S7) results, and the preset verification checklist to M8. |

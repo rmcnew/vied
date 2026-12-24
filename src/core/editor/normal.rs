@@ -35,6 +35,10 @@ impl Editor {
             self.list_key(key);
             return;
         }
+        if self.agent_takes_key(key) {
+            self.agent_key(key);
+            return;
+        }
         let context = ParseContext {
             visual: self.visual_kind(),
             recording: self.recording.is_some(),

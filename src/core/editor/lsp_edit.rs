@@ -969,6 +969,10 @@ impl Editor {
             }
             self.format_write = None;
         }
+        // An agent's file is written as the agent wrote it (design §16.5).
+        if spec.then == super::files::AfterWrite::Agent {
+            return false;
+        }
         let whole = spec.lines.is_none_or(|(first, last)| {
             first == LineIdx::ZERO
                 && self

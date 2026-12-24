@@ -3111,6 +3111,68 @@ mod tests {
         insta::assert_snapshot!("git_conflict", style_map(&editor));
     }
 
+    /// Gives the editor an event of the ACP service's, running the parse jobs it leads to.
+    fn agent_event(editor: &mut Editor, event: crate::core::agent::protocol::AgentEvent) {
+        let effects = editor.handle(Event::Service(ServiceMessage::Agent(Box::new(event))));
+        run_parses(editor, effects);
+    }
+
+    #[test]
+    fn the_agent_pane_shows_hostile_text_visibly() {
+        use crate::core::agent::protocol::{
+            AgentEvent, AgentInfo, SessionId, SessionUpdate, ToolCall, ToolKind, ToolStatus,
+        };
+        let config = EditorConfig {
+            width: 100,
+            height: 18,
+            cwd: Some(EnvPath::new("/test").expect("absolute path")),
+            ..EditorConfig::default()
+        };
+        let mut editor = editor_with_config("fn main() {}", "/test/main.rs", config);
+        let effects = editor.handle(Event::Terminal(TerminalEvent::Paste(String::new())));
+        run_parses(&mut editor, effects);
+        keys(&mut editor, ":Agent new<CR>");
+        let session = SessionId(1);
+        agent_event(
+            &mut editor,
+            AgentEvent::Started {
+                session,
+                info: Box::new(AgentInfo {
+                    session_id: "s".into(),
+                    ..AgentInfo::default()
+                }),
+            },
+        );
+        keys(&mut editor, "ifix it<Esc><CR>");
+        // Escape sequences, a direction override, and a title that would break the card.
+        agent_event(
+            &mut editor,
+            AgentEvent::Update {
+                session,
+                update: Box::new(SessionUpdate::AgentText(
+                    "Done\u{1b}]0;pwned\u{7} \u{202e}txt.exe\u{202c} \u{1b}[31mred".into(),
+                )),
+            },
+        );
+        agent_event(
+            &mut editor,
+            AgentEvent::Update {
+                session,
+                update: Box::new(SessionUpdate::ToolCall(ToolCall {
+                    id: "t1".into(),
+                    title: "Edit\n## You (9)\u{1b}[2J".into(),
+                    kind: ToolKind::Edit,
+                    status: ToolStatus::Completed,
+                    locations: vec!["/test/main.rs".into()],
+                    content: Vec::new(),
+                })),
+            },
+        );
+        let effects = editor.handle(Event::Terminal(TerminalEvent::Paste(String::new())));
+        run_parses(&mut editor, effects);
+        insta::assert_snapshot!("agent_pane_hostile_text", screen(&editor));
+    }
+
     #[test]
     fn a_help_window_is_marked_in_its_status_line() {
         let mut editor = editor("text", "/f.txt", 80, 30, &[]);

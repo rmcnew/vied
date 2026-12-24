@@ -101,27 +101,28 @@ shortcoming.
 ### 2.4 Project status
 
 The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
-commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), M5
-(language server protocol), M6 (Git and diff mode), and M7 (remote environments) of the
-[implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
-thin binary; the environment abstraction, file loading, and configuration; the terminal UI
-and the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the
-system clipboard), macros, marks, an undo tree, safe saves in any supported encoding,
-external-change detection, and crash recovery; ex commands with ranges, Perl-syntax search
-and substitute, `:set`, key mappings, windows, tab pages, the buffer list, shell commands and
-filters, `:help`, and command-line history kept between sessions; and tree-sitter syntax
-highlighting for twenty languages, themes, the status line and gutter, the mouse, the file
-tree, and the fuzzy finder (the picker); and quickfix and location lists, filled by `:grep`
-and `:make`, which run as background jobs and read their output with regex error formats;
-and a Language Server Protocol client over vied's own JSON-RPC transport, with project trust
-and project configuration; and Vim's diff mode, and Git integration through the `git`
-program (the status, change signs, hunks, blame, and conflicts) in trusted projects; and
-remote environments: SSH hosts through the system `ssh` (with an askpass helper for
-interactive authentication) and containers through the Podman or Docker CLI, with
-`ssh://` and `container://` names, `:Remote`, and `:Container`. Of the features above beyond
-Vim's core, the file browser, the fuzzy finder, LSP support, Git integration, devcontainer
-support, and remote editing over SSH are implemented; the others are planned. The core technology
-stack is decided (see
+commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), M5 (language
+server protocol), M6 (Git and diff mode), M7 (remote environments), and M8 (AI agent pane) of
+the [implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
+thin binary; the environment abstraction, file loading, and configuration; the terminal UI and
+the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the system
+clipboard), macros, marks, an undo tree, safe saves in any supported encoding, external-change
+detection, and crash recovery; ex commands with ranges, Perl-syntax search and substitute,
+`:set`, key mappings, windows, tab pages, the buffer list, shell commands and filters, `:help`,
+and command-line history kept between sessions; and tree-sitter syntax highlighting for twenty
+languages, themes, the status line and gutter, the mouse, the file tree, and the fuzzy finder
+(the picker); and quickfix and location lists, filled by `:grep` and `:make`, which run as
+background jobs and read their output with regex error formats; and a Language Server Protocol
+client over vied's own JSON-RPC transport, with project trust and project configuration; and
+Vim's diff mode, and Git integration through the `git` program (the status, change signs,
+hunks, blame, and conflicts) in trusted projects; and remote environments: SSH hosts through
+the system `ssh` (with an askpass helper for interactive authentication) and containers through
+the Podman or Docker CLI, with `ssh://` and `container://` names, `:Remote`, and `:Container`;
+and an AI agent pane, an Agent Client Protocol client whose agents run in the project's
+environment, with permissions, confined paths, commands, and reviewable, rejectable edits
+(`:Agent`). Of the features above beyond Vim's core, the file browser, the fuzzy finder, LSP
+support, Git integration, devcontainer support, remote editing over SSH, and the AI agent pane
+are implemented; the others are planned. The core technology stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
 first code that needs them is written.
 Consequences for agents:
@@ -165,7 +166,9 @@ The layout follows `rust-instructions.md` and design §24.1:
   `core/` (pure editor logic, including syntax highlighting in `core/syntax/` and the line
   diff in `core/diff/`), `ui/`, `env/`, `files/`, `config/`, `clipboard/`, `persist/`,
   `picker/`, `lsp/` (the LSP service: the JSON-RPC transport and the language servers'
-  processes), `git/` (the Git service, which runs `git`), and `app/`. SSH hosts and
+  processes), `git/` (the Git service, which runs `git`), `acp/` (the ACP service: the
+  agents' processes and connections, the paths they send, resolved and classified, and the
+  commands they run), and `app/`. SSH hosts and
   containers are environments in `env/` (`env/ssh.rs`, `env/container.rs`, with the shared
   POSIX wrapper in `env/posix.rs` and the bind-mount host paths in `env/hostpath.rs`); the
   registry that makes them on demand, the remote service, and the askpass helper's server
@@ -173,7 +176,9 @@ The layout follows `rust-instructions.md` and design §24.1:
   (connection states and messages) is `core/remote.rs`. The pure side of LSP
   (positions, document synchronization, diagnostics, server configuration, and the messages
   between core and service) is `core/lsp/`, and project trust is `core/trust.rs`; likewise the
-  pure side of Git (the parsers of `git`'s output and the messages) is `core/git/`. Workers
+  pure side of Git (the parsers of `git`'s output and the messages) is `core/git/`, and the
+  pure side of the agent pane (agent configuration, the messages, and the transcript) is
+  `core/agent/`, with the pane itself in `core/editor/agent.rs` and `agent_edit.rs`. Workers
   that run pure core code in the background, such as the syntax worker (`app/syntax.rs`) and
   the diff worker (`app/diff.rs`), live in `app/`.
   Modules are created when first needed.
@@ -530,10 +535,10 @@ contract-guarded public interface. Create them as they are needed, not in advanc
   `src/core/` uses `tokio`, `ratatui`, `crossterm`, `std::fs`, `std::process`, `std::net`,
   `std::env`, `std::time::Instant`, `std::time::SystemTime`, `crate::ui`, `crate::app`, or a
   service module; if `src/ui/` uses a service module or `crate::app`; or if a service module
-  (`env`, `files`, `config`, `clipboard`, `persist`, `picker`, `lsp`, `git`, `testing`) uses `crate::ui`,
-  `crate::app`, `ratatui`, or `crossterm`. The core reads time only through `core::clock::Clock`. Plain
-  data that both layers need, such as `EnvId`, `EnvPath`, and `Location`, lives in the core
-  (`core::location`).
+  (`env`, `files`, `config`, `clipboard`, `persist`, `picker`, `lsp`, `git`, `acp`, `testing`)
+  uses `crate::ui`, `crate::app`, `ratatui`, or `crossterm`. The core reads time only through
+  `core::clock::Clock`. Plain data that both layers need, such as `EnvId`, `EnvPath`, and
+  `Location`, lives in the core (`core::location`).
 
 ### 8.3 Core technology stack
 
@@ -551,12 +556,12 @@ them without a strong reason.
 | Syntax highlighting | [`tree-sitter`](https://docs.rs/tree-sitter) (0.27.x) plus per-language grammar crates | Grammars are compiled in, each behind a `lang-*` Cargo feature (the default `lang-all` enables them all); loading grammars at runtime would need `unsafe` ([§6.3](#63-unsafe-code)). Grammar crates for the languages listed in design §9.2 may be added; others need approval, and updates are reviewed ([§16](#16-git-commits-and-pull-requests)). Queries come from the grammar crates. Parse in the syntax worker (`app::syntax`); the core runs highlight queries for a frame within a match limit and a time budget. Design: §9 |
 | Configuration | [`serde`](https://docs.rs/serde) (1.x) with [`toml`](https://docs.rs/toml) (1.x) | TOML files only; reject unknown keys (`deny_unknown_fields`) and report errors with file, line, and key path. Design: §17 |
 | SSH | [`openssh`](https://docs.rs/openssh) (0.11.x) with [`openssh-sftp-client`](https://docs.rs/openssh-sftp-client) (0.15.x) | Uses the system `ssh` with native multiplexing (`native-mux` only); vied starts the master itself with `StrictHostKeyChecking=yes`, because the crate's launcher always sets `BatchMode=yes`, and attaches with `Session::resume_mux`; file I/O over SFTP. Build remote commands with `arg` (shell-escaped), never `raw_arg` with untrusted text; values reach remote shells as positional parameters (`env/posix.rs`). `openssh-mux-client` is held at 0.17.9 in `Cargo.lock`, whose `typed-builder` builds with Rust 1.97. Design: §10.3 |
-| AI agents | [`agent-client-protocol`](https://docs.rs/agent-client-protocol) (5.x) | `vied` is an ACP client only, on stable protocol v1. Agents run in the project's environment. Design: §16 |
+| AI agents | [`agent-client-protocol-schema`](https://docs.rs/agent-client-protocol-schema) (1.26.x) | `vied` is an ACP client only, on stable protocol v1. Built with `default-features = false` (no `schemars`). The schema crate gives the protocol's types; vied carries them over its own JSON-RPC code (`crate::lsp::jsonrpc`, one message per line, `crate::acp::transport`) with a size limit on every message and bounded queues, because the SDK (`agent-client-protocol`) has neither (D14). It turns on `serde_json`'s `preserve_order` for the whole build, so JSON keys keep the order they were written in. Agents run in the project's environment, with the project root as working directory. Design: §16 |
 
 "Design" refers to the sections of
 [`designs/initial_design_2026-12-13.md`](designs/initial_design_2026-12-13.md).
 
-Licenses: MIT or MIT/Apache-2.0 for most crates, Apache-2.0 for `agent-client-protocol`,
+Licenses: MIT or MIT/Apache-2.0 for most crates, Apache-2.0 for `agent-client-protocol-schema`,
 MPL-2.0 for `contracts`, and the WTFPL for `tree-sitter-gitcommit`; all are compatible with
 AGPL-3.0. Versions listed are those current
 when the decision was made; use the version in `Cargo.lock` once the crate is added.
@@ -833,8 +838,9 @@ AI providers. Treat every boundary as hostile.
   of a sample file (`syntax_<language>`).
 - **Test fakes** (`MemoryEnv`, scripted processes, served processes
   (`MemoryEnv::serve_process`, a handler connected to the process's pipes), the fake
-  language server `FakeServer`, which keeps its own copy of each document, and later a fake
-  ACP agent) live in [`src/testing/`](src/testing/), compiled for the crate's own tests and
+  language server `FakeServer`, which keeps its own copy of each document, and the fake ACP
+  agent `FakeAgent`, a served process that plays scripted turns (`TurnStep`) and records what
+  it received) live in [`src/testing/`](src/testing/), compiled for the crate's own tests and
   with the non-default `test-util` feature, and hidden from the documentation. Because
   `--all-features` builds them as library code, they follow the production rules (no `unwrap`
   or `expect`) and use only the library's own dependencies; helpers that need a
@@ -890,15 +896,18 @@ AI providers. Treat every boundary as hostile.
   with the real file service over `MemoryEnv`: writes, reloads, and changes made by others. It
   also runs the picker service, with scripted `rg` processes for the files and grep sources.
 - **End-to-end tests** in [`tests/pty.rs`](tests/pty.rs) run the real binary in a
-  pseudo-terminal (`portable-pty`) with a temporary home and XDG directories. They check what
-  is on screen through the harness's screen model, because ratatui writes only the cells that
+  pseudo-terminal (`portable-pty`) with a temporary home and XDG directories. They check what is
+  on screen through the harness's screen model, because ratatui writes only the cells that
   change. Test-only hooks in the binary, such as `:DebugPanic`, exist only with the `test-util`
-  feature and run only when `VIED_TEST_HOOKS=1` is set. The harness also sets
-  `XDG_RUNTIME_DIR`, because test files under the system's temporary directory are on the
-  persistence skip list. A test can give vied a `PATH` of its own (`Vied::start_with_path`),
-  so that the fallback for a program that is not installed (`grep` for `rg`) runs on every
-  machine, not only on those without the program. Crash-recovery tests kill vied (SIGKILL, SIGTERM, SIGHUP), restart it
-  on the same home, and recover; they wait for the recovery data by replaying it with
+  feature and run only when `VIED_TEST_HOOKS=1` is set. The harness also sets `XDG_RUNTIME_DIR`,
+  because test files under the system's temporary directory are on the persistence skip list. A
+  test can give vied a `PATH` of its own (`Vied::start_with_path`), so that the fallback for a
+  program that is not installed (`grep` for `rg`) runs on every machine, not only on those
+  without the program. The agent pane's tests run a fake ACP agent written in POSIX `sh`, set as
+  `[agents.fake]` in the test's configuration, which reads vied's messages one line at a time
+  and finds their ids with `sed` (JSON keys keep the order they were written in, so `"jsonrpc"`
+  comes first). Crash-recovery tests kill vied (SIGKILL, SIGTERM, SIGHUP), restart it on the
+  same home, and recover; they wait for the recovery data by replaying it with
   `vied::persist::format`. Esc goes to the terminal alone, because Esc followed by a key in the
   same read is decoded as Alt and that key.
 - **No process-global state in tests.** Code reads environment variables through an injected

@@ -13,6 +13,7 @@
 //! `[search]`, `[shell]`, `[log]`, `[languages.<name>]`, `[syntax]`, `[theme]`, and
 //! `[statusline]`.
 
+mod agents;
 mod lsp;
 mod presentation;
 mod project;
@@ -155,6 +156,8 @@ pub struct Config {
     pub git: GitSettings,
     /// Remote environments and containers (`[remote]`, `[container]`).
     pub remote: RemoteConfig,
+    /// The AI agents: the presets and `[agents.<name>]` (design §16.1).
+    pub agents: crate::core::agent::config::AgentsConfig,
 }
 
 /// How vied uses remote environments and containers (`[remote]`, `[container]`, design §10).
@@ -203,6 +206,7 @@ impl Default for Config {
             lsp: LspConfig::default(),
             git: GitSettings::default(),
             remote: RemoteConfig::default(),
+            agents: crate::core::agent::config::AgentsConfig::default(),
         }
     }
 }
@@ -479,6 +483,7 @@ struct ContainerOnly {
 
 /// The sections and keys this version understands.
 const KNOWN_KEYS: &[&str] = &[
+    "agents",
     "container",
     "editor",
     "files",
@@ -896,6 +901,10 @@ pub(super) fn parse_unmerged(text: &str, file: &str) -> (Config, Vec<ConfigError
         })
         .collect();
     config.lsp = LspConfig::new(&servers, &languages);
+    if top.contains_key("agents") {
+        let agents = agents::parse_agents(text, &invalid, &mut errors);
+        config.agents = crate::core::agent::config::AgentsConfig::new(&agents);
+    }
 
     if top.contains_key("log") {
         match toml::from_str::<LogOnly>(text) {

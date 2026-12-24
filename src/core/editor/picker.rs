@@ -93,9 +93,10 @@ impl Editor {
             }
             // The server's answers fill these; workspace symbols are asked for again as the
             // query changes.
-            PickerSource::Symbols | PickerSource::Outline | PickerSource::CodeActions => {
-                PickerFeed::Items(Vec::new())
-            }
+            PickerSource::Symbols
+            | PickerSource::Outline
+            | PickerSource::CodeActions
+            | PickerSource::AgentSessions => PickerFeed::Items(Vec::new()),
         };
         self.close_picker();
         self.next_picker = self.next_picker.wrapping_add(1);
@@ -299,7 +300,8 @@ impl Editor {
                     PickTarget::Command(_)
                     | PickTarget::Action(_)
                     | PickTarget::Help(_)
-                    | PickTarget::CodeAction(_) => {
+                    | PickTarget::CodeAction(_)
+                    | PickTarget::AgentSession(_) => {
                         return None;
                     }
                 };
@@ -511,7 +513,8 @@ impl Editor {
             PickTarget::Command(_)
             | PickTarget::Action(_)
             | PickTarget::Help(_)
-            | PickTarget::CodeAction(_) => Preview {
+            | PickTarget::CodeAction(_)
+            | PickTarget::AgentSession(_) => Preview {
                 id,
                 ..Preview::default()
             },
@@ -631,6 +634,7 @@ impl Editor {
                 let _ = self.help(&tag);
             }
             PickTarget::CodeAction(index) => self.code_action_picked(index),
+            PickTarget::AgentSession(id) => self.agent_session_picked(id),
         }
         self.redraw = true;
     }

@@ -478,6 +478,10 @@ impl Editor {
             CommandId::Git => self.ex_git(&call.command.args),
             CommandId::Remote => self.ex_remote(&call.command.args),
             CommandId::Container => self.ex_container(&call.command.args),
+            CommandId::Agent => {
+                let lines = (call.addr_count > 0).then(|| (call.first(), call.last()));
+                self.ex_agent(&call.command.args, lines);
+            }
             CommandId::Recover => {
                 if let Ok(file) = self.ex_file_arg(&call) {
                     self.recover_command(bang, file.as_deref());

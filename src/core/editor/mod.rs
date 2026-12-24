@@ -10,6 +10,8 @@
 //! reads files and asks about changes made by others, and `recovery` journals edits and
 //! offers recovery data.
 
+mod agent;
+mod agent_edit;
 mod buflist;
 mod cmdcomplete;
 mod cmdedit;
@@ -57,6 +59,8 @@ mod visual;
 mod wincmd;
 mod windows;
 
+#[cfg(test)]
+mod agent_tests;
 #[cfg(test)]
 mod lsp_tests;
 #[cfg(test)]
@@ -263,6 +267,8 @@ pub struct EditorConfig {
     /// How often visible remote files are checked for changes made by others (`[remote]
     /// poll_interval_seconds`, design §10.3).
     pub remote_poll: std::time::Duration,
+    /// The agents `:Agent new` starts (`[agents.<name>]`, design §16.2).
+    pub agents: crate::core::agent::config::AgentsConfig,
 }
 
 impl Default for EditorConfig {
@@ -292,6 +298,7 @@ impl Default for EditorConfig {
             lsp: crate::core::lsp::config::LspConfig::default(),
             git: crate::core::git::GitSettings::default(),
             remote_poll: remote::DEFAULT_REMOTE_POLL,
+            agents: crate::core::agent::config::AgentsConfig::default(),
         }
     }
 }
@@ -558,6 +565,8 @@ pub struct Editor {
     quickfix_config: QuickfixConfig,
     /// The picker whose results `<C-q>` asked for, and the title of their list.
     picker_export: Option<(u64, String)>,
+    /// The agent sessions, their pane, and the questions of agents (design §16).
+    agents: agent::AgentState,
 }
 
 impl Editor {
@@ -706,6 +715,7 @@ impl Editor {
             input_serial: 0,
             quickfix_config: config.quickfix,
             picker_export: None,
+            agents: agent::AgentState::new(config.agents),
         };
         editor.define_default_mappings();
         editor.define_config_mappings(config.mappings);
@@ -934,6 +944,8 @@ impl Editor {
             self.collect_diff();
             self.collect_git();
             self.collect_shown_envs();
+            self.collect_agent();
+            self.next_agent_question();
         }
         self.collect_journal();
         self.collect_syntax();
@@ -1525,6 +1537,7 @@ impl Editor {
             | ServiceMessage::FileTouched { .. }
             | ServiceMessage::RecoveryFound { .. }
             | ServiceMessage::TreeOperationDone { .. }
+            | ServiceMessage::Agent(_)
                 if self.clipboard_wait.is_some() =>
             {
                 self.deferred.push(message);
@@ -1544,6 +1557,7 @@ impl Editor {
                     Err(failure) => self.load_failed(buffer, &failure),
                 }
                 self.lsp_edit_buffer_read(buffer);
+                self.agent_buffer_read(buffer);
                 if let Some((_, commands)) = self.startup_commands.take_if(|(b, _)| *b == buffer) {
                     self.run_commands(commands);
                 }
@@ -1594,6 +1608,7 @@ impl Editor {
             ServiceMessage::DirectoryListed { id, entries } => self.directory_listed(id, entries),
             ServiceMessage::TreeListed { location, result } => self.tree_listed(&location, result),
             ServiceMessage::TreeOperationDone { operation, result } => {
+                self.agent_tree_operation_done(&operation, &result);
                 self.tree_operation_done(&operation, result);
             }
             ServiceMessage::DirectoryChanged { location } => self.tree_directory_changed(location),
@@ -1628,6 +1643,7 @@ impl Editor {
             }
             ServiceMessage::Lsp(event) => self.lsp_event(*event),
             ServiceMessage::Remote(event) => self.remote_event(*event),
+            ServiceMessage::Agent(event) => self.agent_event(*event),
             ServiceMessage::ProjectConfigFound(found) => {
                 self.project_config_found(found.map(|f| *f))
             }

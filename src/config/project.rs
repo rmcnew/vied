@@ -4,7 +4,7 @@
 //!
 //! A project's file cannot set what would weaken vied's protections (design G21): the
 //! persistence skip list (`[persist]`), the log level (`[log]`), the container engine and
-//! `devcontainer` path (`[container]`), or the shell (`shell` and the other `shell` options of
+//! `devcontainer` path (`[container]`), the AI agents (`[agents]`), or the shell (`shell` and the other `shell` options of
 //! `[editor]`). Settings that apply only when vied starts (`[files]`, `[git]`, `[remote]`,
 //! `[search]`, `[shell]`) are not read from it either. Such keys are reported and ignored. Before the user decides,
 //! the trust prompt lists every command the file configures, and every mapping, since the keys
@@ -24,6 +24,10 @@ use crate::env::{EnvErrorKind, EnvHandle, EnvPath};
 
 /// The sections a project's file may not set, with why.
 const RESTRICTED_SECTIONS: &[(&str, &str)] = &[
+    (
+        "agents",
+        "an agent's command runs with the user's credentials",
+    ),
     (
         "persist",
         "the persistence skip list protects private files",
