@@ -465,7 +465,7 @@ impl Editor {
         };
         let decisions: Vec<Option<bool>> = roots
             .iter()
-            .map(|found| self.trust_of(location.env, &found.root))
+            .map(|found| self.trust_of(location.env.clone(), &found.root))
             .collect();
         let state = self.lsp.buffers.entry(buffer).or_default();
         state.unattached.clear();
@@ -483,7 +483,7 @@ impl Editor {
                 continue;
             }
             let key = ServerKey {
-                env: location.env,
+                env: location.env.clone(),
                 name: found.server.clone(),
                 root: found.root.clone(),
             };
@@ -545,7 +545,7 @@ impl Editor {
             self.lsp_attach(buffer, key);
         }
         for key in ask {
-            let root = (key.env, key.root.clone());
+            let root = (key.env.clone(), key.root.clone());
             self.lsp
                 .waiting
                 .entry(root.clone())

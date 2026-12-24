@@ -34,6 +34,12 @@ ignore = "0.4.35"
 lsp-types = "0.97.0"
 # Watching open local files for changes made by others (design §5.6).
 notify = "9.0.0"
+# SSH environments (design §10.3, D12, plan M7.2): the system `ssh` with native multiplexing.
+# vied starts the master connection itself, so that interactive authentication goes through
+# its askpass helper (design Q1), and attaches to it with `Session::resume_mux`.
+openssh = { version = "0.11.6", default-features = false, features = ["native-mux"] }
+# File access on SSH hosts over SFTP, through the same multiplexed connection (design §10.3).
+openssh-sftp-client = { version = "0.15.12", features = ["openssh"] }
 # Fuzzy matching for the picker, on its own small `rayon` pool (design D21, batch B4).
 nucleo = "0.5.0"
 ratatui = "0.30.2"
@@ -86,6 +92,8 @@ tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "std", "registry", "tracing-log"] }
 unicode-segmentation = "1.14.0"
 unicode-width = "0.2.3"
+# Clears typed passwords and passphrases from memory after use (plan M7.3, gap G23, batch B7).
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # Benchmarks (plan M1.13, B2); `benches/` only.
@@ -157,6 +165,14 @@ required-features = ["test-util"]
 
 [[test]]
 name = "file_changes"
+required-features = ["test-util"]
+
+[[test]]
+name = "remote"
+required-features = ["test-util"]
+
+[[test]]
+name = "remote_matrix"
 required-features = ["test-util"]
 
 [[test]]

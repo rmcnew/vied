@@ -24,7 +24,8 @@ left = ["mode", "file", "flags"]
 right = ["filetype", "position"]
 ```
 
-The components are `mode`, `env` (the environment of a file that is not local), `file`,
+The components are `mode`, `env` (the environment of a file that is not local, with its
+connection's state unless connected: `ssh://build-01 [disconnected]`, see [remote](#)), `file`,
 `flags`, `filetype`, `encoding`, `position`, `diagnostics` {#statusline-diagnostics} (the
 buffer's diagnostics from language servers, counted by severity: `E2 W1`, see
 [lsp-diagnostics](#)), `lsp` {#statusline-lsp} (in the current window, what a language

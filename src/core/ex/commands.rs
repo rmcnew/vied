@@ -286,6 +286,10 @@ pub enum CommandId {
     Trust,
     /// `:Git`.
     Git,
+    /// `:Remote`.
+    Remote,
+    /// `:Container`.
+    Container,
     /// `:DebugPanic`, a test-only hook that panics on purpose.
     #[cfg(feature = "test-util")]
     DebugPanic,
@@ -870,6 +874,8 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("Lsp", 3, C::Lsp, EXTRA | TRLBAR),
     CommandSpec::new("Trust", 5, C::Trust, EXTRA | TRLBAR),
     CommandSpec::new("Git", 3, C::Git, EXTRA | TRLBAR),
+    CommandSpec::new("Remote", 3, C::Remote, EXTRA | TRLBAR),
+    CommandSpec::new("Container", 4, C::Container, EXTRA | TRLBAR),
     // The commands of Vim's matchparen plugin (`:help matchparen`).
     CommandSpec::new("DoMatchParen", 3, C::MatchParen(true), TRLBAR),
     CommandSpec::new("NoMatchParen", 3, C::MatchParen(false), TRLBAR),

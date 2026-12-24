@@ -1,6 +1,7 @@
 //! The application: startup, the event loop, effect dispatch, and shutdown (design §4.3, §4.6).
 
 pub mod args;
+pub mod askpass;
 pub mod clock;
 pub mod crash;
 pub mod diff;
@@ -10,6 +11,7 @@ pub mod jobs;
 pub mod logging;
 pub mod paths;
 pub mod registry;
+pub mod remote;
 pub mod search;
 pub mod syntax;
 
@@ -33,9 +35,9 @@ use self::paths::{EnvLookup, PathsError, ProcessEnv};
 use self::registry::EnvRegistry;
 use crate::clipboard::{self, SystemClipboard};
 use crate::config::{self, Config};
-use crate::core::editor::{ClipboardAccess, Editor, EditorConfig};
+use crate::core::editor::{ClipboardAccess, Editor, EditorConfig, Startup, StartupFile};
 use crate::core::event::{ExitStatus, ServiceMessage, ShutdownReason};
-use crate::core::location::{EnvPath, Location, PathError};
+use crate::core::location::{EnvPath, Location, PathError, RemoteName, RemotePath};
 use crate::env::{EnvHandle, LocalEnv};
 use crate::files::{self, FileRequest};
 use crate::persist::{self, PersistConfig, RecoveryRegistry, SkipList, StateStore};
@@ -81,6 +83,15 @@ pub enum AppError {
     /// The command-line arguments are not usable.
     #[error(transparent)]
     Args(#[from] args::ArgsError),
+    /// A remote file name on the command line is not valid.
+    #[error("{name}: {source}")]
+    RemoteName {
+        /// The name, with control characters shown visibly.
+        name: String,
+        /// What is wrong with it.
+        #[source]
+        source: crate::core::location::NameError,
+    },
 }
 
 /// Simplifies an absolute file name as Vim does (`:help simplify()`): removes `.` components,
@@ -113,17 +124,42 @@ async fn is_real_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir())
 }
 
-async fn file_locations(files: &[&Path]) -> Result<Vec<Location>, AppError> {
+/// The files named on the command line, in order: local names made absolute, and remote
+/// names, which the editor locates once their environments have told their directories.
+async fn file_locations(files: &[&Path]) -> Result<Vec<StartupFile>, AppError> {
+    let mut found = Vec::with_capacity(files.len());
     if files.is_empty() {
-        return Ok(Vec::new());
+        return Ok(found);
     }
     let cwd = std::env::current_dir().map_err(AppError::CurrentDir)?;
-    let mut locations = Vec::with_capacity(files.len());
     for file in files {
-        let absolute = normalize(&cwd.join(file)).await;
-        locations.push(Location::local(EnvPath::from_local(&absolute)?));
+        // `ssh://` and `container://` names (design §10.1).
+        let remote = match file.to_str().map(RemoteName::parse) {
+            Some(Ok(name)) => name,
+            Some(Err(source)) => {
+                return Err(AppError::RemoteName {
+                    name: crate::core::text::make_visible(&file.to_string_lossy()).into_owned(),
+                    source,
+                });
+            }
+            None => None,
+        };
+        match remote {
+            Some(RemoteName {
+                env,
+                path: RemotePath::Absolute(path),
+            }) => found.push(StartupFile::Located(Location::new(env, path))),
+            // The home or default directory is known once the environment has connected.
+            Some(name) => found.push(StartupFile::Remote(name)),
+            None => {
+                let absolute = normalize(&cwd.join(file)).await;
+                found.push(StartupFile::Located(Location::local(EnvPath::from_local(
+                    &absolute,
+                )?)));
+            }
+        }
     }
-    Ok(locations)
+    Ok(found)
 }
 
 /// Handles the signals that stop vied, and SIGINT. While a program has the terminal
@@ -255,7 +291,8 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         startup_errors.push(warning);
     }
     let paths: Vec<&Path> = args.paths().collect();
-    let locations = file_locations(&paths).await?;
+    let files = file_locations(&paths).await?;
+    let remote = remote_setup(&dirs, &env, &config.remote).await;
     let test_hooks = cfg!(feature = "test-util")
         && env
             .var_os("VIED_TEST_HOOKS")
@@ -304,6 +341,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
             ..config.git
         },
         color_depth: color_depth(&env),
+        remote_poll: config.remote.poll_interval,
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
     let service_config = files::ServiceConfig {
@@ -336,6 +374,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     let state = (!args.clean).then(|| StateStore::new(&dirs.state));
     let services = Services {
         envs: registry,
+        remote,
         files: service_config,
         persist: persist_config,
         recovery,
@@ -346,7 +385,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
             .unwrap_or_default(),
     };
     let startup = Startup {
-        locations,
+        files,
         commands,
         arrangement,
         diff: args.diff,
@@ -551,6 +590,9 @@ fn color_depth(env: &impl EnvLookup) -> crate::core::theme::ColorDepth {
 /// The services the editor starts with.
 struct Services {
     envs: EnvRegistry,
+    /// How remote environments are reached, if a private directory for their sockets could
+    /// be made.
+    remote: Option<RemoteSetup>,
     files: files::ServiceConfig,
     persist: PersistConfig,
     recovery: RecoveryRegistry,
@@ -560,16 +602,6 @@ struct Services {
     path: Vec<EnvPath>,
 }
 
-/// What the editor shows first: the files of the command line, how to arrange them, and the
-/// `+{command}` arguments.
-struct Startup {
-    locations: Vec<Location>,
-    commands: Vec<String>,
-    arrangement: Option<(crate::core::editor::Arrangement, Option<usize>)>,
-    /// Start in diff mode (`-d`).
-    diff: bool,
-}
-
 async fn run_editor(
     terminal: &mut ratatui::DefaultTerminal,
     mut config: EditorConfig,
@@ -577,14 +609,9 @@ async fn run_editor(
     startup_errors: &[String],
     services: Services,
 ) -> ExitStatus {
-    let Startup {
-        locations,
-        commands,
-        arrangement,
-        diff,
-    } = startup;
     let Services {
         envs: registry,
+        remote,
         files: service_config,
         persist: persist_config,
         recovery,
@@ -626,14 +653,16 @@ async fn run_editor(
             "vied: crash recovery is off: the journal writer could not be started".to_string(),
         ]);
     }
-    let mut startup = editor.open(locations);
-    if let Some((arrangement, count)) = arrangement {
-        startup.extend(editor.arrange(arrangement, count));
-    }
-    if diff {
-        startup.extend(editor.diff_windows_of_tab());
-    }
-    startup.extend(editor.run_startup_commands(commands));
+    // The files in their order, even remote names that wait for a connection (review M7
+    // H-3).
+    let startup = editor.start(startup);
+
+    // Remote environments: the askpass server, the registry's factory, and the service.
+    let RemoteStarted {
+        registry,
+        service: remote_service,
+        tasks: remote_tasks,
+    } = start_remote(remote, registry, &service_tx, &cancel);
 
     let state_load = state
         .clone()
@@ -710,6 +739,9 @@ async fn run_editor(
     if let Some(store) = state.clone() {
         dispatcher = dispatcher.with_state(store);
     }
+    if let Some(service) = remote_service {
+        dispatcher = dispatcher.with_remote(service);
+    }
     if let Some(sender) = clipboard_tx {
         dispatcher = dispatcher.with_clipboard(sender);
     }
@@ -782,10 +814,150 @@ async fn run_editor(
     stop_task("syntax worker", syntax_task).await;
     stop_task("diff worker", diff_task).await;
     stop_task("git service", git_task).await;
+    for (name, task) in remote_tasks {
+        // The remote service closes the connections first, within its own time limit.
+        if tokio::time::timeout(REMOTE_SHUTDOWN, task).await.is_err() {
+            tracing::warn!("the {name} did not stop in time");
+        }
+    }
     if let Some(task) = state_load {
         stop_task("state load", task).await;
     }
     status
+}
+
+/// How long the remote service may take to close its connections when vied exits.
+const REMOTE_SHUTDOWN: Duration = Duration::from_secs(8);
+
+/// What the remote service needs, prepared before the terminal is taken.
+struct RemoteSetup {
+    settings: remote::RemoteSettings,
+    /// The askpass server's socket.
+    socket: PathBuf,
+}
+
+/// Finds a private directory for SSH control sockets and the askpass socket, short enough for
+/// the systems' socket-path limits: the runtime directory, the state directory's `run`, or
+/// else a directory of the user's own in the temporary directory.
+async fn remote_setup(
+    dirs: &paths::Dirs,
+    env: &impl EnvLookup,
+    config: &config::RemoteConfig,
+) -> Option<RemoteSetup> {
+    let uid = rustix::process::geteuid().as_raw();
+    let tmp = env
+        .var_os("TMPDIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    let candidates = dirs
+        .runtime
+        .iter()
+        .cloned()
+        .chain([dirs.state.join("run"), tmp.join(format!("vied-{uid}"))]);
+    let socket_name = format!("askpass-{}.sock", std::process::id());
+    for dir in candidates {
+        let control = dir.join("ssh");
+        // The longest control socket: `c-` and 16 hex digits.
+        let fits = control.as_os_str().len() + 19 <= crate::env::MAX_CONTROL_PATH
+            && dir.join(&socket_name).as_os_str().len() <= askpass::MAX_SOCKET_PATH;
+        if !fits
+            || paths::ensure_private_dir(&dir).await.is_err()
+            || paths::ensure_private_dir(&control).await.is_err()
+        {
+            continue;
+        }
+        let ssh = crate::env::SshOptions::new(control);
+        let settings = remote::RemoteSettings {
+            ssh,
+            container: crate::env::ContainerOptions {
+                engine: PathBuf::from(&config.engine),
+                ..crate::env::ContainerOptions::default()
+            },
+            devcontainer: PathBuf::from(&config.devcontainer),
+            idle_disconnect: config.idle_disconnect,
+            ssh_config: env
+                .var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".ssh").join("config")),
+        };
+        return Some(RemoteSetup {
+            settings,
+            socket: dir.join(socket_name),
+        });
+    }
+    tracing::warn!("no private directory for remote connections; they cannot be used");
+    None
+}
+
+/// What starting remote environments gives the event loop.
+struct RemoteStarted {
+    /// The registry, with the factory of remote environments if they can be used.
+    registry: EnvRegistry,
+    service: Option<remote::RemoteService>,
+    /// The tasks to wait for at exit.
+    tasks: Vec<(&'static str, JoinHandle<()>)>,
+}
+
+/// Starts the askpass server and the remote service, and gives the registry its factory.
+fn start_remote(
+    setup: Option<RemoteSetup>,
+    registry: EnvRegistry,
+    service_tx: &mpsc::Sender<ServiceMessage>,
+    cancel: &CancellationToken,
+) -> RemoteStarted {
+    let Some(RemoteSetup {
+        mut settings,
+        socket,
+    }) = setup
+    else {
+        return RemoteStarted {
+            registry,
+            service: None,
+            tasks: Vec::new(),
+        };
+    };
+    let mut tasks = Vec::new();
+    // `ssh` runs vied itself as its askpass helper.
+    let askpass = match std::env::current_exe() {
+        Ok(program) => match askpass::AskpassServer::start(
+            socket,
+            program,
+            service_tx.clone(),
+            cancel.child_token(),
+        ) {
+            Ok((server, task)) => {
+                tasks.push(("askpass server", task));
+                Some(server)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not start the askpass server");
+                None
+            }
+        },
+        Err(error) => {
+            tracing::warn!(%error, "vied's own program is not known; no askpass helper");
+            None
+        }
+    };
+    if let Some(server) = &askpass {
+        settings.ssh.askpass = Some(Arc::new(server.clone()));
+    }
+    let statuses = mpsc::unbounded_channel();
+    let registry = registry.with_factory(remote::factory(&settings, statuses.0.clone()));
+    let (service, task) = remote::start(
+        settings,
+        registry.clone(),
+        askpass,
+        statuses,
+        service_tx.clone(),
+        cancel.child_token(),
+    );
+    tasks.insert(0, ("remote service", task));
+    RemoteStarted {
+        registry,
+        service: Some(service),
+        tasks,
+    }
 }
 
 /// Reads the state of earlier sessions in the background, so that it never delays the first

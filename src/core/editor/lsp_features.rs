@@ -490,7 +490,7 @@ impl Editor {
             [] => self.error(format!("vied: no {} found", kind.name())),
             [one] => {
                 let Some((location, position, units)) =
-                    self.lsp_place(one, pending.key.env, encoding)
+                    self.lsp_place(one, pending.key.env.clone(), encoding)
                 else {
                     self.error("vied: the server named a place that is not a local file");
                     return;
@@ -499,7 +499,7 @@ impl Editor {
             }
             many => {
                 let title = format!(":Lsp {}", kind.name());
-                self.locations_to_quickfix(&title, many, pending.key.env, encoding);
+                self.locations_to_quickfix(&title, many, pending.key.env.clone(), encoding);
             }
         }
     }
@@ -563,7 +563,12 @@ impl Editor {
             return;
         }
         let encoding = self.lsp_encoding(&pending.key);
-        self.locations_to_quickfix(":Lsp references", &locations, pending.key.env, encoding);
+        self.locations_to_quickfix(
+            ":Lsp references",
+            &locations,
+            pending.key.env.clone(),
+            encoding,
+        );
     }
 
     /// Makes a quickfix list of places, with the text of their lines, and opens its window.
@@ -576,7 +581,7 @@ impl Editor {
     ) {
         let entries: Vec<Entry> = locations
             .iter()
-            .filter_map(|l| self.lsp_place(l, env, encoding))
+            .filter_map(|l| self.lsp_place(l, env.clone(), encoding))
             .map(|(location, position, units)| {
                 let text = self
                     .buffers
@@ -908,7 +913,7 @@ impl Editor {
         let items: Vec<crate::core::picker::PickerItem> = found
             .into_iter()
             .filter_map(|(name, kind, location)| {
-                let (target, position) = server_place(&location?, env)?;
+                let (target, position) = server_place(&location?, env.clone())?;
                 let shown = self.location_name(&target);
                 Some(crate::core::picker::PickerItem {
                     text: format!("{name}  {}  {shown}", symbol_kind(kind)),

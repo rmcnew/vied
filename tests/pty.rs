@@ -750,6 +750,45 @@ fn grep_falls_back_to_grep_where_rg_is_not_installed() -> Result<(), Box<dyn Err
     Ok(())
 }
 
+#[test]
+fn an_ssh_password_is_asked_on_the_command_line_and_reaches_ssh() -> Result<(), Box<dyn Error>> {
+    // A fake `ssh` asks for a password through vied's askpass helper (`SSH_ASKPASS`), keeps
+    // the answer, and fails as a refused login does (plan M7.3). The file being read waits
+    // for the connection, as keys do for the file: the password must get through all the
+    // same.
+    use std::os::unix::fs::PermissionsExt;
+    let home = home_with_file("f.txt", "local\n")?;
+    let bin = home.path().join("bin");
+    std::fs::create_dir(&bin)?;
+    let answer = home.path().join("answer");
+    let ssh = bin.join("ssh");
+    // `-E log` comes first: `$2` is the log, where `ssh` writes why it failed.
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\n\
+             answer=$(\"$SSH_ASKPASS\" \"alice@build-01's password: \") || exit 255\n\
+             printf '%s' \"$answer\" > '{}'\n\
+             echo 'alice@build-01: Permission denied (password).' >> \"$2\"\n\
+             exit 255\n",
+            answer.display()
+        ),
+    )?;
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
+    let mut vied = Vied::start_with_path(home, &["f.txt"], false, Some(bin.into_os_string()))?;
+    vied.wait_for("f.txt")?;
+    vied.type_keys(":e ssh://alice@build-01/etc/hosts\r")?;
+    vied.wait_for("ssh://alice@build-01: alice@build-01's password:")?;
+    vied.type_keys("s3cret\r")?;
+    vied.wait_for("Permission denied")?;
+    assert_eq!(std::fs::read_to_string(&answer)?, "s3cret");
+    // What was typed was never drawn.
+    assert!(!vied.output().contains("s3cret"));
+    vied.type_keys(":qa!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
 fn recovery_dirs(home: &Path) -> Vec<std::path::PathBuf> {
     ["state/vied/recovery", "runtime/vied/recovery"]
         .iter()

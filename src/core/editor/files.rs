@@ -17,12 +17,13 @@ use crate::core::event::{
 };
 use crate::core::ex::{LineRange, ParsedCommand};
 use crate::core::keymap::{Key, KeyInput};
-use crate::core::location::{EnvPath, Location};
+use crate::core::location::{EnvId, EnvPath, Location, RemoteName};
 use crate::core::options::{OptionContext, OptionId, OptionValue};
 use crate::core::text::{ByteIdx, Edit, LineIdx, Text};
 use crate::core::undo::UndoSeq;
 
 use super::buflist::ReturnColumn;
+use super::remote::Unlocated;
 use super::windows::Leave;
 use super::{Editor, MessageKind};
 
@@ -243,32 +244,64 @@ impl Editor {
 
     /// Turns a file name typed in a command into a location: relative names are relative
     /// to the current directory (`:help current-directory`), and `~/` is the home directory.
+    ///
+    /// Remote location names (`ssh://host/path`, `container://name/path`) name files in
+    /// those environments (design §10.1). Other names are in the environment of the current
+    /// directory, which may be remote (`:tcd ssh://host/dir`): absolute paths and `~/` as
+    /// well as relative names. A name that needs the home or default directory of an
+    /// environment that has not connected yet connects it, and the command runs again once
+    /// it has (see [`Editor::run_ex`]).
     pub(super) fn resolve_file(&mut self, name: &str) -> Option<Location> {
-        match self.locate(name) {
+        match self.locate_name(name) {
             Ok(location) => Some(location),
-            Err(message) => {
+            Err(Unlocated::Message(message)) => {
                 self.error(message);
+                None
+            }
+            Err(Unlocated::Connect(env)) => {
+                self.await_env(env);
                 None
             }
         }
     }
 
     /// Turns a file name into a location as [`Editor::resolve_file`] does, without showing
-    /// anything; returns the message to show if it cannot.
+    /// anything or connecting; returns the message to show if it cannot.
     pub(super) fn locate(&self, name: &str) -> Result<Location, String> {
+        self.locate_name(name).map_err(|unlocated| match unlocated {
+            Unlocated::Message(message) => message,
+            Unlocated::Connect(env) => format!("vied: not connected to {env}"),
+        })
+    }
+
+    /// Turns a file name into a location.
+    fn locate_name(&self, name: &str) -> Result<Location, Unlocated> {
+        match RemoteName::parse(name) {
+            Ok(Some(remote)) => return self.locate_remote(&remote),
+            Ok(None) => {}
+            Err(error) => return Err(Unlocated::Message(format!("vied: {error}"))),
+        }
+        let cwd = self.current_dir();
+        let env = cwd.map_or(EnvId::Local, |dir| dir.env.clone());
         let (base, rest) = if name.starts_with('/') {
             (Some(b"/".as_slice()), name)
         } else if let Some(rest) = name.strip_prefix("~/") {
-            (self.home.as_ref().map(EnvPath::as_bytes), rest)
+            match self.env_home(&env) {
+                Some(home) => (Some(home.as_bytes()), rest),
+                None if !env.is_local() => return Err(Unlocated::Connect(env)),
+                None => (None, rest),
+            }
         } else {
-            (self.current_dir().map(EnvPath::as_bytes), name)
+            (cwd.map(|dir| dir.path.as_bytes()), name)
         };
         let Some(base) = base else {
-            return Err(format!("vied: cannot tell where \"{name}\" is"));
+            return Err(Unlocated::Message(format!(
+                "vied: cannot tell where \"{name}\" is"
+            )));
         };
         EnvPath::new(join_lexically(base, rest.as_bytes()))
-            .map(Location::local)
-            .map_err(|error| format!("vied: {error}"))
+            .map(|path| Location::new(env, path))
+            .map_err(|error| Unlocated::Message(format!("vied: {error}")))
     }
 
     // ---------------------------------------------------------------------------------------
@@ -752,6 +785,13 @@ impl Editor {
     }
 
     /// Runs a check that waited for Normal mode.
+    /// Whether a write of `buffer` is under way.
+    pub(super) fn is_writing(&self, buffer: BufferId) -> bool {
+        self.pending_write
+            .as_ref()
+            .is_some_and(|p| p.buffer == buffer)
+    }
+
     pub(super) fn run_wanted_check(&mut self) {
         if self.check_wanted && self.ready_for_check() {
             self.check_wanted = false;

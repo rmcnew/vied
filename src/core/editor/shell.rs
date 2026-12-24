@@ -16,7 +16,7 @@ use crate::core::buffer::{BufferId, Revision};
 use crate::core::edit::{Count, Operator};
 use crate::core::event::{Effect, ShellJob, ShellMode, ShellOutcome, prompt_ignores};
 use crate::core::keymap::{Key, KeyInput};
-use crate::core::location::EnvId;
+use crate::core::location::{EnvId, EnvPath};
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::text::{ByteCol, ByteIdx, Edit, LineIdx, Position, Text};
 
@@ -59,7 +59,35 @@ enum ShellPurpose {
     Write,
 }
 
+/// What `:shell` runs on a remote machine, with `sh -c`: the user's login shell.
+pub(super) const REMOTE_LOGIN_SHELL: &str = "exec \"${SHELL:-sh}\" -l";
+
 impl Editor {
+    /// Where shell commands and jobs run: in the working directory, in its environment, which
+    /// may be remote (design §10.1); without one, in the environment of the current buffer's
+    /// file.
+    pub(super) fn command_place(&self) -> (EnvId, Option<EnvPath>) {
+        match self.current_dir() {
+            Some(dir) => (dir.env.clone(), Some(dir.path.clone())),
+            None => (
+                self.current_buffer()
+                    .and_then(|b| b.location())
+                    .map_or(EnvId::Local, |l| l.env.clone()),
+                None,
+            ),
+        }
+    }
+
+    /// The shell that runs commands in `env`: 'shell' on the local machine; `sh` elsewhere,
+    /// since 'shell' names a local program and every POSIX system has `sh` (design §10.1).
+    pub(super) fn shell_for(&self, env: &EnvId) -> String {
+        if env.is_local() {
+            self.string_option(OptionId::Shell)
+        } else {
+            "sh".to_string()
+        }
+    }
+
     /// Returns `true` while a shell command runs.
     pub(super) fn shell_running(&self) -> bool {
         self.shell_job.is_some()
@@ -87,15 +115,17 @@ impl Editor {
         };
         let id = self.next_shell_id;
         self.next_shell_id = self.next_shell_id.wrapping_add(1);
-        let env = self
-            .current_buffer()
-            .and_then(|b| b.location())
-            .map_or(EnvId::Local, |l| l.env);
+        let (env, cwd) = self.command_place();
+        // `:shell` on a remote machine starts the user's login shell there.
+        let command = match command {
+            None if !env.is_local() => Some(REMOTE_LOGIN_SHELL.to_string()),
+            command => command,
+        };
         let job = ShellJob {
             id,
+            shell: self.shell_for(&env),
             env,
-            cwd: self.current_dir().cloned(),
-            shell: self.string_option(OptionId::Shell),
+            cwd,
             command,
             mode,
         };

@@ -220,7 +220,7 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 | B4 | M3.0 | `nucleo`, `ignore`, and any grammar crate beyond design §9.2's list | Grammar crates for the design §9.2 languages are approved. Approved 2026-12-22 with `nucleo` 0.5, `ignore` 0.4, and `tree-sitter-gitcommit` under the WTFPL; `tree-sitter-containerfile` covers Dockerfiles, because `tree-sitter-dockerfile` needs tree-sitter 0.20. |
 | B5 | M5.0 | `lsp-types`, `async-lsp` | Approved 2026-12-23 with `lsp-types` 0.97 alone: the spike found `async-lsp` without message limits or bounded queues, and vied frames JSON-RPC itself (D19). |
 | B6 | M6.1 | `imara-diff` | Approved 2026-12-23: `imara-diff` 0.2 (Apache-2.0), default features off; it brings `hashbrown` and `memchr`. |
-| B7 | M7.3 | `zeroize` | Clears typed passwords and passphrases from memory (G23). |
+| B7 | M7.3 | `zeroize` | Clears typed passwords and passphrases from memory (G23). Approved 2026-12-24 with `zeroize` 1.9 (Apache-2.0 OR MIT), `alloc` only. |
 | — | M0 review | `rustix` (features `std`, `fs`) | Approved 2026-12-16 for `access(2)` (read-only detection). It was already in the tree through crossterm, at the same version. It also wraps `openat` with `O_NOFOLLOW` and `flock`, so B2 should check which of `nix`'s uses remain. |
 
 `openssh` and `openssh-sftp-client` (M7) and `agent-client-protocol` (M8) are core-stack crates.
@@ -256,7 +256,7 @@ Asking for each batch before its milestone starts keeps phases from stalling.
 | M5.7 | `format_on_save`; edit confinement; resource operations | G12, G20, G29 | See G12, G20, and G29 |
 | M6.1 | Diff library | D22 | `imara-diff` |
 | M6.3 | Git access | D18, A12 | `git` CLI, in trusted projects only |
-| M7.0 | SSH interactive authentication; remote naming; askpass hardening; name validation; container links | Q1, Q3, G22, G23, G24 | As proposed in design §27 and in G22–G24 |
+| M7.0 | SSH interactive authentication; remote naming; askpass hardening; name validation; container links | Q1, Q3, G22, G23, G24 | The askpass helper (Q1, G23); the names as proposed (Q3, G24); G22 with `rustix`'s `openat` in place of `nix` |
 | M8.0 | Where agents run; agent credentials; Node.js for Claude; Antigravity terms; path confinement | D24, Q2, Q12, design §26, G20 | As proposed in design §27 and in G20 |
 | M9.1 | Undo file format | Q5 | Versioned JSON |
 
@@ -1932,7 +1932,7 @@ change it:
   - `:Git blame` and the `[git] blame` option have request slots of their own; the approved
     copy of a project configuration travels as `Text`, which leaves it out of debug output.
   - Two findings were left as they are because vied already matches Vim 9.1 (checked with
-    Vim, and pinned by tests): `vied -d -o1 a b` opens one window (as `vim -d -o1` does), and
+    Vim, and pinned by tests), which the user confirmed on 2026-12-24: `vied -d -o1 a b` opens one window (as `vim -d -o1` does), and
     `:diffget` followed by `|` and another command, or inside a macro, is one undo step with
     it (the editing cases `diffget_and_a_command_after_a_bar_are_one_undo_step` and
     `a_macro_with_diffget_is_one_undo_step`).
@@ -2053,6 +2053,102 @@ available.
 | M7.5 | Remote feature parity | M | M7.2, M7.4 |
 | M7.6 | Remote integration tests in CI | M | M7.2, M7.4 |
 
+**Status:** done on 2026-12-24, without waiting for the self-hosting checkpoint, as the user
+chose. Notes on the implementation, recorded in the design where they change it:
+
+- The spike (S6) found that the `openssh` crate's own launcher always passes `BatchMode=yes`,
+  which rules out interactive authentication, so vied starts the master itself
+  (`ssh -M -f -N -o ControlPersist=60 -o StrictHostKeyChecking=yes ...`) and attaches with
+  `Session::resume_mux`; a master that still runs (after an idle disconnect, or from another
+  vied) is reused. SFTP runs over the same session (`Sftp::from_clonable_session`); the home
+  directory comes from SFTP's `canonicalize(".")`. `openssh-mux-client` is held at 0.17.9,
+  whose `typed-builder` builds with Rust 1.97. Hard links are counted with `ls -lnd`, which
+  SFTP cannot.
+- Names (M7.1): `EnvId` is no longer `Copy`; `RemoteName` keeps a path that still needs the
+  home (`/~`) or the working directory. The working directory is a `Location` in the core, so
+  relative, absolute, and `~/` names, shell commands, jobs, and the picker follow a remote
+  working directory; remote shell commands run with `sh -c`, and `:shell` with
+  `exec "${SHELL:-sh}" -l`. When names on vied's command line need a connection, startup
+  (`Editor::start`) waits for those connections, holding typed keys (`CTRL-C` stops the wait),
+  and then opens every name in its place, arranges the windows, and runs the `+` commands.
+- Waiting for a connection: a command line whose file name needs an unknown home or working
+  directory is kept, a `Connect` command goes to the remote service, and the line runs again
+  on `Connected` (dropped with the reason on `Failed`). Tab pages that service answers open
+  (`:Container attach` after the listing, `:Container up`) wait the same way. A connection that
+  reports no home fails instead of reconnecting.
+- Processes (M7.2, M7.4) go through one POSIX wrapper (`env::posix`), which reports the
+  process id (`V<pid>`), a missing program (`N`), or a missing directory (`D`) before `exec`,
+  so that a failed start is an error as it is locally; killing a process kills that id
+  remotely, not its process group (documented in `:help remote-limits`).
+- Authentication (M7.3): the askpass server (`app::askpass`) and the helper mode of the binary
+  (`VIED_ASKPASS_SOCKET`, `VIED_ASKPASS_TOKEN`); prompts wait for Normal mode, secrets are
+  typed on a hidden command line with room reserved so the text never moves, are not
+  recorded in macros, and are moved into `Zeroizing` buffers when sent. Keys typed at a
+  prompt go to it past the typeahead, which holds keys while the window's file is read: the
+  read of a remote file waits for the connection, so holding them hung vied (found by the
+  pseudo-terminal test); the keys held before the prompt stay held. The socket and the
+  control sockets go in the runtime directory, `$XDG_STATE_HOME/vied/run`, or
+  `$TMPDIR/vied-<uid>`, the first whose paths fit the socket-path limits.
+- Containers (M7.4): `inspect` gives the bind mounts, the user (`remoteUser` from the
+  `devcontainer.metadata` label first), the working directory, and `HOME`; a first `exec`
+  checks for a shell. Host paths are used only through `env::hostpath`. Files outside the
+  mounts report no modification time, and the file service now compares such files by their
+  BLAKE3 hashes (before, equal sizes without times compared as unchanged).
+- Parity (M7.5): language servers are looked for on the remote shell's `PATH`, as `exec`
+  looks; file watches for servers and Git stay local-only (remote Git repositories are polled,
+  remote files are checked every `[remote] poll_interval_seconds`); the backup copy of a remote
+  file written in place goes beside it (or in the remote home, if its folder cannot be
+  written), since the local backup directory is out of reach. Recovery
+  data of remote files stays local; its header stores the environment's text form, which
+  recovery now parses back into the environment.
+- Tests (M7.6): the core's remote behavior in `core::editor::remote`; the askpass protocol in
+  `app::askpass` (a wrong token, a prompt after the attempt, a withdrawn prompt); the prompt
+  flow in a pseudo-terminal, with a fake `ssh` that calls the real helper (`tests/pty.rs`);
+  the feature matrix (`tests/remote_matrix.rs`), which runs the same scenarios (open and save,
+  changes made by others, relative names, the file tree, the files picker) on the local
+  machine, an SSH host, and a container, each a `MemoryEnv` with added latency
+  (`MemoryEnv::set_latency`), the container's without modification times; and
+  `tests/remote.rs`, ignored by default, which starts its own `sshd` instead of an SSH server
+  container (simpler, and the same in CI and in the devcontainer), runs Podman with Alpine and
+  `registry.k8s.io/pause`, and runs `:Container up` with the Dev Containers CLI. The `remote`
+  CI job runs them.
+- The code review (`code_reviews/m7-remote-environments.md`, 2026-12-24) led to these changes,
+  each with regression tests:
+  - Password prompts (C-1, L-3): keys typed at a prompt go to it whatever else is open (the
+    picker, the output view, `:s///c`), a prompt waits for those to close, keys typed while it
+    waits for the clipboard stay with it, and its text is zeroized at shutdown.
+  - Container bind mounts (H-1, decided with the user): on Linux each mount is verified when
+    vied connects (the directory at the destination in `/proc/<pid>/root` of the container's
+    first process is the source, and that process is in another mount namespace); unverified
+    mounts, and files mounted on their own, go through the container, which writes a mount
+    point in place. Writes, new directories, renames, and removals go through host paths only
+    when the container's user maps to vied's user, replaced files keep their group, and a
+    container without a shell can make, rename, and remove files and get canonical names in a
+    verified mount.
+  - `:Trust` without a folder (H-2) starts from the current file's location (its project, its
+    language servers' roots, its repository) and names remote projects with their host or
+    container; `:Pick files` uses `git ls-files` in a trusted project.
+  - Startup (H-3): remote names on the command line keep their places in windows, tab pages,
+    and diff mode, and the `+` commands wait for them (the core's `Startup`, `StartupFile`, and
+    `Editor::start`); a `+` command after one that waits for a connection or a file waits too.
+  - Remote files and processes (H-4, H-5): backups of files written in place are readable by
+    their owner only, in the remote home when the file's folder cannot be written; dropped SSH
+    and container processes are killed where they run; SFTP errors during reads and writes
+    report a lost connection; a container's files outside its mounts are streamed, however
+    long, and a tool's error output never fills its pipe.
+  - `:Container up` (M-1, M-2, decided with the user): its log is read in lines of bounded
+    length that end at `\r` too; it runs only in a trusted folder, and asks the trust question
+    first in an undecided one.
+  - The POSIX wrapper (M-3) runs only programs that `exec` can run (not shell builtins or
+    keywords), looked for on `PATH` as `exec` looks, takes only shell variable names, and its
+    own variables no longer clash with the command's; language servers are looked for the same
+    way. `EnvHandle::terminal_command` refuses an empty program in release builds (M-4).
+  - Connections stay open while a window in any tab page shows their files (M-5): the core
+    sends `RemoteCommand::Shown` when that set changes.
+  - `ssh_config` host names are split as OpenSSH splits them, without comments (L-1); a
+    master's start that times out or is cancelled kills `ssh`'s process group (L-2); `:help
+    remote-limits` says that SSH accounts need a POSIX login shell (L-4).
+
 ### M7.0 Decisions and spike (S)
 
 *Spike:* S6.
@@ -2123,7 +2219,7 @@ connection outside a handshake; a pseudo-terminal test of the prompt flow.
   parameters, sizes from `ls -ln`, and BLAKE3 comparison for change detection; a clear error for
   paths outside bind mounts in images without a shell.
 - The host-path shortcut never follows a symbolic link (G22). It opens each path component
-  relative to the mount root with `O_NOFOLLOW` (`openat` through `nix`), so a link inside the
+  relative to the mount root with `O_NOFOLLOW` (`openat` through `rustix`), so a link inside the
   mount cannot reach host files outside it, and nothing can change between a check and the
   open. Paths that contain a link are handled inside the container, where the link resolves
   within the container.
@@ -2460,7 +2556,7 @@ design document (or in `AGENTS.md`, where noted).
 | G19 | Design §7.4's per-buffer search cache has no total limit, so a few searched 100 MiB buffers break NFR-4. If each `:s` copied or rebuilt text, `:g/pat/s/a/b/` would take quadratic time, and a pattern that can match a line break needs text after its range. | Resolved 2026-12-16 (design D41): a match that starts in a substitution's range may extend at most `search.lookahead` bytes past it (default 64 MiB, configurable), which emulates Vim for nearly every buffer; longer matches are not found (documented deviation). The search cache is kept current in place (a gap buffer) and capped by `search.cache_limit` (default 256 MiB, least recently used dropped first); the substitutions of one command do not rescan text, so `:g/pat/s/a/b/` takes linear time (S10). | — |
 | G20 | Design §16 and §11.5 do not confine the paths that agents (`fs/read_text_file`, `fs/write_text_file`) and language servers (`workspace/applyEdit`) send. A prompt-injected agent or a hostile server could read SSH keys or write shell startup files, also through symbolic links inside the project, and permission for one edit could let an agent rewrite `.git/hooks/` or `.vied/config.toml` and gain code execution. | Resolve each path, following links, and compare it with the project root. Agents: reads and writes outside the root need confirmation each time; writes to `.git/`, `.vied/`, and `.devcontainer/` are never covered by turn or session permissions. Language servers: an edit outside the root or in those directories rejects the whole workspace edit. | M5.7, M8.0 |
 | G21 | A trusted project's `.vied/config.toml` can set any key, including ones that weaken protections (the skip list, agent permissions, the container engine and `devcontainer` path, `shell`, a log level that records file contents), and the trust prompt does not say what the file would run. | Project configuration may not set those keys (reported and ignored); the trust prompt lists every command the file configures. | M5.1 |
-| G22 | The container host-path shortcut (design §10.4) follows symbolic links on the host, so a link inside a bind mount (`link -> ~/.ssh/authorized_keys`) reads or writes host files outside the mount, with a race between checking and opening. | Open each component relative to the mount root with `O_NOFOLLOW` (`openat` through `nix`); paths that contain links go through the container. | M7.0 |
+| G22 | The container host-path shortcut (design §10.4) follows symbolic links on the host, so a link inside a bind mount (`link -> ~/.ssh/authorized_keys`) reads or writes host files outside the mount, with a race between checking and opening. | Open each component relative to the mount root with `O_NOFOLLOW` (`openat` through `rustix`); paths that contain links go through the container. | M7.0 |
 | G23 | The askpass socket (Q1) accepts any process of the same user, which could show a fake prompt and receive the password, and `$XDG_RUNTIME_DIR` does not exist on macOS. | A token per SSH connection, passed only to that `ssh`; a check of the peer's user ID; prompts only during that connection's handshake, naming the host; secrets cleared after use (`zeroize`, B7). The socket directory has mode 0700, with checked owner and type, is `$XDG_STATE_HOME/vied/run/` on macOS, and falls back to a short path when the socket-path limit is exceeded. | M7.0 |
 | G24 | SSH user and host names and container names come from user input and configuration and become `ssh` and `podman` arguments; a name starting with `-` (`ssh://-oProxyCommand=...`) would be read as an option. | Reject names that start with `-` or contain whitespace or control characters when parsing locations. | M7.0 |
 | G25 | The `title` option sets the terminal title with OSC 2, outside ratatui's cells, so the control-character rules of design §5.2 do not cover it. | Title text goes through the sanitizer (no C0, DEL, or C1 controls) and is length-limited. | M3.5 |
@@ -2490,3 +2586,5 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-23 | M6 implemented. Approved B6 (§3.3) and recorded D18 and D22 as decided (§3.4); added implementation notes and the spike's (S8) results to M6. |
 | 2026-12-24 | M6: fixed the code review findings (`code_reviews/m6-git-and-diff-mode.md`) and recorded the changes, and the two findings where vied already matches Vim, in the M6 notes. |
 | 2026-12-24 | M1.11: fixed two races in `LocalEnv`'s safe write, found through a flaky conformance test: a chunk still being written when an in-place write failed or was cancelled could land after the original was restored, and a write cancelled while its temporary file was being made left the file. |
+| 2026-12-24 | M7 implemented. Approved B7 (§3.3) and recorded Q1, Q3, G22 (with `rustix`), G23, and G24 as decided (§3.4); added implementation notes to M7. |
+| 2026-12-24 | M7: fixed the code review findings (`code_reviews/m7-remote-environments.md`) and recorded the changes, with the two decided with the user (mount verification, trust for `:Container up`), in the M7 notes. |

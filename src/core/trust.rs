@@ -191,7 +191,7 @@ impl TrustStore {
             return;
         };
         let time = self
-            .record(env, root)
+            .record(env.clone(), root)
             .map_or(time, |r| time.max(r.time.saturating_add(1)));
         let env = env_name(env);
         self.records
@@ -208,7 +208,7 @@ impl TrustStore {
     /// Takes back the decision about `root`; returns `false` if there was none.
     pub fn revoke(&mut self, env: EnvId, root: &EnvPath, time: u64) -> bool {
         let had = self
-            .record(env, root)
+            .record(env.clone(), root)
             .is_some_and(|r| r.decision != TrustDecision::Revoked);
         if had {
             self.decide(env, root, TrustDecision::Revoked, None, time);

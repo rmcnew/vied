@@ -1,20 +1,26 @@
 //! Environments: where files live and processes run (design §10.1).
 //!
 //! All file access and process creation goes through the [`Environment`] trait, even for local
-//! files, so that SSH hosts and containers (M7) slot in without changes elsewhere. The trait is
+//! files, so that SSH hosts ([`SshEnv`]) and containers ([`ContainerEnv`]) slot in without
+//! changes elsewhere. The trait is
 //! async and returns boxed futures so it can be used as a trait object. Following AGENTS §7.2,
 //! it carries no contracts itself: callers use the [`EnvHandle`] facade, whose boundary checks
 //! are contract-guarded helpers, and every implementation passes the shared conformance suite
 //! (`src/testing/conformance.rs`).
 
+mod container;
+mod hostpath;
 mod local;
 mod local_write;
+mod posix;
+pub(crate) use posix::FIND_PROGRAM;
+mod ssh;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use contracts::{ensures, requires};
@@ -26,7 +32,14 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use crate::core::violation;
 
 pub use crate::core::location::{EnvId, EnvPath, Location, PathError};
+pub use crate::core::remote::{EnvInfo, EnvState};
+pub use container::{ContainerEnv, ContainerOptions};
 pub use local::LocalEnv;
+pub use ssh::{Askpass, AskpassTicket, MAX_CONTROL_PATH, SshEnv, SshOptions};
+
+/// Where a remote environment reports changes of its connection; the registry forwards them
+/// to the editor (design §10.3).
+pub type StatusSink = Arc<dyn Fn(EnvState) + Send + Sync>;
 
 /// What an environment operation was doing when it failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +64,8 @@ pub enum EnvOp {
     Process,
     /// Writing a file.
     Write,
+    /// Connecting to a remote environment.
+    Connect,
 }
 
 impl fmt::Display for EnvOp {
@@ -66,6 +81,7 @@ impl fmt::Display for EnvOp {
             EnvOp::Spawn => "start",
             EnvOp::Process => "control process",
             EnvOp::Write => "write",
+            EnvOp::Connect => "connect to",
         })
     }
 }
@@ -91,6 +107,8 @@ pub enum EnvErrorKind {
     SymlinkLoop,
     /// The file system is full.
     StorageFull,
+    /// A remote environment is not connected, or its connection was lost (design §10.3).
+    Disconnected,
     /// Anything else.
     Other,
 }
@@ -639,6 +657,41 @@ pub trait Environment: Send + Sync + fmt::Debug {
 
     /// Starts a process from an argument vector, never through a shell.
     fn spawn<'a>(&'a self, command: &'a CommandSpec) -> BoxFuture<'a, Result<Child, EnvError>>;
+
+    /// Connects a remote environment if it is not connected, and describes it. Remote
+    /// environments also connect on their first operation; the local machine is always
+    /// connected and reports nothing. A remote environment reports every failure of this call
+    /// to its status sink as [`EnvState::Failed`], also one that does not try because it waits
+    /// before trying again, so that whoever waits for the connection hears the outcome.
+    fn connect(&self) -> BoxFuture<'_, Result<EnvInfo, EnvError>> {
+        Box::pin(async { Ok(EnvInfo::default()) })
+    }
+
+    /// Closes a remote environment's connection; its next operation connects again. Running
+    /// processes lose their connection.
+    fn disconnect(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// How long a remote environment has been connected without being used and without a
+    /// running process, at `now`; `None` while it is in use or not connected, and always for
+    /// the local machine.
+    fn idle_for(&self, now: Instant) -> Option<Duration> {
+        let _ = now;
+        None
+    }
+
+    /// The local command that runs `command` in this environment with vied's terminal (design
+    /// §7.6, §10.3): the command itself on the local machine, `ssh -t` over the connection for
+    /// an SSH host, `podman exec -it` for a container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the environment is not connected or the command cannot be passed
+    /// on (an argument that is not UTF-8).
+    fn terminal_command(&self, command: &CommandSpec) -> Result<CommandSpec, EnvError> {
+        Ok(command.clone())
+    }
 }
 
 /// The facade through which the rest of vied uses an environment.
@@ -859,6 +912,56 @@ impl EnvHandle {
         }
         self.env.spawn(command).await
     }
+
+    /// Connects a remote environment if it is not connected, and describes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind [`EnvErrorKind::Disconnected`] or another kind if connecting
+    /// fails.
+    pub async fn connect(&self) -> Result<EnvInfo, EnvError> {
+        self.env.connect().await
+    }
+
+    /// Closes a remote environment's connection.
+    pub async fn disconnect(&self) {
+        self.env.disconnect().await;
+    }
+
+    /// How long a remote environment has been idle; see [`Environment::idle_for`].
+    #[must_use]
+    pub fn idle_for(&self, now: Instant) -> Option<Duration> {
+        self.env.idle_for(now)
+    }
+
+    /// The local command that runs `command` with vied's terminal in this environment; see
+    /// [`Environment::terminal_command`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command cannot run there with the terminal. In release builds,
+    /// where the contract below is not checked, a command with no program returns an error of
+    /// kind [`EnvErrorKind::InvalidInput`].
+    ///
+    /// # Panics
+    ///
+    /// In debug and test builds, panics if the command has no program (contract violation).
+    pub fn terminal_command(&self, command: &CommandSpec) -> Result<CommandSpec, EnvError> {
+        check_command(command);
+        if command.program().is_empty() {
+            violation::report(
+                "EnvHandle::terminal_command",
+                "a process has a program to run",
+            );
+            return Err(EnvError::new(
+                EnvOp::Spawn,
+                None,
+                EnvErrorKind::InvalidInput,
+                "the command has no program",
+            ));
+        }
+        self.env.terminal_command(command)
+    }
 }
 
 /// Finds the environment for an id; implemented by the application's registry.
@@ -895,6 +998,17 @@ mod tests {
     #[should_panic(expected = "a process has a program to run")]
     fn spawning_nothing_violates_the_contract() {
         check_command(&CommandSpec::new(""));
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "contracts are checked only with debug assertions"
+    )]
+    #[should_panic(expected = "a process has a program to run")]
+    fn giving_the_terminal_nothing_violates_the_contract() {
+        let env = EnvHandle::new(std::sync::Arc::new(LocalEnv::new()));
+        let _ = env.terminal_command(&CommandSpec::new(""));
     }
 
     #[test]

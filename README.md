@@ -22,7 +22,13 @@ formatting, with Neovim's default keys; a trusted project's `.vied/config.toml` 
 your configuration. It has Vim's diff mode (`vied -d`, `:diffsplit`, `]c`, `do`, `dp`), and in
 a trusted project's Git repository shows the branch, the status of files in the tree, and
 signs for the lines changed since the index, with `]h`, `:Git hunk preview`, `:Git hunk
-reset`, `:Git blame`, and `:Git diff`. The rest of the planned features are described in the
+reset`, `:Git blame`, and `:Git diff`. It edits files on SSH hosts and in containers (Podman
+or Docker) as if they were local, through names such as `ssh://build-01/~/notes.md` and
+`container://web/app/main.py` that work wherever a file name does, also on its command line;
+with a remote working directory (`:cd ssh://build-01/srv/app`, `:Remote ssh`, `:Container
+attach`, or `:Container up` for a Dev Container), shell commands, `:grep`, `:make`, Git, and
+language servers run there, and it asks for SSH passwords and passphrases on its command line.
+The rest of the planned features are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
@@ -42,8 +48,9 @@ vied [OPTIONS] [FILE]...
 | `--clean` | Start without reading the configuration file or the saved history, and save no history |
 | `--log-level LEVEL` | Log level: `error`, `warn`, `info`, `debug`, or `trace` |
 
-Files are opened in buffers; the first is shown. `-o`, `-O`, and `-p` open them in windows or
-tab pages, and `+{command}` runs an ex command once the first file has been read. `:help`
+Files are opened in buffers; the first is shown. A file can be a remote name
+(`ssh://host/path`, `container://name/path`; `:help remote`). `-o`, `-O`, and `-p` open them in
+windows or tab pages, and `+{command}` runs an ex command once the first file has been read. `:help`
 lists the commands, options, and configuration; `:help vied-differences` lists every
 deliberate difference from Vim.
 
@@ -63,7 +70,8 @@ names the file it examined.
 When another program changes an open file, vied notices when the terminal regains focus or when
 the file system reports the change. With `autoread` (on by default) an unchanged buffer is read
 again; otherwise vied asks whether to keep the buffer or load the file (Vim's W11 and W12).
-`:w` refuses to overwrite a file that changed since it was read; `:w!` writes anyway.
+Remote files shown in the current tab page are checked every 15 seconds (`[remote]
+poll_interval_seconds`). `:w` refuses to overwrite a file that changed since it was read; `:w!` writes anyway.
 
 ### Crash recovery
 

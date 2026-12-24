@@ -224,11 +224,7 @@ impl Editor {
         if let Some(buf) = self.buffers.get_mut(buffer) {
             buf.set_listing(BufferKind::Job, &format!("[Job {id}] {title}"), Text::new());
         }
-        let env = self
-            .current_buffer()
-            .and_then(|b| b.location())
-            .map_or(EnvId::Local, |l| l.env);
-        let cwd = self.current_dir().cloned();
+        let (env, cwd) = self.command_place();
         self.jobs.push(Job {
             id,
             title,
@@ -237,7 +233,7 @@ impl Editor {
             list,
             buffer,
             parser: OutputParser::new(formats),
-            env,
+            env: env.clone(),
             cwd: cwd.clone(),
             state: JobState::Starting,
             jump: !call.command.bang,
@@ -252,9 +248,9 @@ impl Editor {
         self.forget_finished_jobs();
         self.effects.push(Effect::StartJob(Box::new(JobSpec {
             id,
+            shell: self.shell_for(&env),
             env,
             cwd,
-            shell: self.string_option(OptionId::Shell),
             command: format!("({command}) 2>&1"),
             fallback,
             limit,
@@ -333,7 +329,7 @@ impl Editor {
         }
         let entries: Vec<Entry> = parsed
             .into_iter()
-            .map(|p| located(p, job.env, job.cwd.as_ref()))
+            .map(|p| located(p, job.env.clone(), job.cwd.as_ref()))
             .collect();
         let body = text.strip_suffix('\n').unwrap_or(text);
         let shown = if job.has_output {
@@ -426,7 +422,7 @@ impl Editor {
         let last = job
             .parser
             .finish()
-            .map(|p| located(p, job.env, job.cwd.as_ref()));
+            .map(|p| located(p, job.env.clone(), job.cwd.as_ref()));
         job.state = JobState::Done(result.clone());
         let status = match &result {
             Ok(end) if end.over_limit => format!(

@@ -40,10 +40,14 @@ mod output;
 mod picker;
 mod quickfix;
 mod recovery;
+mod remote;
+pub use cmdcomplete::fnameescape;
+pub use remote::DEFAULT_REMOTE_POLL;
 mod repeat;
 mod search;
 mod setcmd;
 mod shell;
+mod startup;
 mod substitute;
 mod syntax;
 mod tree;
@@ -101,6 +105,7 @@ pub use mouse::MouseTarget;
 pub use output::{MESSAGE_HISTORY, Output};
 pub use repeat::{MAX_MACRO_DEPTH, MAX_TYPEAHEAD, decode_keys, encode_keys};
 pub use shell::DEFAULT_OUTPUT_LIMIT;
+pub use startup::{Startup, StartupFile};
 pub use visual::Selection;
 pub use windows::{Arrangement, MAX_STARTUP_TABS, ScreenWindow, TabLabel};
 
@@ -255,6 +260,9 @@ pub struct EditorConfig {
     pub lsp: crate::core::lsp::config::LspConfig,
     /// Git's settings (`[git]`).
     pub git: crate::core::git::GitSettings,
+    /// How often visible remote files are checked for changes made by others (`[remote]
+    /// poll_interval_seconds`, design §10.3).
+    pub remote_poll: std::time::Duration,
 }
 
 impl Default for EditorConfig {
@@ -283,6 +291,7 @@ impl Default for EditorConfig {
             quickfix: QuickfixConfig::default(),
             lsp: crate::core::lsp::config::LspConfig::default(),
             git: crate::core::git::GitSettings::default(),
+            remote_poll: remote::DEFAULT_REMOTE_POLL,
         }
     }
 }
@@ -369,8 +378,9 @@ pub struct Editor {
     file_marks: [Option<(BufferId, Position)>; 26],
     /// The line a new Insert session starts with only autoindent on it.
     pending_auto_indent: Option<LineIdx>,
-    /// The directory that file names in commands are relative to.
-    cwd: Option<EnvPath>,
+    /// The directory that file names in commands are relative to; it may be in a remote
+    /// environment (`:tcd ssh://host/dir`, design §10.1).
+    cwd: Option<Location>,
     /// The home directory, for `~/`.
     home: Option<EnvPath>,
     /// Every file is edited with 'readonly' set (`-R`).
@@ -441,7 +451,7 @@ pub struct Editor {
     /// The number the next buffer gets (`:help bufnr()`).
     next_buffer_number: usize,
     /// The directory before the last `:cd`, for `:cd -`.
-    previous_cwd: Option<EnvPath>,
+    previous_cwd: Option<Location>,
     /// A `:vertical` command runs: splits are vertical (`:help :vertical`).
     vertical: bool,
     /// The help pages, rendered when help is first asked for (`:help`).
@@ -495,6 +505,8 @@ pub struct Editor {
     lsp: lsp::LspState,
     /// Project trust and the project configuration (design §17.1).
     trust: trust::TrustState,
+    /// Remote environments: their connections, and prompts while they connect (plan M7).
+    remote: remote::RemoteState,
     /// The popup next to the cursor: hover, signature help, a diagnostic, documentation.
     popup: Option<Popup>,
     /// Workspace edits waiting for their files to be read.
@@ -610,7 +622,7 @@ impl Editor {
             pcmark: None,
             file_marks: [None; 26],
             pending_auto_indent: None,
-            cwd: config.cwd,
+            cwd: config.cwd.map(Location::local),
             home: config.home,
             read_only_all: config.read_only,
             binary_all: config.binary,
@@ -671,6 +683,7 @@ impl Editor {
             picked_position: None,
             lsp: lsp::LspState::new(config.lsp.clone()),
             trust: trust::TrustState::default(),
+            remote: remote::RemoteState::new(config.remote_poll),
             popup: None,
             lsp_pending_edits: Vec::new(),
             lsp_code_actions: None,
@@ -787,27 +800,37 @@ impl Editor {
     /// ```
     #[ensures(self.cursor_is_valid(), "the cursor lies on a character of its buffer")]
     pub fn run_startup_commands(&mut self, commands: Vec<String>) -> Vec<Effect> {
-        let buffer = self.window.buffer();
-        let loading = self
-            .buffers
-            .get(buffer)
-            .is_some_and(|b| matches!(b.load_state(), LoadState::Loading { .. }));
-        if loading {
-            self.startup_commands = Some((buffer, commands));
-        } else {
-            self.run_commands(commands);
-        }
+        self.run_commands(commands);
         self.collect_journal();
         self.collect_syntax();
         std::mem::take(&mut self.effects)
     }
 
-    /// Runs ex commands one after another until one fails, asks a question, or exits.
+    /// Runs ex commands one after another until one fails, asks a question, or exits. As
+    /// Vim reads a file before the next command runs, the rest wait while the window's file
+    /// is read, and while a command waits for a remote environment to connect (review M7
+    /// H-3).
     fn run_commands(&mut self, commands: Vec<String>) {
-        for command in commands {
+        let mut commands = commands.into_iter();
+        while let Some(command) = commands.next() {
+            let buffer = self.window.buffer();
+            let loading = self
+                .buffers
+                .get(buffer)
+                .is_some_and(|b| matches!(b.load_state(), LoadState::Loading { .. }));
+            if loading {
+                let rest = std::iter::once(command).chain(commands).collect();
+                self.startup_commands = Some((buffer, rest));
+                return;
+            }
             self.failed = false;
+            let waiting = self.pending_connections();
             self.run_ex(&command);
             if self.failed || self.exit.is_some() || self.prompt.is_some() {
+                return;
+            }
+            if self.pending_connections() > waiting {
+                self.run_after_connection(commands.collect());
                 return;
             }
         }
@@ -849,7 +872,10 @@ impl Editor {
         match event {
             Event::Terminal(TerminalEvent::Key(key)) => self.handle_key(key),
             Event::Terminal(TerminalEvent::Paste(text)) => {
-                if self.holds_input() {
+                if self.askpass_input_active() {
+                    // A password can be pasted, whatever else waits (see `askpass_key`).
+                    self.handle_paste(&text);
+                } else if self.holds_input() {
                     // Held like keys, so that nothing changes under a waiting command or a
                     // file being read.
                     self.typeahead.hold_paste(text);
@@ -886,9 +912,11 @@ impl Editor {
             Event::Timer(git::GIT_SIGNS_TIMER) => self.git_signs_timer(),
             Event::Timer(git::GIT_POLL_TIMER) => self.git_poll_timer(),
             Event::Timer(git::GIT_BLAME_TIMER) => self.git_blame_timer(),
+            Event::Timer(remote::REMOTE_POLL_TIMER) => self.remote_poll_timer(),
             Event::Timer(_) => {}
             Event::Service(message) => self.handle_service(message),
             Event::Shutdown(reason) => {
+                self.drop_askpass_input();
                 let status = match reason {
                     ShutdownReason::Terminate | ShutdownReason::Hangup => ExitStatus::FAILURE,
                 };
@@ -902,8 +930,10 @@ impl Editor {
             self.fit_gutters();
             self.collect_lsp();
             self.next_trust_question();
+            self.next_askpass();
             self.collect_diff();
             self.collect_git();
+            self.collect_shown_envs();
         }
         self.collect_journal();
         self.collect_syntax();
@@ -977,6 +1007,10 @@ impl Editor {
     /// Returns the text typed on the command line.
     #[must_use]
     pub fn command_line(&self) -> &str {
+        // A password being typed is not shown (design Q1, G23).
+        if self.command_line_hidden() {
+            return "";
+        }
         &self.command_line
     }
 
@@ -1256,6 +1290,10 @@ impl Editor {
 
     fn handle_key(&mut self, key: KeyInput) {
         self.redraw = true;
+        if self.askpass_input_active() {
+            self.askpass_key(key);
+            return;
+        }
         if self.holds_input() {
             if key != KeyInput::ctrl('c') {
                 self.typeahead.push_typed(key);
@@ -1267,6 +1305,8 @@ impl Editor {
                 self.abandon_commands();
             } else if self.commands_hold_input() {
                 self.interrupt_commands();
+            } else if self.startup_waits() {
+                self.interrupt_startup();
             } else if self.holds_input() {
                 self.interrupt_read_wait();
             }
@@ -1296,6 +1336,7 @@ impl Editor {
     /// window's file to be read.
     fn holds_input(&self) -> bool {
         self.clipboard_wait.is_some()
+            || self.startup_waits()
             || self.shell_running()
             || self.commands_hold_input()
             || (!self.read_wait_interrupted && self.reading_window_file())
@@ -1365,6 +1406,12 @@ impl Editor {
 
     /// Runs one key in the current mode.
     fn process_key(&mut self, key: KeyInput) {
+        if self.askpass_input_active() {
+            // No view drawn over the text (the picker, a popup, the output) takes what is
+            // typed for a password (G23).
+            self.command_line_key(key);
+            return;
+        }
         if self.prompt.is_some() {
             // The next key answers the question, as in Vim's confirm().
             self.prompt_key(key);
@@ -1422,6 +1469,10 @@ impl Editor {
     /// cursor, like `P`), and its first line on the command line.
     fn handle_paste(&mut self, text: &str) {
         self.redraw = true;
+        if self.askpass_input_active() {
+            self.paste_command_line(text);
+            return;
+        }
         if self.prompt.is_some() || self.confirm.is_some() {
             // A question is answered with one key; pasted text does not answer it.
             return;
@@ -1576,6 +1627,7 @@ impl Editor {
                 self.trust_state_loaded(&state.trust);
             }
             ServiceMessage::Lsp(event) => self.lsp_event(*event),
+            ServiceMessage::Remote(event) => self.remote_event(*event),
             ServiceMessage::ProjectConfigFound(found) => {
                 self.project_config_found(found.map(|f| *f))
             }
@@ -1992,6 +2044,7 @@ impl Editor {
             });
             // Like any interrupt, `<C-c>` also drops the keys typed while waiting.
             self.typeahead.clear();
+            self.forget_askpass_keys();
             self.parser.reset();
             self.clipboard_fresh.clear();
             self.info("Interrupted");

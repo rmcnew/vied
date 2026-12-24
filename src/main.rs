@@ -20,6 +20,20 @@ fn argument_error(error: &clap::Error) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Run by `ssh` as vied's askpass helper (design Q1): relay the prompt and print the answer.
+    if let (Some(socket), Some(token)) = (
+        std::env::var_os(vied::app::askpass::SOCKET_VAR),
+        std::env::var_os(vied::app::askpass::TOKEN_VAR),
+    ) {
+        let prompt = std::env::args_os().nth(1).unwrap_or_default();
+        let kind = std::env::var_os("SSH_ASKPASS_PROMPT");
+        return vied::app::askpass::helper(
+            std::path::Path::new(&socket),
+            &token.to_string_lossy(),
+            &prompt.to_string_lossy(),
+            kind.as_deref().and_then(std::ffi::OsStr::to_str),
+        );
+    }
     let args = match vied::app::Args::try_parse_vim(std::env::args_os()) {
         Ok(args) => args,
         Err(error) => return argument_error(&error),

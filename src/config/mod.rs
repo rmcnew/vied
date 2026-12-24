@@ -57,6 +57,12 @@ const MAX_JOURNAL_SYNC_MS: u64 = 60_000;
 /// The largest value of `[search] cache_limit_mib` and `lookahead_mib`: 64 GiB.
 const MAX_SEARCH_MIB: u64 = 64 * 1024;
 
+/// The largest value of `[remote] idle_disconnect_minutes`: a week.
+const MAX_IDLE_MINUTES: u64 = 7 * 24 * 60;
+
+/// The values `[remote] poll_interval_seconds` may take: a second to an hour.
+const POLL_SECONDS: std::ops::RangeInclusive<u64> = 1..=3600;
+
 /// The largest value of `[shell] output_limit_mib`: 64 GiB.
 const MAX_SHELL_MIB: u64 = 64 * 1024;
 
@@ -147,6 +153,34 @@ pub struct Config {
     pub lsp: LspConfig,
     /// Git's settings (`[git]`); its `index_limit` is [`Config::max_file_size`].
     pub git: GitSettings,
+    /// Remote environments and containers (`[remote]`, `[container]`).
+    pub remote: RemoteConfig,
+}
+
+/// How vied uses remote environments and containers (`[remote]`, `[container]`, design §10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteConfig {
+    /// How long a connection may go unused before it is closed (`[remote]
+    /// idle_disconnect_minutes`); `None` (0 in the file) keeps connections open.
+    pub idle_disconnect: Option<std::time::Duration>,
+    /// How often visible remote files are checked for changes made by others (`[remote]
+    /// poll_interval_seconds`).
+    pub poll_interval: std::time::Duration,
+    /// The container engine's program (`[container] engine`): `podman` (D39) or `docker`.
+    pub engine: String,
+    /// The Dev Containers CLI (`[container] devcontainer`).
+    pub devcontainer: String,
+}
+
+impl Default for RemoteConfig {
+    fn default() -> Self {
+        Self {
+            idle_disconnect: Some(std::time::Duration::from_secs(30 * 60)),
+            poll_interval: crate::core::editor::DEFAULT_REMOTE_POLL,
+            engine: "podman".to_owned(),
+            devcontainer: "devcontainer".to_owned(),
+        }
+    }
 }
 
 impl Default for Config {
@@ -168,6 +202,7 @@ impl Default for Config {
             quickfix: QuickfixConfig::default(),
             lsp: LspConfig::default(),
             git: GitSettings::default(),
+            remote: RemoteConfig::default(),
         }
     }
 }
@@ -416,8 +451,35 @@ struct GitOnly {
     git: Option<GitSection>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteSection {
+    idle_disconnect_minutes: Option<Spanned<i64>>,
+    poll_interval_seconds: Option<Spanned<i64>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteOnly {
+    #[serde(default)]
+    remote: Option<RemoteSection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContainerSection {
+    engine: Option<Spanned<String>>,
+    devcontainer: Option<Spanned<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ContainerOnly {
+    #[serde(default)]
+    container: Option<ContainerSection>,
+}
+
 /// The sections and keys this version understands.
 const KNOWN_KEYS: &[&str] = &[
+    "container",
     "editor",
     "files",
     "git",
@@ -429,6 +491,7 @@ const KNOWN_KEYS: &[&str] = &[
     "log",
     "make",
     "persist",
+    "remote",
     "search",
     "shell",
     "statusline",
@@ -751,6 +814,13 @@ pub(super) fn parse_unmerged(text: &str, file: &str) -> (Config, Vec<ConfigError
         }
     }
 
+    if top.contains_key("remote") {
+        parse_remote(text, &invalid, &mut config.remote, &mut errors);
+    }
+    if top.contains_key("container") {
+        parse_container(text, &invalid, &mut config.remote, &mut errors);
+    }
+
     if top.contains_key("persist") {
         match toml::from_str::<PersistOnly>(text) {
             Ok(PersistOnly {
@@ -853,6 +923,98 @@ pub(super) fn parse_unmerged(text: &str, file: &str) -> (Config, Vec<ConfigError
 /// Reads `[keymap.<mode>]` (design §17.2) entry by entry, in file order: a faulty entry is
 /// reported and skipped. Keys use Vim notation with `leader` for `<Leader>`; a value is the
 /// keys to type (not mapped again) or a table with `keys` or `action`, and `remap`.
+/// Reads `[remote]`.
+fn parse_remote(
+    text: &str,
+    invalid: &impl Fn(std::ops::Range<usize>, String, String) -> ConfigError,
+    remote: &mut RemoteConfig,
+    errors: &mut Vec<ConfigError>,
+) {
+    let section = match toml::from_str::<RemoteOnly>(text) {
+        Ok(RemoteOnly {
+            remote: Some(section),
+        }) => section,
+        Ok(RemoteOnly { remote: None }) => return,
+        Err(e) => {
+            let span = e.span().unwrap_or(0..0);
+            errors.push(invalid(span, "remote".into(), e.message().to_string()));
+            return;
+        }
+    };
+    if let Some(minutes) = section.idle_disconnect_minutes {
+        // 0 keeps connections open.
+        match u64::try_from(*minutes.get_ref()) {
+            Ok(0) => remote.idle_disconnect = None,
+            Ok(value @ 1..=MAX_IDLE_MINUTES) => {
+                remote.idle_disconnect = Some(std::time::Duration::from_secs(value * 60));
+            }
+            _ => errors.push(invalid(
+                minutes.span(),
+                "remote.idle_disconnect_minutes".into(),
+                format!("must be between 0 and {MAX_IDLE_MINUTES}"),
+            )),
+        }
+    }
+    if let Some(seconds) = section.poll_interval_seconds {
+        match u64::try_from(*seconds.get_ref()) {
+            Ok(value) if POLL_SECONDS.contains(&value) => {
+                remote.poll_interval = std::time::Duration::from_secs(value);
+            }
+            _ => errors.push(invalid(
+                seconds.span(),
+                "remote.poll_interval_seconds".into(),
+                format!(
+                    "must be between {} and {}",
+                    POLL_SECONDS.start(),
+                    POLL_SECONDS.end()
+                ),
+            )),
+        }
+    }
+}
+
+/// Reads `[container]`.
+fn parse_container(
+    text: &str,
+    invalid: &impl Fn(std::ops::Range<usize>, String, String) -> ConfigError,
+    remote: &mut RemoteConfig,
+    errors: &mut Vec<ConfigError>,
+) {
+    let section = match toml::from_str::<ContainerOnly>(text) {
+        Ok(ContainerOnly {
+            container: Some(section),
+        }) => section,
+        Ok(ContainerOnly { container: None }) => return,
+        Err(e) => {
+            let span = e.span().unwrap_or(0..0);
+            errors.push(invalid(span, "container".into(), e.message().to_string()));
+            return;
+        }
+    };
+    let entries = [
+        (section.engine, "container.engine", &mut remote.engine),
+        (
+            section.devcontainer,
+            "container.devcontainer",
+            &mut remote.devcontainer,
+        ),
+    ];
+    for (value, key, target) in entries {
+        let Some(value) = value else { continue };
+        // A program, run without a shell: a name looked up in `PATH`, or a path.
+        let program = value.get_ref();
+        if program.is_empty() || program.starts_with('-') || program.contains('\0') {
+            errors.push(invalid(
+                value.span(),
+                key.into(),
+                "must name a program".into(),
+            ));
+        } else {
+            *target = value.into_inner();
+        }
+    }
+}
+
 fn parse_keymaps(
     text: &str,
     leader: KeyInput,

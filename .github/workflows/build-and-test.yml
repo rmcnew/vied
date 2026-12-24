@@ -167,3 +167,37 @@ jobs:
 
       - name: Run the language server tests
         run: cargo test --locked --all-features --test lsp_servers -- --ignored
+
+  remote:
+    name: Remote environment integration tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      # The tests start their own sshd on a free port, with a test configuration.
+      - name: Install OpenSSH and Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-client openssh-server podman
+
+      - name: Install the Dev Containers CLI
+        run: npm install -g @devcontainers/cli@${DEVCONTAINERS_CLI_VERSION}
+        env:
+          DEVCONTAINERS_CLI_VERSION: "0.92.0"
+
+      - name: Show the tools
+        run: |
+          ssh -V
+          podman --version
+          devcontainer --version
+
+      - name: Run the remote tests
+        run: cargo test --locked --all-features --test remote -- --ignored

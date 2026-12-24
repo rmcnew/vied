@@ -148,6 +148,32 @@ fn lsp_busy(
     }
 }
 
+/// What the core learns when a remote command cannot be queued, so that nothing waits for an
+/// answer that will not come. `running` says whether there is a remote service at all.
+fn remote_busy(
+    command: crate::core::remote::RemoteCommand,
+    running: bool,
+) -> Option<crate::core::remote::RemoteEvent> {
+    use crate::core::remote::{EnvState, RemoteCommand, RemoteEvent};
+    let message = if running {
+        "the remote service is busy"
+    } else {
+        "remote environments cannot be used here"
+    }
+    .to_string();
+    match command {
+        RemoteCommand::Connect(env) | RemoteCommand::Reconnect(env) => Some(RemoteEvent::Status {
+            env,
+            state: EnvState::Failed { message },
+        }),
+        RemoteCommand::ListContainers => Some(RemoteEvent::Containers(Err(message))),
+        RemoteCommand::ContainerUp { .. } => Some(RemoteEvent::ContainerUpDone(Err(message))),
+        RemoteCommand::Disconnect(_)
+        | RemoteCommand::AskpassAnswer { .. }
+        | RemoteCommand::Shown(_) => None,
+    }
+}
+
 /// A one-slot channel where each new value replaces the previous one: a worker always sees the
 /// newest request, and older ones are dropped unprocessed.
 ///
@@ -211,6 +237,8 @@ pub struct Dispatcher {
     picker: Option<std_mpsc::SyncSender<PickerRequest>>,
     /// The LSP service.
     lsp: Option<crate::lsp::LspService>,
+    /// The remote service.
+    remote: Option<super::remote::RemoteService>,
     /// The state file, for writes before exit (trust decisions).
     state: Option<crate::persist::StateStore>,
     /// The latest write of the state file. Each write waits for the one before, so that
@@ -240,6 +268,7 @@ impl Dispatcher {
             background: None,
             picker: None,
             lsp: None,
+            remote: None,
             state: None,
             state_write: None,
         }
@@ -429,6 +458,13 @@ impl Dispatcher {
     #[must_use]
     pub fn with_lsp(mut self, lsp: crate::lsp::LspService) -> Self {
         self.lsp = Some(lsp);
+        self
+    }
+
+    /// Sends remote commands (`:Remote`, `:Container`, connections) to the remote service.
+    #[must_use]
+    pub fn with_remote(mut self, remote: super::remote::RemoteService) -> Self {
+        self.remote = Some(remote);
         self
     }
 
@@ -930,6 +966,18 @@ impl Dispatcher {
                     && let Some(event) = lsp_busy(*command)
                 {
                     feedback.push(Event::Service(ServiceMessage::Lsp(Box::new(event))));
+                }
+                None
+            }
+            Effect::Remote(command) => {
+                let refused = match &self.remote {
+                    Some(remote) => remote.send(*command).err(),
+                    None => Some(command),
+                };
+                if let Some(command) = refused
+                    && let Some(event) = remote_busy(*command, self.remote.is_some())
+                {
+                    feedback.push(Event::Service(ServiceMessage::Remote(Box::new(event))));
                 }
                 None
             }

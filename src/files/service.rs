@@ -306,7 +306,7 @@ async fn serve(
             load_one(buffer, &location, decode, results, envs, config, cancel).await
         }
         FileRequest::Write(mut request) => {
-            let result = match envs.resolve(request.location.env) {
+            let result = match envs.resolve(request.location.env.clone()) {
                 Some(env) => {
                     // The target may be another file than the buffer's, so it is checked on
                     // its own; a backup of a file on the skip list stays in the runtime
@@ -344,7 +344,7 @@ async fn serve(
             Some(ServiceMessage::FileChanged { buffer, change })
         }
         FileRequest::Classify { buffer, location } => {
-            match envs.resolve(location.env) {
+            match envs.resolve(location.env.clone()) {
                 Some(env) => {
                     let _ = classify(&env, &location, buffer, results, config).await;
                 }
@@ -353,7 +353,7 @@ async fn serve(
             None
         }
         FileRequest::CheckDirectory { location } => {
-            let check = match envs.resolve(location.env) {
+            let check = match envs.resolve(location.env.clone()) {
                 Some(env) => check_directory(&env, &location.path).await,
                 None => DirectoryCheck::Missing,
             };
@@ -414,7 +414,7 @@ async fn serve(
             })
         }
         FileRequest::ListTree { location } => {
-            let result = match envs.resolve(location.env) {
+            let result = match envs.resolve(location.env.clone()) {
                 Some(env) => super::tree::list_tree(&env, &location.path).await,
                 None => Err(format!("{} cannot be reached", location.path)),
             };
@@ -423,9 +423,11 @@ async fn serve(
         FileRequest::TreeOperation(operation) => {
             let env = match &operation {
                 TreeOperation::Create { location, .. } | TreeOperation::Remove { location, .. } => {
-                    location.env
+                    location.env.clone()
                 }
-                TreeOperation::Rename { from, .. } | TreeOperation::Copy { from, .. } => from.env,
+                TreeOperation::Rename { from, .. } | TreeOperation::Copy { from, .. } => {
+                    from.env.clone()
+                }
             };
             let result = match envs.resolve(env) {
                 Some(env) => super::tree::run_operation(&env, &operation).await,
@@ -486,7 +488,7 @@ async fn load_one(
     config: &ServiceConfig,
     cancel: &CancellationToken,
 ) -> Option<ServiceMessage> {
-    let Some(env) = envs.resolve(location.env) else {
+    let Some(env) = envs.resolve(location.env.clone()) else {
         unclassifiable(location, buffer, results).await;
         return Some(ServiceMessage::FileLoaded {
             buffer,

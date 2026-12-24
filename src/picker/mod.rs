@@ -577,7 +577,7 @@ fn push_file(injector: &Injector<Entry>, root: &Location, relative: &[u8]) {
         text: String::from_utf8_lossy(relative).into_owned(),
         target: PickTarget::File {
             location: Location {
-                env: root.env,
+                env: root.env.clone(),
                 path,
             },
             line: None,
@@ -615,7 +615,7 @@ fn list_files(
             progress.finish(Some(format!("vied: cannot list the files: {error}")));
         }
     } else {
-        let env = context.envs.resolve(root.env);
+        let env = context.envs.resolve(root.env.clone());
         producer.task = Some(context.runtime.spawn(async move {
             let note = match env {
                 Some(env) => {
@@ -753,7 +753,7 @@ fn grep(context: &Context, injector: Injector<Entry>, root: Location, query: &st
     let mut producer = Producer::default();
     let cancel = producer.cancel.clone();
     let progress = Arc::clone(&producer.progress);
-    let env = context.envs.resolve(root.env);
+    let env = context.envs.resolve(root.env.clone());
     let query = query.to_string();
     producer.task = Some(context.runtime.spawn(async move {
         let note = match env {
@@ -854,7 +854,7 @@ fn grep_entry(root: &Location, record: &[u8], columns: bool) -> Option<Entry> {
     } = parse_grep_line(record, columns)?;
     let path = path.strip_prefix(b"./").unwrap_or(path);
     let location = Location {
-        env: root.env,
+        env: root.env.clone(),
         path: root.path.join(path).ok()?,
     };
     let name = String::from_utf8_lossy(path);
@@ -1004,7 +1004,7 @@ fn start_preview(context: &Context, request: PreviewRequest) {
         .fetch_add(1, Ordering::Relaxed)
         .wrapping_add(1);
     let latest = Arc::clone(&context.previews);
-    let env = context.envs.resolve(request.location.env);
+    let env = context.envs.resolve(request.location.env.clone());
     let replies = context.replies.clone();
     // The task ends by itself once the file is read, and early when a newer preview is asked
     // for; it is not waited for.

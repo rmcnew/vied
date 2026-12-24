@@ -60,7 +60,7 @@ impl JobRunner {
         let id = job.id;
         let cancel = CancellationToken::new();
         let token = cancel.clone();
-        let env = self.envs.resolve(job.env);
+        let env = self.envs.resolve(job.env.clone());
         let services = self.services.clone();
         let handle = tokio::spawn(async move {
             let result = match env {
@@ -146,7 +146,7 @@ impl BackgroundJobs {
         let id = job.id;
         let cancel = CancellationToken::new();
         let token = cancel.clone();
-        let env = self.envs.resolve(job.env);
+        let env = self.envs.resolve(job.env.clone());
         let services = self.services.clone();
         let probes = Arc::clone(&self.probes);
         let handle = tokio::spawn(async move {
@@ -584,15 +584,27 @@ fn decode(bytes: Vec<u8>) -> String {
 
 /// Runs a command with the terminal, which has been handed over; prints how it failed and
 /// asks for the key that continues, as Vim does.
-async fn run_with_terminal(env: &EnvHandle, job: &ShellJob) -> Result<ShellOutcome, String> {
+///
+/// On a remote environment the command runs through a local program that gives it the
+/// terminal there: `ssh -t` over the open connection, or the container engine's `exec -it`.
+async fn run_with_terminal(
+    local: &EnvHandle,
+    env: &EnvHandle,
+    job: &ShellJob,
+) -> Result<ShellOutcome, String> {
     let spec = shell_command(job)
         .stdin(StdioSpec::Inherit)
         .stdout(StdioSpec::Inherit)
         .stderr(StdioSpec::Inherit);
-    let mut child = env
-        .spawn(&spec)
-        .await
-        .map_err(|e| format!("vied: cannot run '{}': {e}", job.shell))?;
+    let spawned = if env.id().is_local() {
+        env.spawn(&spec).await
+    } else {
+        match env.terminal_command(&spec) {
+            Ok(local_spec) => local.spawn(&local_spec).await,
+            Err(e) => Err(e),
+        }
+    };
+    let mut child = spawned.map_err(|e| format!("vied: cannot run '{}': {e}", job.shell))?;
     let status = child
         .wait()
         .await
@@ -707,7 +719,7 @@ impl<'t> TerminalScreen<'t> {
     }
 
     async fn hand_over(&mut self, job: &ShellJob) -> Result<ShellOutcome, String> {
-        let Some(env) = self.envs.resolve(job.env) else {
+        let Some(env) = self.envs.resolve(job.env.clone()) else {
             return Err("vied: the command's environment is not available".to_string());
         };
         self.release().await;
@@ -719,7 +731,8 @@ impl<'t> TerminalScreen<'t> {
         };
         let _ = out.write_all(shown.as_bytes());
         let _ = out.flush();
-        let mut result = run_with_terminal(&env, job).await;
+        let local = self.envs.local().clone();
+        let mut result = run_with_terminal(&local, &env, job).await;
         if let (Ok(outcome), ShellMode::Terminal { prompt: true }) = (&mut result, &job.mode) {
             // Without raw mode, reading a key would wait for a whole line, or for ever on a
             // terminal that is gone: vied goes on as if `<CR>` was typed.

@@ -1,7 +1,7 @@
 //! Windows: views onto buffers (design §8.1, `:help windows`).
 
 use crate::core::buffer::BufferId;
-use crate::core::location::EnvPath;
+use crate::core::location::Location;
 use crate::core::marks::{JumpList, TagStack};
 use crate::core::options::LocalOptions;
 use crate::core::text::{DisplayCol, LineIdx, Position};
@@ -16,7 +16,7 @@ pub struct Window {
     /// The alternate file (`:help alternate-file`), which `<C-^>` edits.
     alternate: Option<BufferId>,
     /// The window's own working directory (`:help :lcd`).
-    cwd: Option<EnvPath>,
+    cwd: Option<Location>,
     /// The previous context mark (`:help ''`), kept here while another window is current.
     pcmark: Option<Position>,
     cursor: Position,
@@ -83,7 +83,7 @@ impl Window {
 
     /// Returns the window's own working directory, set with `:lcd`.
     #[must_use]
-    pub fn cwd(&self) -> Option<&EnvPath> {
+    pub fn cwd(&self) -> Option<&Location> {
         self.cwd.as_ref()
     }
 
@@ -184,7 +184,7 @@ impl Window {
     }
 
     /// Sets the window's own working directory.
-    pub(crate) fn set_cwd(&mut self, cwd: Option<EnvPath>) {
+    pub(crate) fn set_cwd(&mut self, cwd: Option<Location>) {
         self.cwd = cwd;
     }
 

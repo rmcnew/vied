@@ -198,7 +198,7 @@ impl FileTree {
     #[must_use]
     pub fn root(&self) -> Location {
         Location {
-            env: self.env,
+            env: self.env.clone(),
             path: self.root.clone(),
         }
     }
@@ -206,7 +206,7 @@ impl FileTree {
     /// Returns the environment of the tree's files.
     #[must_use]
     pub fn env(&self) -> EnvId {
-        self.env
+        self.env.clone()
     }
 
     /// Makes `root` the root, expanded; what was listed is kept.

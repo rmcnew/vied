@@ -73,9 +73,12 @@ features (see [git-trust](#)), and no project configuration.
 
 #### `:Trust [dir]`
 
-Asks again about the current project, or `dir`: the project of the project configuration, else
-that of the current buffer's language servers, else the working directory. The project
-configuration, if it is that project's, is shown first: in full, or, if it changed since it
+Asks again about the current project, or `dir`. The current project is the one the current
+buffer's file is in (the working directory's, for a buffer without a file): the project of the
+project configuration, if the file is in it, else that of the buffer's language servers, else
+its Git repository, else the working directory. A remote project is named with its host or
+container, as in `ssh://build/srv/app`. The project configuration, if it is that project's, is
+shown first: in full, or, if it changed since it
 was approved, as its changes from the approved copy, each with up to three unchanged lines
 around it, removed lines marked `-` and added ones `+`. Trusting a directory trusts
 the projects inside it too, except those with a "Don't trust" of their own; their servers

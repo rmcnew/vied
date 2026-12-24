@@ -247,6 +247,12 @@ impl Editor {
     pub(super) fn run_typeahead(&mut self) {
         let start = self.clock.now();
         loop {
+            // Keys held or stuffed before an authentication prompt never reach it; those
+            // typed at it while it waited for the clipboard do.
+            if self.askpass_input_active() {
+                self.run_askpass_held();
+                return;
+            }
             if self.holds_input() || self.exit.is_some() {
                 return;
             }
@@ -547,6 +553,10 @@ impl Editor {
     }
 
     fn record_macro_keys(&mut self, keys: &[KeyInput]) {
+        // What is typed at a hidden prompt (a password for `ssh`) never goes into a register.
+        if self.command_line_hidden() {
+            return;
+        }
         let sensitive = self.in_skip_listed_buffer();
         if let Some(recording) = self.recording.as_mut() {
             recording.keys.extend_from_slice(keys);

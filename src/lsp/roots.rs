@@ -3,12 +3,18 @@
 //! A root is the nearest directory at or above the file that holds one of the server's root
 //! markers, else the nearest that holds `.git`, else the file's own directory. Directories are
 //! examined through the environment, so the same rules hold for remote files. A program is
-//! installed when it names an executable file, or when one of the environment's `PATH`
-//! directories holds an executable file of that name.
+//! installed when it names an executable file, or when one of the `PATH` directories holds an
+//! executable file of that name: vied's own `PATH` on the local machine, and the one the
+//! remote machine's `sh` has elsewhere (looked through by a script, as `exec` looks).
+
+use std::time::Duration;
 
 use crate::core::location::{EnvPath, Location};
 use crate::core::lsp::protocol::{FoundRoot, RootQuery};
-use crate::env::{EnvHandle, FileKind};
+use crate::env::{CommandSpec, EnvHandle, FileKind, StdioSpec};
+
+/// How long asking a remote shell for a program may take.
+const REMOTE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The marker tried after a server's own.
 const GIT: &str = ".git";
@@ -47,6 +53,9 @@ pub async fn is_installed(env: &EnvHandle, program: &str, path: &[EnvPath]) -> b
             Err(_) => false,
         };
     }
+    if !env.id().is_local() {
+        return remote_installed(env, program).await;
+    }
     for dir in path {
         if let Ok(candidate) = dir.join(program.as_bytes())
             && executable(env.stat(&candidate).await)
@@ -55,6 +64,27 @@ pub async fn is_installed(env: &EnvHandle, program: &str, path: &[EnvPath]) -> b
         }
     }
     false
+}
+
+/// Asks the remote machine's `sh` whether `program`, passed as a positional parameter and never
+/// inside the script, is a program on its `PATH`: not a shell builtin or keyword, which
+/// `command -v` would find too (review M7 M-3).
+async fn remote_installed(env: &EnvHandle, program: &str) -> bool {
+    let spec = CommandSpec::new("sh")
+        .args(["-c", crate::env::FIND_PROGRAM, "sh", program])
+        .stdin(StdioSpec::Null)
+        .stdout(StdioSpec::Null)
+        .stderr(StdioSpec::Null);
+    let Ok(mut child) = env.spawn(&spec).await else {
+        return false;
+    };
+    match tokio::time::timeout(REMOTE_LOOKUP_TIMEOUT, child.wait()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => {
+            let _ = child.kill().await;
+            false
+        }
+    }
 }
 
 /// Finds the root of each server for the file at `location`, and whether its program is

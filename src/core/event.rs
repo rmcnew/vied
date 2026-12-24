@@ -435,6 +435,8 @@ pub enum ServiceMessage {
     /// News from the LSP service: a server started or stopped, a response, a notification,
     /// or a request (design §11).
     Lsp(Box<crate::core::lsp::protocol::LspEvent>),
+    /// News from the environment registry: connections, prompts, and containers (plan M7).
+    Remote(Box<crate::core::remote::RemoteEvent>),
     /// The answer to [`Effect::FindProjectConfig`]: the project configuration found, if any.
     ProjectConfigFound(Option<Box<crate::core::trust::ProjectConfigFile>>),
     /// The answer to [`Effect::ReadApprovedConfig`]: the copy's text, or why it could not be
@@ -990,6 +992,8 @@ pub enum Effect {
     PickerPreview(Box<crate::core::picker::PreviewRequest>),
     /// A command for the LSP service (design §11).
     Lsp(Box<crate::core::lsp::protocol::LspCommand>),
+    /// A command for the environment registry (plan M7).
+    Remote(Box<crate::core::remote::RemoteCommand>),
     /// Shut down and exit.
     Exit(ExitStatus),
 }

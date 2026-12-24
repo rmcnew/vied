@@ -2116,6 +2116,93 @@ fn trusting_a_project_reads_its_configuration_before_servers_start() {
     assert_eq!(started_commands(&effects), ["ra-wrapper"]);
 }
 
+/// Opens `name`, a remote file, answering its read, and says the Git service found it in the
+/// repository at `repo`.
+fn open_remote_in_repo(editor: &mut Editor, name: &str, repo: &str) {
+    let effects = keys(editor, &format!(":e {name}<CR>"));
+    let effects = read(editor, effects, "remote");
+    let mut discovered = false;
+    for effect in effects {
+        if let Effect::Git(command) = effect
+            && let crate::core::git::GitCommand::Discover { request, .. } = *command
+        {
+            discovered = true;
+            let _ = editor.handle(Event::Service(ServiceMessage::Git(Box::new(
+                crate::core::git::GitEvent::Discovered {
+                    request,
+                    result: Ok(Some(path(repo))),
+                },
+            ))));
+        }
+    }
+    assert!(discovered, "the repository of {name} is looked for");
+}
+
+#[test]
+fn bare_trust_in_a_remote_file_asks_about_its_repository_not_the_local_project() {
+    // Review M7 H-2: with a local project configuration, `:Trust` in a remote file asked
+    // about the local project, leaving the remote one untrusted.
+    let (mut editor, _, _) = editor_in_project("x\n", Vec::new(), Some(project("[editor]\n")));
+    let _ = keys(&mut editor, "n");
+    assert!(editor.prompt().is_none());
+    open_remote_in_repo(&mut editor, "ssh://build/srv/app/README.md", "/srv/app");
+    let _ = keys(&mut editor, ":Trust<CR>");
+    let prompt = editor.prompt().expect("the trust question");
+    assert!(
+        prompt
+            .message
+            .contains("Trust the project ssh://build/srv/app?"),
+        "{}",
+        prompt.message
+    );
+    assert!(
+        !prompt.message.contains("config.toml"),
+        "the local project configuration is not this project's: {}",
+        prompt.message
+    );
+    let _ = keys(&mut editor, "t");
+    let host: EnvId = "ssh://build".parse().expect("an ssh id");
+    assert_eq!(editor.trust_of(host.clone(), &path("/srv/app")), Some(true));
+    assert_eq!(editor.trust_of(EnvId::Local, &path("/srv/app")), None);
+    assert_eq!(editor.trust_of(EnvId::Local, &path("/test")), Some(false));
+    assert_eq!(
+        message_text(&editor),
+        "vied: ssh://build/srv/app is trusted"
+    );
+    let _ = keys(&mut editor, ":Trust revoke<CR>");
+    assert_eq!(editor.trust_of(host, &path("/srv/app")), None);
+    // In the local file, `:Trust` asks about the local project.
+    let _ = keys(&mut editor, ":b1<CR>:Trust<CR>");
+    let _ = keys(&mut editor, "q");
+    let prompt = editor.prompt().expect("the trust question");
+    assert!(
+        prompt.message.contains("Trust the project /test?"),
+        "{}",
+        prompt.message
+    );
+}
+
+#[test]
+fn bare_trust_in_a_remote_file_without_servers_asks_about_its_repository() {
+    // Review M7 H-2: without language servers, `:Trust` fell back to the local working
+    // directory.
+    let (mut editor, _, _) = editor_on("x\n", Vec::new());
+    open_remote_in_repo(
+        &mut editor,
+        "container://dev/work/app/notes.txt",
+        "/work/app",
+    );
+    let _ = keys(&mut editor, ":Trust<CR>");
+    let prompt = editor.prompt().expect("the trust question");
+    assert!(
+        prompt
+            .message
+            .contains("Trust the project container://dev/work/app?"),
+        "{}",
+        prompt.message
+    );
+}
+
 #[test]
 fn a_changed_server_configuration_restarts_the_server_with_it() {
     let (mut editor, _, buffer, _) = attached("x\n", incremental("utf-8"));

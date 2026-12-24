@@ -7,7 +7,14 @@ vied [OPTIONS] [FILE]... [-- FILE...]
 ```
 
 Each file is opened in a buffer, and the first is shown. Files whose names begin with `+` or
-`-` go after `--`.
+`-` go after `--`. A file can be remote: `ssh://build-01/etc/hosts` or `container://web/app`
+(see [remote-names](#)). A remote name that needs the machine's home or working directory
+(`ssh://build-01/~/notes.md`, `container://web`) is known once vied has connected: until then
+vied waits, holding the keys typed, and the files keep their order in windows, tab pages, and
+diff mode, with the `+{command}` arguments run on the first. `CTRL-C` stops waiting and leaves
+out the names still waiting; a name whose machine cannot be reached is left out with the
+error. A `+{command}` that reads a file or waits for a connection, such as `+e
+ssh://build-01/~/x`, holds back the ones after it until it is done.
 
 | Argument | Meaning |
 |----------|---------|
@@ -75,6 +82,8 @@ level = "info"
 | `[theme]` | The theme and changes to it; see [config-theme](#) |
 | `[statusline]` | The components of the status line; see [config-statusline](#) |
 | `[git]` | Whether vied uses Git, shows change signs, and shows the cursor line's blame; see [config-git](#) |
+| `[remote]` | When idle connections close and how often remote files are checked; see [config-remote](#) |
+| `[container]` | The container engine and the Dev Containers CLI; see [config-container](#) |
 | `[log] level` | The log level |
 
 #### `:Config edit` {#:Config} {#:Config-edit}

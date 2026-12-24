@@ -24,7 +24,6 @@ use crate::core::editor::{
     Editor, Gutter, ListChars, MessageKind, Output, Prompt, ScreenWindow, Selection, TabLabel,
 };
 use crate::core::git::conflict_marker;
-use crate::core::location::EnvId;
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::presentation::StatusComponent;
 use crate::core::search::{LineMatches, Pattern};
@@ -212,7 +211,14 @@ pub fn draw(frame: &mut Frame<'_>, editor: &Editor) {
             &look,
         );
     }
-    let cursor = super::picker::draw_picker(frame.buffer_mut(), area, editor, &look).or(cursor);
+    let picker_cursor = super::picker::draw_picker(frame.buffer_mut(), area, editor, &look);
+    // The command line asks over the picker only for a password (the picker has its own
+    // query line), and the cursor goes where the answer is typed.
+    let cursor = if editor.mode() == Mode::CommandLine {
+        cursor
+    } else {
+        picker_cursor.or(cursor)
+    };
     let cursor = match editor.output() {
         Some(output) => draw_output(
             frame.buffer_mut(),
@@ -1500,9 +1506,8 @@ fn status_component(
                 .to_string(),
             )
         }
-        StatusComponent::Env => match buffer.location().map(|l| l.env) {
-            Some(EnvId::Local) | None => None,
-        },
+        // A remote environment, with its connection's state unless it is connected.
+        StatusComponent::Env => buffer.location().and_then(|l| editor.env_label(&l.env)),
         StatusComponent::File => Some(editor.buffer_name(buffer)),
         StatusComponent::Flags => {
             let mut flags = Vec::new();
@@ -2774,6 +2779,39 @@ mod tests {
         );
     }
 
+    /// Regression (C-1): with the picker open, the cursor stayed in the picker's query while
+    /// a password was asked on the command line.
+    #[test]
+    fn a_password_asked_over_the_picker_puts_the_cursor_on_the_command_line() {
+        use crate::core::remote::{AskpassKind, AskpassPrompt, RemoteEvent};
+        let config = EditorConfig {
+            width: 80,
+            height: 12,
+            cwd: Some(EnvPath::new("/p").expect("absolute path")),
+            ..EditorConfig::default()
+        };
+        let mut editor = editor_with_config("x\n", "/p/a.txt", config);
+        keys(&mut editor, "\\f");
+        assert!(editor.picker().is_some());
+        let prompt = RemoteEvent::Askpass(AskpassPrompt {
+            id: 1,
+            env: "ssh://build".parse().expect("an environment"),
+            text: "build's password: ".to_owned(),
+            kind: AskpassKind::Secret,
+        });
+        let _ = editor.handle(Event::Service(ServiceMessage::Remote(Box::new(prompt))));
+        keys(&mut editor, "pw");
+        let shown = screen(&editor);
+        let last = shown.lines().nth(11).unwrap_or_default().to_owned();
+        assert!(
+            last.starts_with("ssh://build: build's password:"),
+            "{shown}"
+        );
+        assert!(!shown.contains("pw"), "{shown}");
+        let column = "ssh://build: build's password: ".chars().count();
+        assert!(shown.ends_with(&format!("cursor: {column},11")), "{shown}");
+    }
+
     #[test]
     fn the_picker_marks_matches_and_previews_the_selected_file() {
         let config = EditorConfig {
@@ -2969,7 +3007,7 @@ mod tests {
                     GitCommand::Open { env, root } => {
                         effects.extend(editor.handle(Event::Service(ServiceMessage::Git(
                             Box::new(GitEvent::Opened {
-                                env,
+                                env: env.clone(),
                                 root: root.clone(),
                                 result: Ok(Repository {
                                     root: root.clone(),

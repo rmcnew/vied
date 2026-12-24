@@ -60,6 +60,9 @@ pub(super) enum InputPurpose {
     Copy { from: Location, dir: Location },
     /// `grn`: the new name of the symbol under the cursor.
     LspRename,
+    /// An answer for `ssh` while it connects (design Q1); a `hidden` one is a password and
+    /// is not shown.
+    Askpass { id: u64, hidden: bool },
 }
 
 /// Where `<CR>`, `o`, `s`, `v`, and `t` in the tree, and `<CR>`, `<C-s>`, `<C-v>`, and
@@ -243,8 +246,7 @@ impl Editor {
                     self.tree_reveal.remove(&old);
                 }
                 let buffer = self.add_buffer(None, None);
-                self.trees
-                    .insert(buffer, FileTree::new(Location::local(root)));
+                self.trees.insert(buffer, FileTree::new(root));
                 self.tab.tree = Some(buffer);
                 buffer
             }
@@ -332,7 +334,10 @@ impl Editor {
         let env = tree.env();
         for path in tree.wanted() {
             self.effects.push(Effect::ListTree {
-                location: Location { env, path },
+                location: Location {
+                    env: env.clone(),
+                    path,
+                },
             });
         }
         let lines = tree.lines();
@@ -370,7 +375,10 @@ impl Editor {
                 let env = tree.env();
                 tree.listed_and_expanded()
                     .into_iter()
-                    .map(move |path| Location { env, path })
+                    .map(move |path| Location {
+                        env: env.clone(),
+                        path,
+                    })
             })
             .collect();
         let gone: Vec<Location> = self.tree_watched.difference(&wanted).cloned().collect();
@@ -426,16 +434,21 @@ impl Editor {
     ) {
         let env = match operation {
             TreeOperation::Create { location, .. } | TreeOperation::Remove { location, .. } => {
-                location.env
+                location.env.clone()
             }
-            TreeOperation::Rename { from, .. } | TreeOperation::Copy { from, .. } => from.env,
+            TreeOperation::Rename { from, .. } | TreeOperation::Copy { from, .. } => {
+                from.env.clone()
+            }
         };
         if let Err(reason) = result {
             self.error(format!("vied: {reason}"));
             // A failed copy or deletion of a directory may have done part of its work, which
             // the listings show.
             for dir in operation.changed_directories() {
-                self.tree_directory_changed(Location { env, path: dir });
+                self.tree_directory_changed(Location {
+                    env: env.clone(),
+                    path: dir,
+                });
             }
             return;
         }
@@ -461,7 +474,10 @@ impl Editor {
             }
         }
         for dir in operation.changed_directories() {
-            self.tree_directory_changed(Location { env, path: dir });
+            self.tree_directory_changed(Location {
+                env: env.clone(),
+                path: dir,
+            });
         }
     }
 
@@ -540,7 +556,13 @@ impl Editor {
                     return None;
                 }
                 let path = moved_path(&location.path, &from.path, &to.path)?;
-                Some((id, Location { env: to.env, path }))
+                Some((
+                    id,
+                    Location {
+                        env: to.env.clone(),
+                        path,
+                    },
+                ))
             })
             .collect();
         for (buffer, location) in moved {
@@ -877,7 +899,10 @@ impl Editor {
         let Some(name) = from.path.file_name().map(<[u8]>::to_vec) else {
             return;
         };
-        let dir = Location { env, path: dir };
+        let dir = Location {
+            env: env.clone(),
+            path: dir,
+        };
         if tree.has_entry(&dir.path, &name) {
             let name = String::from_utf8_lossy(&name).into_owned();
             self.ask_input(
@@ -926,7 +951,10 @@ impl Editor {
         let env = tree.env();
         for path in tree.listed_and_expanded() {
             self.effects.push(Effect::ListTree {
-                location: Location { env, path },
+                location: Location {
+                    env: env.clone(),
+                    path,
+                },
             });
         }
     }
@@ -953,6 +981,12 @@ impl Editor {
             return;
         };
         self.redraw = true;
+        if let InputPurpose::Askpass { id, .. } = input.purpose {
+            // The text is cleared from memory once sent (G23); an empty answer is one too.
+            let text = zeroize::Zeroizing::new(text);
+            self.askpass_answered(id, run.then_some(text));
+            return;
+        }
         if !run || text.is_empty() {
             return;
         }
@@ -976,7 +1010,7 @@ impl Editor {
                 };
                 if path != from.path {
                     let to = Location {
-                        env: from.env,
+                        env: from.env.clone(),
                         path,
                     };
                     self.effects
@@ -992,6 +1026,7 @@ impl Editor {
                 self.tree_copy_to(from, to);
             }
             InputPurpose::LspRename => self.lsp_rename(text),
+            InputPurpose::Askpass { .. } => {}
         }
     }
 }
