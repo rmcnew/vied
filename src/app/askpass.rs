@@ -348,7 +348,6 @@ async fn handle(stream: UnixStream, inner: &Arc<Inner>) {
 ///
 /// Returns success with the answer printed, or failure if the prompt was cancelled or refused,
 /// which makes `ssh` stop asking.
-#[must_use]
 pub fn helper(socket: &Path, token: &str, prompt: &str, kind: Option<&str>) -> ExitCode {
     match ask(socket, token, prompt, kind) {
         Ok(Some(answer)) => {
