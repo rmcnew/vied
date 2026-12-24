@@ -24,7 +24,6 @@ use crate::core::editor::{
     Editor, Gutter, ListChars, MessageKind, Output, Prompt, ScreenWindow, Selection, TabLabel,
 };
 use crate::core::git::conflict_marker;
-use crate::core::location::EnvId;
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::presentation::StatusComponent;
 use crate::core::search::{LineMatches, Pattern};
@@ -1500,9 +1499,8 @@ fn status_component(
                 .to_string(),
             )
         }
-        StatusComponent::Env => match buffer.location().map(|l| l.env) {
-            Some(EnvId::Local) | None => None,
-        },
+        // A remote environment, with its connection's state unless it is connected.
+        StatusComponent::Env => buffer.location().and_then(|l| editor.env_label(&l.env)),
         StatusComponent::File => Some(editor.buffer_name(buffer)),
         StatusComponent::Flags => {
             let mut flags = Vec::new();
@@ -2969,7 +2967,7 @@ mod tests {
                     GitCommand::Open { env, root } => {
                         effects.extend(editor.handle(Event::Service(ServiceMessage::Git(
                             Box::new(GitEvent::Opened {
-                                env,
+                                env: env.clone(),
                                 root: root.clone(),
                                 result: Ok(Repository {
                                     root: root.clone(),

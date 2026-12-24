@@ -195,7 +195,10 @@ impl Editor {
                 return;
             };
             // The file is in the server's environment.
-            let location = Location { env: key.env, path };
+            let location = Location {
+                env: key.env.clone(),
+                path,
+            };
             let buffer = self.buffer_for_edit(location);
             match self.buffers.get(buffer) {
                 Some(b)

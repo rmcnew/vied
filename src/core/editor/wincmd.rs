@@ -6,7 +6,7 @@ use crate::core::edit::{Count, Side, SizeChange, WindowCommand};
 use crate::core::event::{DirectoryCheck, Effect};
 use crate::core::ex::{CommandId, ExError};
 use crate::core::layout::{Direction, WindowId};
-use crate::core::location::{EnvPath, Location};
+use crate::core::location::{EnvId, Location};
 use crate::core::options::OptionId;
 use crate::core::text::display_col_of;
 
@@ -33,7 +33,7 @@ enum TabTarget {
 
 /// Whose directory a directory command changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DirScope {
+pub(super) enum DirScope {
     /// `:cd`.
     Global,
     /// `:tcd`.
@@ -872,13 +872,17 @@ impl Editor {
         };
         let previous = self.current_dir().cloned();
         let target = match arg.as_deref() {
-            None => match self.home.clone() {
-                Some(home) => home,
-                None => {
-                    self.error("E472: Command failed");
-                    return;
+            // Vim's `:cd` alone goes home; in a remote directory, to that environment's home.
+            None => {
+                let env = previous.as_ref().map_or(EnvId::Local, |d| d.env.clone());
+                match self.env_home(&env).cloned() {
+                    Some(home) => Location::new(env, home),
+                    None => {
+                        self.error("E472: Command failed");
+                        return;
+                    }
                 }
-            },
+            }
             Some("-") => match self.previous_cwd.clone() {
                 Some(dir) => dir,
                 None => {
@@ -887,22 +891,21 @@ impl Editor {
                 }
             },
             Some(name) => match self.resolve_file(name) {
-                Some(location) => location.path,
+                Some(location) => location,
                 None => return,
             },
         };
         self.previous_cwd = previous;
         self.set_dir(scope, target.clone());
-        self.effects.push(Effect::CheckDirectory {
-            location: Location::local(target),
-        });
+        self.effects
+            .push(Effect::CheckDirectory { location: target });
         self.update_file_registers();
         self.redraw = true;
     }
 
     /// Sets the directory of `scope`, clearing the narrower ones of the current tab page and
     /// window (Vim's `post_chdir()`).
-    fn set_dir(&mut self, scope: DirScope, dir: EnvPath) {
+    pub(super) fn set_dir(&mut self, scope: DirScope, dir: Location) {
         match scope {
             DirScope::Global => {
                 self.tab.cwd = None;
@@ -920,20 +923,19 @@ impl Editor {
     /// The file service's answer to [`Effect::CheckDirectory`]: a directory that exists takes
     /// its canonical name; one that does not is taken back wherever it is still current.
     pub(super) fn directory_checked(&mut self, location: &Location, check: DirectoryCheck) {
-        let path = &location.path;
-        let replace = |dir: &mut Option<EnvPath>, with: Option<EnvPath>| {
-            if dir.as_ref() == Some(path) {
+        let replace = |dir: &mut Option<Location>, with: Option<Location>| {
+            if dir.as_ref() == Some(location) {
                 *dir = with;
             }
         };
         let canonical = match &check {
-            DirectoryCheck::Directory(canonical) => Some(canonical.clone()),
+            DirectoryCheck::Directory(canonical) => Some(location.with_path(canonical.clone())),
             DirectoryCheck::Missing | DirectoryCheck::NotADirectory => None,
         };
         let restore = if canonical.is_some() {
             canonical.clone()
         } else {
-            self.previous_cwd.clone().filter(|p| p != path)
+            self.previous_cwd.clone().filter(|p| p != location)
         };
         replace(&mut self.cwd, restore);
         let local = canonical.clone();
@@ -954,7 +956,7 @@ impl Editor {
         if canonical.is_none() {
             // Vim names the directory as typed; under the directory left, that is the part of
             // the name after it.
-            let full = path.to_string();
+            let full = location.to_string();
             let name = self
                 .previous_cwd
                 .as_ref()

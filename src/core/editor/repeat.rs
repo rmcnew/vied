@@ -247,7 +247,8 @@ impl Editor {
     pub(super) fn run_typeahead(&mut self) {
         let start = self.clock.now();
         loop {
-            if self.holds_input() || self.exit.is_some() {
+            // Keys held or stuffed before an authentication prompt never reach it.
+            if self.holds_input() || self.exit.is_some() || self.askpass_input_active() {
                 return;
             }
             if self.typeahead.has_stuffed() && self.take_interrupt() {
@@ -547,6 +548,10 @@ impl Editor {
     }
 
     fn record_macro_keys(&mut self, keys: &[KeyInput]) {
+        // What is typed at a hidden prompt (a password for `ssh`) never goes into a register.
+        if self.command_line_hidden() {
+            return;
+        }
         let sensitive = self.in_skip_listed_buffer();
         if let Some(recording) = self.recording.as_mut() {
             recording.keys.extend_from_slice(keys);

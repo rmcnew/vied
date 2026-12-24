@@ -71,18 +71,23 @@ async fn compare(
             hash,
         });
     }
-    if modified == expected.modified {
+    if modified.is_some() && modified == expected.modified {
         return Comparison::Same;
     }
-    // Same size, another time: the contents decide, when both hashes are known.
+    // Same size, another time, or no times at all (files inside a container that are not in
+    // a bind mount, design §10.4): the contents decide, when both hashes are known.
     let hash = hash_file(env, path, stat.size, limit).await;
     let now = Fingerprint {
         size: stat.size,
         modified,
         hash,
     };
+    let timeless = modified.is_none() && expected.modified.is_none();
     match (hash, expected.hash) {
+        (Some(new), Some(old)) if new == old && timeless => Comparison::Same,
         (Some(new), Some(old)) if new == old => Comparison::Touched(now),
+        // Without times or hashes, nothing but the size tells a change.
+        (None, _) | (_, None) if timeless => Comparison::Same,
         _ => Comparison::Changed(now),
     }
 }
@@ -181,7 +186,11 @@ pub async fn write_file(
         }
     }
     let stream = tokio_stream_from(rx);
-    let backup_dir = if request.skip_listed {
+    let backup_dir = if !request.location.env.is_local() {
+        // The local backup directory is out of a remote environment's reach: the copy goes
+        // beside the file, and is removed once the write has succeeded.
+        request.location.path.parent()
+    } else if request.skip_listed {
         config.runtime_backup_dir.clone()
     } else {
         config.backup_dir.clone()
@@ -418,6 +427,28 @@ mod tests {
         assert_eq!(
             check_file(&env, &path, &first, 1 << 20).await,
             Some(ExternalChange::Deleted)
+        );
+    }
+
+    #[tokio::test]
+    async fn files_without_times_are_compared_by_their_contents() {
+        // As inside a container, outside its bind mounts (design §10.4).
+        let mem = MemoryEnv::new();
+        mem.set_timeless(true);
+        let env = EnvHandle::new(Arc::new(mem.clone()));
+        let path = EnvPath::new("/d/f.txt").expect("path");
+        mem.add_file(&path, "one\n");
+        let first = fingerprint(&env, &path).await;
+        assert_eq!(first.modified, None);
+        mem.add_file(&path, "one\n");
+        assert_eq!(check_file(&env, &path, &first, 1 << 20).await, None);
+        mem.add_file(&path, "two\n");
+        assert!(
+            matches!(
+                check_file(&env, &path, &first, 1 << 20).await,
+                Some(ExternalChange::Changed(_))
+            ),
+            "the same size, other contents"
         );
     }
 }

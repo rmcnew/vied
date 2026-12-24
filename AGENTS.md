@@ -102,7 +102,7 @@ shortcoming.
 
 The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
 commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), M5
-(language server protocol), and M6 (Git and diff mode) of the
+(language server protocol), M6 (Git and diff mode), and M7 (remote environments) of the
 [implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
 thin binary; the environment abstraction, file loading, and configuration; the terminal UI
 and the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the
@@ -115,9 +115,12 @@ tree, and the fuzzy finder (the picker); and quickfix and location lists, filled
 and `:make`, which run as background jobs and read their output with regex error formats;
 and a Language Server Protocol client over vied's own JSON-RPC transport, with project trust
 and project configuration; and Vim's diff mode, and Git integration through the `git`
-program (the status, change signs, hunks, blame, and conflicts) in trusted projects. Of the
-features above beyond Vim's core, the file browser, the fuzzy finder, LSP support, and Git
-integration are implemented; the others are planned. The core technology
+program (the status, change signs, hunks, blame, and conflicts) in trusted projects; and
+remote environments: SSH hosts through the system `ssh` (with an askpass helper for
+interactive authentication) and containers through the Podman or Docker CLI, with
+`ssh://` and `container://` names, `:Remote`, and `:Container`. Of the features above beyond
+Vim's core, the file browser, the fuzzy finder, LSP support, Git integration, devcontainer
+support, and remote editing over SSH are implemented; the others are planned. The core technology
 stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
 first code that needs them is written.
@@ -141,7 +144,7 @@ Consequences for agents:
 | [`clippy.toml`](clippy.toml) | Clippy configuration (allows `.unwrap()` / `.expect()` in tests while banning them in production code). |
 | [`src/`](src/) | The library ([`src/lib.rs`](src/lib.rs), one module per subsystem) and the thin binary ([`src/main.rs`](src/main.rs)). Rendering snapshots live in [`src/ui/snapshots/`](src/ui/snapshots/). |
 | [`runtime/`](runtime/) | Files built into the binary: the help pages in [`runtime/doc/`](runtime/doc/), Markdown with `{#tag}` targets, which `:help` shows, and the built-in themes in [`runtime/themes/`](runtime/themes/). |
-| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), the line diff checked against Vim's ([`tests/diff_vim.rs`](tests/diff_vim.rs), with fixtures in [`tests/diff/`](tests/diff/)), file-change scenarios, end-to-end tests in a pseudo-terminal, and tests against real language servers (ignored by default). |
+| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), the line diff checked against Vim's ([`tests/diff_vim.rs`](tests/diff_vim.rs), with fixtures in [`tests/diff/`](tests/diff/)), file-change scenarios, the remote feature matrix, end-to-end tests in a pseudo-terminal, and tests against real language servers and remote environments (an `sshd` the test starts, and Podman), ignored by default. |
 | [`proptest-regressions/`](proptest-regressions/) | Inputs that once failed a property test; `proptest` runs them again before new cases. Committed. |
 | [`benches/`](benches/) | Benchmarks (`divan`): the performance baseline in [`benches/baseline.rs`](benches/baseline.rs). |
 | [`.devcontainer/`](.devcontainer/) | Development container: its definition (`devcontainer.json`), image (`Containerfile`), and configuration for Podman inside it (`containers.conf`). |
@@ -162,7 +165,12 @@ The layout follows `rust-instructions.md` and design §24.1:
   `core/` (pure editor logic, including syntax highlighting in `core/syntax/` and the line
   diff in `core/diff/`), `ui/`, `env/`, `files/`, `config/`, `clipboard/`, `persist/`,
   `picker/`, `lsp/` (the LSP service: the JSON-RPC transport and the language servers'
-  processes), `git/` (the Git service, which runs `git`), and `app/`. The pure side of LSP
+  processes), `git/` (the Git service, which runs `git`), and `app/`. SSH hosts and
+  containers are environments in `env/` (`env/ssh.rs`, `env/container.rs`, with the shared
+  POSIX wrapper in `env/posix.rs` and the bind-mount host paths in `env/hostpath.rs`); the
+  registry that makes them on demand, the remote service, and the askpass helper's server
+  are in `app/` (`app/registry.rs`, `app/remote.rs`, `app/askpass.rs`), and the pure side
+  (connection states and messages) is `core/remote.rs`. The pure side of LSP
   (positions, document synchronization, diagnostics, server configuration, and the messages
   between core and service) is `core/lsp/`, and project trust is `core/trust.rs`; likewise the
   pure side of Git (the parsers of `git`'s output and the messages) is `core/git/`. Workers
@@ -541,7 +549,7 @@ them without a strong reason.
 | Text buffer | [`ropey`](https://docs.rs/ropey) (1.6.x) | Built with `default-features = false` (only `simd`), so that `\n` is its only line break (design D32). Store ranges, marks, and cursors as byte offsets; convert to `ropey`'s char indices only at its API boundary. Hand rope clones (O(1)) to background work instead of sharing locks. Design: §5 |
 | Syntax highlighting | [`tree-sitter`](https://docs.rs/tree-sitter) (0.27.x) plus per-language grammar crates | Grammars are compiled in, each behind a `lang-*` Cargo feature (the default `lang-all` enables them all); loading grammars at runtime would need `unsafe` ([§6.3](#63-unsafe-code)). Grammar crates for the languages listed in design §9.2 may be added; others need approval, and updates are reviewed ([§16](#16-git-commits-and-pull-requests)). Queries come from the grammar crates. Parse in the syntax worker (`app::syntax`); the core runs highlight queries for a frame within a match limit and a time budget. Design: §9 |
 | Configuration | [`serde`](https://docs.rs/serde) (1.x) with [`toml`](https://docs.rs/toml) (1.x) | TOML files only; reject unknown keys (`deny_unknown_fields`) and report errors with file, line, and key path. Design: §17 |
-| SSH | [`openssh`](https://docs.rs/openssh) (0.11.x) with [`openssh-sftp-client`](https://docs.rs/openssh-sftp-client) (0.15.x) | Uses the system `ssh` with native multiplexing and `KnownHosts::Strict`; file I/O over SFTP. Build remote commands with `arg` (shell-escaped), never `raw_arg` with untrusted text. Design: §10.3 |
+| SSH | [`openssh`](https://docs.rs/openssh) (0.11.x) with [`openssh-sftp-client`](https://docs.rs/openssh-sftp-client) (0.15.x) | Uses the system `ssh` with native multiplexing (`native-mux` only); vied starts the master itself with `StrictHostKeyChecking=yes`, because the crate's launcher always sets `BatchMode=yes`, and attaches with `Session::resume_mux`; file I/O over SFTP. Build remote commands with `arg` (shell-escaped), never `raw_arg` with untrusted text; values reach remote shells as positional parameters (`env/posix.rs`). `openssh-mux-client` is held at 0.17.9 in `Cargo.lock`, whose `typed-builder` builds with Rust 1.97. Design: §10.3 |
 | AI agents | [`agent-client-protocol`](https://docs.rs/agent-client-protocol) (5.x) | `vied` is an ACP client only, on stable protocol v1. Agents run in the project's environment. Design: §16 |
 
 "Design" refers to the sections of
@@ -854,9 +862,24 @@ AI providers. Treat every boundary as hostile.
   do the same. A test reruns the module in a child process with such variables set. Without
   `vim` or `git`, local runs skip them with a notice; CI fails instead.
 - **Environment conformance.** Every `Environment` implementation passes the shared suite in
-  `src/testing/conformance.rs`, run by [`tests/env_conformance.rs`](tests/env_conformance.rs).
+  `src/testing/conformance.rs`, run by [`tests/env_conformance.rs`](tests/env_conformance.rs)
+  for the local and memory environments, and by [`tests/remote.rs`](tests/remote.rs) for SSH
+  and containers.
   For writes, `MemoryEnv::fail_write_at` injects a failure at each step of a safe write; the
   original file must survive with no temporary file left.
+- **Remote environments.** [`tests/remote.rs`](tests/remote.rs) starts an `sshd` of its own
+  on a free local port, with a generated host key, user key, `known_hosts`, and an
+  `ssh_config` passed with `-F`, so the user's SSH configuration is never read; it checks
+  conformance, reconnecting, refused host keys, and a key passphrase relayed through the
+  askpass helper (the real binary, `CARGO_BIN_EXE_vied`). Its container tests run Alpine and a
+  shell-less image (`registry.k8s.io/pause`) with Podman, check that links in a bind mount
+  never reach host files, and run `:Container up` with the Dev Containers CLI. All are
+  ignored by default (plan A8). [`tests/remote_matrix.rs`](tests/remote_matrix.rs), in the
+  default suite, runs the same scenarios on the local machine, an SSH host, and a container,
+  each a `MemoryEnv` that the registry hands out, the remote ones slowed with
+  `MemoryEnv::set_latency`, with the harness answering the core's `Connect`. In the core, a remote environment is just an `EnvId`;
+  `MemoryEnv::with_id` stands for one in service tests, and `MemoryEnv::set_timeless` reports
+  no modification times, as a container's files outside its mounts do.
 - **File scenarios.** [`tests/file_changes.rs`](tests/file_changes.rs) runs the editor core
   with the real file service over `MemoryEnv`: writes, reloads, and changes made by others. It
   also runs the picker service, with scripted `rg` processes for the files and grep sources.
@@ -982,7 +1005,10 @@ Notes:
 - Tests of real external programs are marked `#[ignore = "requires <program>"]` (plan A8):
   `tests/lsp_servers.rs` runs rust-analyzer, clangd, and gopls on fixture projects with
   `cargo test --locked --all-features --test lsp_servers -- --ignored`, in the `lsp-servers`
-  CI job and in the devcontainer, which has the servers.
+  CI job and in the devcontainer, which has the servers; `tests/remote.rs` runs `sshd`,
+  Podman, and the Dev Containers CLI with
+  `cargo test --locked --all-features --test remote -- --ignored`, in the `remote` CI job and
+  in the devcontainer.
 - CI also runs on macOS, installs Vim for the differential editing tests, fails if a second
   copy of `crossterm` appears, and builds in release mode, where it runs
   `cargo test --release --locked --test release_contracts`.

@@ -71,10 +71,6 @@ impl Editor {
                     self.fail();
                     return;
                 };
-                let root = Location {
-                    env: EnvId::Local,
-                    path: root,
-                };
                 if source == PickerSource::Files {
                     // `git ls-files` runs only in trusted projects (design A12); vied has no
                     // trusted projects yet.

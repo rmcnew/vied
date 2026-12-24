@@ -1534,7 +1534,7 @@ pub trait Environment: Send + Sync + std::fmt::Debug {
 - An `EnvRegistry` in the `app` layer creates environments on demand, shares them between
   buffers, and disconnects idle remote environments after a timeout.
 
-**Naming remote files** (proposed; see [§27](#27-open-questions)):
+**Naming remote files** (decided in M7, Q3):
 
 | Form | Example |
 |------|---------|
@@ -1546,6 +1546,30 @@ pub trait Environment: Send + Sync + std::fmt::Debug {
 `:Remote ssh {host}` and `:Container attach {name}` open a new tab whose working location is
 in that environment.
 
+M7 settled the details. `EnvId` is `Local`, `Ssh(SshHost)` (user, host, port), or
+`Container(ContainerName)`; its text forms are `local`, `ssh://[user@]host[:port]` (an IPv6
+host in brackets), and `container://name`, and they are stored in recovery data. A path of
+`/~` or starting with `/~/` is relative to the home directory, which the environment reports
+when it connects; an absolute path starting with `//` names the path after the first `/`, so
+that a directory `~` at the root can still be named. User, host, and container names that are
+empty, start with `-`, or hold whitespace or control characters are refused (G24); container
+names follow the engines' rule (`[A-Za-z0-9][A-Za-z0-9_.-]*`). The working directory is a
+`Location`: with a remote one, relative, absolute, and `~/` names are in that environment,
+shell commands and jobs run there with `sh -c` (the `shell` option names a local program),
+and `:shell` starts the remote login shell. A name that needs a home or working directory not
+yet known makes its command line wait: the core asks the registry to connect, and runs the
+line again once the environment reports `Connected` (or drops it, with the reason, on
+`Failed`). Host aliases of `~/.ssh/config` (its `Host` lines without patterns) complete after
+`ssh://` and `:Remote ssh`. The status line's `env` component shows the environment and,
+unless connected, its state.
+
+The registry is created with a factory for remote ids; each environment reports its
+connection's states through a status sink, and the app forwards them to the core in order.
+The remote service carries out `:Remote reconnect` and `disconnect`, lists containers, runs
+`devcontainer up`, closes connections idle for `[remote] idle_disconnect_minutes` (default
+30; environments with running processes are never idle), and closes all connections at
+exit.
+
 ### 10.2 Local environment
 
 - File operations use `tokio::fs`; processes use `tokio::process::Command`.
@@ -1555,14 +1579,15 @@ in that environment.
 
 | Aspect | Design |
 |--------|--------|
-| Connection | `openssh` crate using the system `ssh` binary with native multiplexing (ControlMaster). Respects `~/.ssh/config`: host aliases, `ProxyJump`, identities, agents. |
-| Host keys | `KnownHosts::Strict`: unknown or changed host keys fail with a message explaining how to verify the host with `ssh`. Verification is never disabled. |
-| Authentication | Keys and agents work non-interactively. Interactive authentication (passwords, one-time codes, security-key touch) is an open question ([§27](#27-open-questions)). |
+| Connection | The system `ssh` binary as a multiplexing master (`-M -f -N`, `ControlPersist=60`, `ServerAliveInterval=15`), which vied starts itself because the `openssh` crate's launcher always sets `BatchMode=yes`; the crate's native multiplexing client then attaches to the master's control socket (`Session::resume_mux`), reusing a master that still runs. Control sockets are named by a hash of the environment's id in a private directory (the runtime directory, `$XDG_STATE_HOME/vied/run`, or a private directory in the temporary directory when those paths are too long for a socket). Respects `~/.ssh/config`: host aliases, `ProxyJump`, identities, agents. |
+| Host keys | `StrictHostKeyChecking=yes`: unknown or changed host keys fail with a message explaining how to verify the host with `ssh`. Verification is never disabled. |
+| Authentication | Keys and agents work non-interactively. Interactive authentication (passwords, passphrases, one-time codes, confirmations, security-key notices) goes through vied's askpass helper (Q1, decided in M7): `ssh` runs with `SSH_ASKPASS` set to the vied binary and `SSH_ASKPASS_REQUIRE=force`; started with `VIED_ASKPASS_SOCKET` and `VIED_ASKPASS_TOKEN`, the binary relays the prompt to the editor over a Unix socket and prints the answer. Hardening (G23): the socket is in a private directory; the peer's user id must be vied's; each connection attempt has a 256-bit token, accepted only while that attempt runs; prompts name the host; a secret is typed on a hidden command line, never recorded in history or a macro, and held in `zeroize` buffers that are cleared once sent. Prompts queue until the editor is in Normal mode with no other question. Without the helper, `ssh` runs with `BatchMode=yes`. |
 | File operations | SFTP over the multiplexed connection (`openssh-sftp-client`): read, write to a temporary file plus POSIX rename, stat, read directory, create, remove, resolve paths. |
 | Processes | Commands run over the multiplexed connection. The `openssh` crate escapes each argument for the remote shell; vied never concatenates remote command strings. |
-| Change detection | No remote file watching. Checks run on focus, on buffer entry, before writes, and on a slow timer for visible buffers. |
+| Change detection | No remote file watching. Checks run on focus, on buffer entry, before writes, and on a slow timer for visible buffers (`[remote] poll_interval_seconds`, default 15). |
 | Latency | Every operation is asynchronous with progress shown in the status line; directories in the file tree load lazily; the fuzzy finder streams results. |
-| Disconnects | The environment is marked disconnected; buffers keep their text (modified buffers are already in their recovery journals). Operations reconnect with backoff; `:Remote reconnect` forces it. |
+| Disconnects | The environment is marked disconnected; buffers keep their text (modified buffers are already in their recovery journals). Operations reconnect with backoff (1 s, doubling to 60 s); `:Remote reconnect` forces it. Writes of files with several hard links copy the file beside itself first, since the local backup directory is out of reach. |
+| Processes | A short POSIX wrapper, the same text every time, sets the working directory and variables from positional parameters and reports the process id, a missing program, or a missing directory before `exec`; killing a process kills that id on the host. `:!` and `:shell` get the terminal through `ssh -t` over the master. |
 | Remote tools | Language servers, `git`, grep and make jobs, and ACP agents run on the remote host. |
 
 ### 10.4 Devcontainer environment
@@ -1573,8 +1598,8 @@ in that environment.
 | Starting | `:Container up` runs `devcontainer up --workspace-folder <dir> --docker-path <engine>` with the official Dev Containers CLI when it is installed, so that the CLI uses the configured engine; it streams its log to a progress view, and reads the resulting JSON (container ID, remote user, remote workspace folder). If the CLI is missing, vied shows how to install it; attaching still works. |
 | Attaching | `:Container attach` lists running containers (devcontainers are recognized by the labels the CLI sets, such as `devcontainer.local_folder`) and opens a tab inside the chosen one. |
 | Engine | The `podman` CLI by default (D39); `docker` configurable. Using the CLI respects the user's engine configuration (Podman connections, Docker contexts). |
-| Processes | `podman exec -i [-u <user>] [-w <dir>] [-e K=V] <container> <argv...>` (the same with `docker`); arguments are passed directly, without a shell. |
-| Files | Inside a bind mount (from `podman inspect`), vied reads through the host path, which is fast and supports watching. It writes through the host path only when the file's host owner is the current user and the directory is writable on the host; otherwise (for example with rootless engines, or a `remoteUser` whose ID differs) it writes inside the container as the remote user, so ownership and permissions stay correct. Paths outside bind mounts use `exec` with POSIX tools (see below), passing paths as positional parameters (for example `sh -c 'cat > "$1"' sh <path>`), never interpolated into script text. |
+| Processes | `podman exec -i [-u <user>] <container>` with the POSIX wrapper of §10.3 when the container has a shell; `podman exec -i [-u <user>] [-w <dir>] [-e K=V] <container> <argv...>` without one (the same with `docker`). The user is the devcontainer's `remoteUser` (from the `devcontainer.metadata` label), else the container's. `:!` and `:shell` use `exec -it`. |
+| Files | Inside a bind mount (from `podman inspect`), vied reads through the host path, which is fast. The host path is opened one component at a time from the mount's source with `openat` and `O_NOFOLLOW` (through `rustix`, G22); a path with a link anywhere goes through the container instead. It writes through the host path only when the file's host owner is the current user and the directory is writable on the host; otherwise (for example with rootless engines, or a `remoteUser` whose ID differs) it writes inside the container as the remote user, so ownership and permissions stay correct. Paths outside bind mounts use `exec` with POSIX tools (see below), passing paths as positional parameters (for example `sh -c 'cat > "$1"' sh <path>`), never interpolated into script text. |
 | Path translation | Paths inside the container are the canonical paths for language servers, Git, and agents; host paths are used only for local I/O shortcuts. |
 
 **Container requirements.** Bind-mounted paths need nothing in the container beyond what the
@@ -2130,7 +2155,8 @@ trust the project.
   `.vied/config.toml` is kept as `trust/<hash>.toml` in the state directory (mode 0600).
 - The project configuration is found from the working directory upwards when vied starts. It
   may not set the persistence skip list, the log level, `[container]`, or the shell options,
-  nor `[files]`, `[search]`, and `[shell]`, which apply only at startup (G21); such keys are
+  nor `[files]`, `[git]`, `[remote]`, `[search]`, and `[shell]`, which apply only at startup
+  (G21); such keys are
   reported and ignored. The trust question lists every command it configures (the `*prg`
   options, `[grep]` and `[make]` programs, language servers, and every mapping, since a
   mapping can run any command) and shows the whole file. No language server starts before
@@ -2154,8 +2180,8 @@ trust the project.
 | `[git]` | Enable signs, blame display |
 | `[grep]`, `[make]` | The program (`program`, which sets `grepprg` or `makeprg`), the error formats in order (`error_formats`), formats of the user's own (`[[make.custom_formats]]`: `name`, `pattern`, optional `continuation`), and the output limit (`output_limit_mib`) ([§15](#15-quickfix-grep-and-make)) |
 | `[search]` | Total search-cache memory (`cache_limit`), look-ahead for matches that span lines (`lookahead`) |
-| `[remote]` | Idle disconnect timeout, polling interval |
-| `[container]` | Engine (`podman`, the default, or `docker`), `devcontainer` CLI path |
+| `[remote]` | Idle disconnect timeout (`idle_disconnect_minutes`, default 30, 0 for never), polling interval for visible remote files (`poll_interval_seconds`, default 15) |
+| `[container]` | Engine (`engine`: `podman`, the default, or `docker`), `devcontainer` CLI path (`devcontainer`) |
 | `[files]` | Maximum file size (`max_file_size_mib`), recovery journal sync interval, binary detection |
 | `[persist]` | Persistence skip list, register persistence |
 | `[log]` | Log level |
@@ -2493,9 +2519,7 @@ The hex editing mode (D33) follows in a 1.x release.
 
 | # | Question | Proposed answer |
 |---|----------|-----------------|
-| Q1 | How should SSH interactive authentication (passwords, one-time codes, security keys) work? | Implement an `SSH_ASKPASS` helper: vied starts `ssh` with `SSH_ASKPASS` pointing to itself in a helper mode and `SSH_ASKPASS_REQUIRE=force` (OpenSSH 8.4 and later; without it, `ssh` ignores `SSH_ASKPASS` while a terminal is attached). The helper relays prompts to the running editor over a local socket and shows them in the UI. |
 | Q2 | How do agents get credentials on SSH hosts and in containers? | Document that agents must be installed and signed in within that environment; consider forwarding `ANTHROPIC_API_KEY`-style variables only when configured per agent. |
-| Q3 | Is the remote naming syntax (`ssh://`, `container://`) acceptable? | Yes as proposed; also accept host aliases from `~/.ssh/config`. |
 | Q5 | Which format for undo files: JSON or a compact binary format? | Start with versioned JSON behind a magic number and format version, so a later switch to a compact or compressed format (needs a dependency) keeps users' history. |
 | Q6 | Which other option defaults should differ from Vim's (D27)? | The table in [§6.7](#67-options); `mouse=nvi` is decided; confirm `undofile` on. |
 | Q10 | Should LSP snippets be expanded with tab stops? | Plain-text insertion in 1.0; snippet navigation in 1.x. |
@@ -2654,3 +2678,4 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-23 | M5 implementation. Decided D19 differently: `lsp-types` with vied's own JSON-RPC transport, after the spike found `async-lsp` without message limits and bounded queues (§11.2); recorded the service's lifecycle, limits, and restart policy (§11.2), root detection, document synchronization, the LSP keys (G16), popups, edits (G12, G20, G29), and file watching (§11.1, §11.4, §11.5); trust records, the project configuration's restrictions (G21), and the approved copy (§17.1); the keys of `[language_servers.<name>]` (§17.2). |
 | 2026-12-23 | M5 review. The trust question lists every mapping of the project configuration and shows the whole file, no server starts before the project configuration has been looked for and read, and trust decisions cover directories by whole path components ([§17.1](#171-files-and-precedence)). A changed server configuration restarts the server (§11.2). Workspace edits prefer `documentChanges`, apply each document's edits in turn, and are refused for versions a server no longer has or buffers changed while files were read (G20); completion filters as the user types, each item replacing its own range, and an item's other edits join the Insert undo step (§11.5); the LSP keys give way to longer and `<nowait>` mappings of the user's (G16); file watching walks directories on blocking threads and leaves out hidden and ignored new ones (§11.5). |
 | 2026-12-23 | M6 implementation. Decided D18 (in trusted projects only) and D22 (histogram by default); recorded diff groups, filler lines, collapsed regions, the background comparison, and the refused 'diffopt' items ([§13](#13-diff-mode)); the Git service's environment, limits, watching, and polling, the signs, blame, and `[git]` ([§12.3](#123-implementation)); "Show differences" in the recovery prompt (§5.7) and the `:Trust` diff (§17.1). |
+| 2026-12-24 | M7 implementation. Resolved Q1 (the askpass helper, hardened as G23) and Q3 (the names as proposed, with `//` for a root directory `~`), and recorded the remote naming, the working directory as a location, command lines that wait for a connection, and the registry's factory, states, and idle disconnect ([§10.1](#101-the-environment-abstraction)); the SSH master vied starts itself, control sockets, the POSIX process wrapper, and backups beside remote files ([§10.3](#103-ssh-environment)); container users, the shell-less mode, and `openat` host paths (G22, [§10.4](#104-devcontainer-environment)); `[remote]` and `[container]` ([§17.2](#172-structure)). The integration tests start their own `sshd` instead of an SSH server container. |

@@ -350,7 +350,7 @@ impl Manager {
                 let path = Arc::clone(&self.path);
                 let out = self.services.clone();
                 self.helpers.spawn(async move {
-                    let roots = match envs.resolve(location.env) {
+                    let roots = match envs.resolve(location.env.clone()) {
                         Some(env) => find_roots(&env, &location, &servers, &path).await,
                         None => Vec::new(),
                     };
@@ -454,7 +454,7 @@ impl Manager {
         let internal = self.internal_tx.clone();
         let key = key.clone();
         self.tasks.spawn(async move {
-            let Some(env) = envs.resolve(key.env) else {
+            let Some(env) = envs.resolve(key.env.clone()) else {
                 let _ = internal
                     .send(Internal::SpawnFailed {
                         key,
@@ -1094,7 +1094,7 @@ impl Manager {
                         let envs = Arc::clone(&self.envs);
                         let internal = self.internal_tx.clone();
                         self.helpers.spawn(async move {
-                            let result = match envs.resolve(key.env) {
+                            let result = match envs.resolve(key.env.clone()) {
                                 Some(env) => confine(&env, &key.root, &params.edit).await,
                                 None => Err("the environment is not available".into()),
                             };
@@ -1319,7 +1319,7 @@ async fn confine_response(
     key: &ServerKey,
     response: ClientResponse,
 ) -> Result<ClientResponse, String> {
-    let env = envs.resolve(key.env);
+    let env = envs.resolve(key.env.clone());
     match response {
         ClientResponse::CodeActions(actions) => {
             let mut kept = Vec::with_capacity(actions.len());

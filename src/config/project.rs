@@ -5,8 +5,8 @@
 //! A project's file cannot set what would weaken vied's protections (design G21): the
 //! persistence skip list (`[persist]`), the log level (`[log]`), the container engine and
 //! `devcontainer` path (`[container]`), or the shell (`shell` and the other `shell` options of
-//! `[editor]`). Settings that apply only when vied starts (`[files]`, `[git]`, `[search]`,
-//! `[shell]`) are not read from it either. Such keys are reported and ignored. Before the user decides,
+//! `[editor]`). Settings that apply only when vied starts (`[files]`, `[git]`, `[remote]`,
+//! `[search]`, `[shell]`) are not read from it either. Such keys are reported and ignored. Before the user decides,
 //! the trust prompt lists every command the file configures, and every mapping, since the keys
 //! of a mapping can run any command.
 //!
@@ -32,6 +32,7 @@ const RESTRICTED_SECTIONS: &[(&str, &str)] = &[
     ("container", "the container engine runs commands"),
     ("files", "it applies only in the user configuration"),
     ("git", "it applies only in the user configuration"),
+    ("remote", "it applies only in the user configuration"),
     ("search", "it applies only in the user configuration"),
     ("shell", "it applies only in the user configuration"),
 ];

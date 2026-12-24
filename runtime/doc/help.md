@@ -78,6 +78,7 @@ Each page is a Markdown file in vied's source, under `runtime/doc/`. Tags are sh
 | [lsp.md](#lsp) | Language servers, project trust, and the project configuration |
 | [diff.md](#diff-mode) | Diff mode: comparing buffers side by side |
 | [git.md](#git) | Git: the status, change signs, hunks, blame, and conflicts |
+| [remote.md](#remote) | Remote environments: SSH hosts and containers |
 | [options.md](#options) | Options and `:set` |
 | [various.md](#various) | Other commands |
 | [differences.md](#vied-differences) | Where vied differs from Vim |

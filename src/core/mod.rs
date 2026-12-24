@@ -23,6 +23,7 @@ pub mod picker;
 pub mod presentation;
 pub mod quickfix;
 pub mod registers;
+pub mod remote;
 pub mod search;
 pub mod state;
 pub mod syntax;

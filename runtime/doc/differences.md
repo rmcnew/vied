@@ -142,6 +142,9 @@ on purpose, and the Vim features it does not have.
   with its input and output connected to vied, not to temporary files, and its output has a
   size limit. It runs in a process group of its own: `CTRL-C`, or output past the limit,
   kills it and every process it started at once.
+- With a remote working directory, shell commands run on that machine with `sh -c`, not
+  with ['shell'](#), and `:shell` starts the remote login shell ([remote-cwd](#)). There,
+  `CTRL-C` kills the command's own process, not the processes it started.
 - `.` after [`!`](#) starts the same command line again, without the filter typed after it.
 - A count before [`K`](#) is used only as the manual section of `man`; Vim filters lines with
   other programs.

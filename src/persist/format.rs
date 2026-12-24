@@ -106,7 +106,8 @@ impl StoredFingerprint {
 pub struct SnapshotHeader {
     /// The format version.
     pub version: u32,
-    /// The environment of the file (`local`).
+    /// The environment of the file: `local`, `ssh://[user@]host[:port]`, or
+    /// `container://name`. Recovery data of remote files is stored locally (plan M7.5).
     pub env: String,
     /// The file's path, in hexadecimal (paths need not be UTF-8).
     pub path: String,
@@ -128,10 +129,7 @@ impl SnapshotHeader {
     /// The file the data belongs to, if the header names one this version knows.
     #[must_use]
     pub fn location(&self) -> Option<Location> {
-        let env = match self.env.as_str() {
-            "local" => EnvId::Local,
-            _ => return None,
-        };
+        let env = self.env.parse::<EnvId>().ok()?;
         let path = EnvPath::new(from_hex(&self.path)?).ok()?;
         Some(Location { env, path })
     }
@@ -473,6 +471,26 @@ mod tests {
             header.fingerprint.map(|f| f.to_fingerprint()),
             info().fingerprint
         );
+    }
+
+    #[test]
+    fn remote_files_keep_their_environment_in_recovery_data() {
+        for env in ["ssh://alice@build-01:2222", "container://dev"] {
+            let mut info = info();
+            info.location = Location::new(
+                env.parse().expect("an environment"),
+                EnvPath::new("/home/alice/notes.md").expect("path"),
+            );
+            let mut bytes = Vec::new();
+            write_snapshot(&mut bytes, &info, 1, &Text::from("x")).expect("writes");
+            let (header, _) = read_snapshot(&bytes).expect("reads");
+            assert_eq!(header.env, env);
+            assert_eq!(header.location(), Some(info.location.clone()));
+            assert_ne!(
+                location_key(&info.location),
+                location_key(&Location::local(info.location.path.clone()))
+            );
+        }
     }
 
     #[test]

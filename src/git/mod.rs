@@ -159,7 +159,7 @@ async fn run(
             command = commands.recv() => {
                 let Some(command) = command else { break };
                 if let GitCommand::Close { env, root } = &command {
-                    watches.remove(&(*env, root.clone()));
+                    watches.remove(&(env.clone(), root.clone()));
                     continue;
                 }
                 let Some(env) = envs.resolve(command_env(&command)) else {
@@ -175,7 +175,7 @@ async fn run(
             Some((env, root)) = changes.recv() => {
                 // Changes from here on are sent again: the status the core now asks for may
                 // be read before them.
-                if let Some(watch) = watches.get(&(env, root.clone())) {
+                if let Some(watch) = watches.get(&(env.clone(), root.clone())) {
                     watch.pending.store(false, Ordering::Release);
                 }
                 if send(&services, GitEvent::Changed { env, root }).await.is_err() {
@@ -190,19 +190,19 @@ async fn run(
                             break;
                         }
                         let watched = git_dir.as_ref().is_some_and(|dir| {
-                            watch(env, &root, dir, common_dir.as_ref(), &changes_tx)
-                                .map(|w| watches.insert((env, root.clone()), w))
+                            watch(env.clone(), &root, dir, common_dir.as_ref(), &changes_tx)
+                                .map(|w| watches.insert((env.clone(), root.clone()), w))
                                 .is_some()
                         });
                         if !watched
-                            && send(&services, GitEvent::Unwatched { env, root: root.clone() })
+                            && send(&services, GitEvent::Unwatched { env: env.clone(), root: root.clone() })
                                 .await
                                 .is_err()
                         {
                             break;
                         }
                         // The status follows the opening.
-                        if let Some(handle) = envs.resolve(env) {
+                        if let Some(handle) = envs.resolve(env.clone()) {
                             let config = Arc::clone(&config);
                             let running = Arc::clone(&running);
                             tasks.spawn(async move {
@@ -242,7 +242,7 @@ fn command_env(command: &GitCommand) -> EnvId {
         | GitCommand::Status { env, .. }
         | GitCommand::IndexText { env, .. }
         | GitCommand::Blame { env, .. }
-        | GitCommand::Close { env, .. } => *env,
+        | GitCommand::Close { env, .. } => env.clone(),
     }
 }
 
@@ -296,7 +296,7 @@ fn watch(
         });
         if touched
             && !flag.swap(true, Ordering::AcqRel)
-            && changes.try_send((env, root.clone())).is_err()
+            && changes.try_send((env.clone(), root.clone())).is_err()
         {
             // The queue is full (more repositories than it holds) or the service stopped:
             // the next change tries again.
@@ -343,7 +343,7 @@ async fn execute(env: &EnvHandle, config: &GitConfig, command: GitCommand) -> Op
             // differently (through a symbolic link).
             Done::Opened {
                 event: GitEvent::Opened {
-                    env: id,
+                    env: id.clone(),
                     root: root.clone(),
                     result,
                 },

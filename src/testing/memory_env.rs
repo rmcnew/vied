@@ -11,7 +11,7 @@ use futures::{FutureExt, StreamExt};
 
 use crate::env::{
     ByteStream, Child, ChildControl, ChildOutput, ChildStdin, CommandSpec, DirEntry, EnvError,
-    EnvErrorKind, EnvId, EnvOp, EnvPath, Environment, FileKind, FileStat, MAX_SYMLINKS,
+    EnvErrorKind, EnvId, EnvInfo, EnvOp, EnvPath, Environment, FileKind, FileStat, MAX_SYMLINKS,
     ProcessStatus, RemoveKind, WriteMethod, WriteOptions, WriteReport,
 };
 
@@ -126,6 +126,14 @@ struct State {
     served: Vec<Served>,
     spawned: Vec<CommandSpec>,
     unique: u64,
+    /// The id it reports: the local machine unless set.
+    id: EnvId,
+    /// What connecting reports.
+    info: EnvInfo,
+    /// Report no modification times, as for files inside a container outside its mounts.
+    timeless: bool,
+    /// How long each operation waits before it runs, as over a network.
+    latency: Duration,
 }
 
 impl State {
@@ -224,11 +232,15 @@ fn is_child_of(candidate: &[u8], dir: &[u8]) -> bool {
     candidate.len() > prefix.len() && candidate.starts_with(&prefix)
 }
 
-fn file_stat(inode: &Inode) -> FileStat {
+fn file_stat(inode: &Inode, timeless: bool) -> FileStat {
     FileStat {
         kind: FileKind::File,
         size: u64::try_from(inode.data.len()).unwrap_or(u64::MAX),
-        modified: SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(inode.modified)),
+        modified: if timeless {
+            None
+        } else {
+            SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(inode.modified))
+        },
         mode: inode.mode,
         read_only: inode.mode & 0o222 == 0,
     }
@@ -270,6 +282,39 @@ impl MemoryEnv {
             .nodes
             .insert(b"/".to_vec(), Node::Dir { writable: true });
         env
+    }
+
+    /// Creates an empty file system that stands for the environment `id`, such as an SSH
+    /// host in tests of remote editing.
+    #[must_use]
+    pub fn with_id(id: EnvId) -> Self {
+        let env = Self::new();
+        env.lock().id = id;
+        env
+    }
+
+    /// Makes `stat` report no modification times, as a container's files outside its bind
+    /// mounts do, so that changes are found by their contents.
+    pub fn set_timeless(&self, timeless: bool) {
+        self.lock().timeless = timeless;
+    }
+
+    /// Makes every operation wait `latency` before it runs, as a remote environment's do.
+    pub fn set_latency(&self, latency: Duration) {
+        self.lock().latency = latency;
+    }
+
+    /// Waits for the latency set with [`MemoryEnv::set_latency`], if any.
+    async fn delay(&self) {
+        let latency = self.lock().latency;
+        if !latency.is_zero() {
+            tokio::time::sleep(latency).await;
+        }
+    }
+
+    /// Sets what [`Environment::connect`] reports: the home and working directories.
+    pub fn set_info(&self, info: EnvInfo) {
+        self.lock().info = info;
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -592,7 +637,7 @@ impl MemoryEnv {
         let state = self.lock();
         let stat = state
             .file(target.as_bytes())
-            .map(|(_, inode)| file_stat(inode))
+            .map(|(_, inode)| file_stat(inode, state.timeless))
             .ok_or_else(|| not_found(EnvOp::Write, &target))?;
         Ok(WriteReport {
             target,
@@ -673,11 +718,21 @@ fn not_found(op: EnvOp, path: &EnvPath) -> EnvError {
 
 impl Environment for MemoryEnv {
     fn id(&self) -> EnvId {
-        EnvId::Local
+        self.lock().id.clone()
+    }
+
+    fn connect(&self) -> BoxFuture<'_, Result<EnvInfo, EnvError>> {
+        let info = self.lock().info.clone();
+        async move {
+            self.delay().await;
+            Ok(info)
+        }
+        .boxed()
     }
 
     fn read_stream<'a>(&'a self, path: &'a EnvPath) -> BoxFuture<'a, Result<ByteStream, EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::Read, Some(path))?;
             let mut state = self.lock();
             let key = path.as_bytes().to_vec();
@@ -732,6 +787,7 @@ impl Environment for MemoryEnv {
 
     fn stat<'a>(&'a self, path: &'a EnvPath) -> BoxFuture<'a, Result<FileStat, EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::Stat, Some(path))?;
             let state = self.lock();
             let key = state
@@ -741,7 +797,7 @@ impl Environment for MemoryEnv {
                 Some(Node::File(ino)) => state
                     .inodes
                     .get(ino)
-                    .map(file_stat)
+                    .map(|inode| file_stat(inode, state.timeless))
                     .ok_or_else(|| not_found(EnvOp::Stat, path)),
                 Some(Node::Dir { writable }) => Ok(FileStat {
                     kind: FileKind::Directory,
@@ -758,6 +814,7 @@ impl Environment for MemoryEnv {
 
     fn read_dir<'a>(&'a self, path: &'a EnvPath) -> BoxFuture<'a, Result<Vec<DirEntry>, EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::ListDir, Some(path))?;
             let state = self.lock();
             match state.nodes.get(path.as_bytes()) {
@@ -795,6 +852,7 @@ impl Environment for MemoryEnv {
 
     fn create_dir<'a>(&'a self, path: &'a EnvPath) -> BoxFuture<'a, Result<(), EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::CreateDir, Some(path))?;
             let mut state = self.lock();
             let key = path.as_bytes().to_vec();
@@ -822,6 +880,7 @@ impl Environment for MemoryEnv {
         to: &'a EnvPath,
     ) -> BoxFuture<'a, Result<(), EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::Rename, Some(from))?;
             let mut state = self.lock();
             let from_key = from.as_bytes().to_vec();
@@ -852,6 +911,7 @@ impl Environment for MemoryEnv {
         kind: RemoveKind,
     ) -> BoxFuture<'a, Result<(), EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::Remove, Some(path))?;
             let mut state = self.lock();
             let key = path.as_bytes().to_vec();
@@ -889,6 +949,7 @@ impl Environment for MemoryEnv {
 
     fn canonicalize<'a>(&'a self, path: &'a EnvPath) -> BoxFuture<'a, Result<EnvPath, EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::Canonicalize, Some(path))?;
             let state = self.lock();
             match state.resolve(path.as_bytes()) {
@@ -907,11 +968,16 @@ impl Environment for MemoryEnv {
         data: ByteStream,
         options: &'a WriteOptions,
     ) -> BoxFuture<'a, Result<WriteReport, EnvError>> {
-        self.write(path, data, options).boxed()
+        async move {
+            self.delay().await;
+            self.write(path, data, options).await
+        }
+        .boxed()
     }
 
     fn spawn<'a>(&'a self, command: &'a CommandSpec) -> BoxFuture<'a, Result<Child, EnvError>> {
         async move {
+            self.delay().await;
             self.injected(EnvOp::Spawn, None)?;
             let program = command.program().to_string_lossy().into_owned();
             let args: Vec<String> = command

@@ -171,7 +171,7 @@ impl World {
                 },
                 GitCommand::Open { env, root } => {
                     let opened = GitEvent::Opened {
-                        env,
+                        env: env.clone(),
                         root: root.clone(),
                         result: Ok(Repository {
                             root: root.clone(),

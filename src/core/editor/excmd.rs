@@ -183,6 +183,12 @@ impl Editor {
             let failed = std::mem::take(&mut self.failed);
             let marks = self.line_marks();
             let completed = self.execute_ex(command, &text, next.clone());
+            if self.line_waits_for_env(&text) {
+                // A file name needs a remote environment's home directory: the line runs
+                // again from this command once it has connected.
+                self.failed = failed;
+                return;
+            }
             let ok = completed && !self.failed;
             self.failed |= failed;
             if let Some(confirm) = self.confirm.as_mut() {
@@ -470,6 +476,8 @@ impl Editor {
             CommandId::Lsp => self.ex_lsp(&call.command.args),
             CommandId::Trust => self.ex_trust(&call.command.args),
             CommandId::Git => self.ex_git(&call.command.args),
+            CommandId::Remote => self.ex_remote(&call.command.args),
+            CommandId::Container => self.ex_container(&call.command.args),
             CommandId::Recover => {
                 if let Ok(file) = self.ex_file_arg(&call) {
                     self.recover_command(bang, file.as_deref());

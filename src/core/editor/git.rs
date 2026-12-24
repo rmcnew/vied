@@ -205,7 +205,7 @@ impl Editor {
 
     /// The repository holding `location`, the innermost if they nest.
     fn repo_index(&self, location: &Location) -> Option<usize> {
-        self.repo_index_at(location.env, &location.path)
+        self.repo_index_at(location.env.clone(), &location.path)
     }
 
     /// The innermost repository holding `path` in `env`.
@@ -251,7 +251,7 @@ impl Editor {
         }
         repo.status_pending = true;
         let command = GitCommand::Status {
-            env: repo.env,
+            env: repo.env.clone(),
             root: repo.root.clone(),
         };
         self.git_effect(command);
@@ -300,7 +300,7 @@ impl Editor {
             let Some(dir) = location.path.parent() else {
                 continue;
             };
-            let key = (location.env, dir);
+            let key = (location.env.clone(), dir);
             if self.git.outside.contains(&key)
                 || self.git.discovering.values().any(|k| *k == key)
                 || wanted.contains(&key)
@@ -312,7 +312,9 @@ impl Editor {
         for (env, dir) in wanted {
             self.git.next_request += 1;
             let request = self.git.next_request;
-            self.git.discovering.insert(request, (env, dir.clone()));
+            self.git
+                .discovering
+                .insert(request, (env.clone(), dir.clone()));
             self.git_effect(GitCommand::Discover { request, env, dir });
         }
     }
@@ -324,8 +326,8 @@ impl Editor {
             let Some(repo) = self.git.repos.get(index) else {
                 continue;
             };
-            let trusted = self.trust_of(repo.env, &repo.root) == Some(true);
-            let (env, root) = (repo.env, repo.root.clone());
+            let trusted = self.trust_of(repo.env.clone(), &repo.root) == Some(true);
+            let (env, root) = (repo.env.clone(), repo.root.clone());
             match (&repo.state, trusted) {
                 (RepoState::Untrusted, true) => {
                     if let Some(repo) = self.git.repos.get_mut(index) {
@@ -444,12 +446,12 @@ impl Editor {
         root: &EnvPath,
         result: Result<crate::core::git::Repository, GitError>,
     ) {
-        let Some(index) = self.find_repo(env, root) else {
+        let Some(index) = self.find_repo(env.clone(), root) else {
             return;
         };
         // The service checked that `git` opened the repository at `root`; it opens only in
         // a project that is still trusted.
-        let trusted = self.trust_of(env, root) == Some(true);
+        let trusted = self.trust_of(env.clone(), root) == Some(true);
         let Some(repo) = self.git.repos.get_mut(index) else {
             return;
         };
@@ -665,7 +667,7 @@ impl Editor {
                         continue;
                     };
                     let command = GitCommand::IndexText {
-                        env: repo.env,
+                        env: repo.env.clone(),
                         root: repo.root.clone(),
                         path,
                         buffer,
@@ -827,7 +829,7 @@ impl Editor {
         let Some(repo) = self.git.repos.get(index) else {
             return;
         };
-        let (env, root) = (repo.env, repo.root.clone());
+        let (env, root) = (repo.env.clone(), repo.root.clone());
         for (id, buf) in &self.buffers {
             let inside = buf
                 .location()
@@ -1111,7 +1113,7 @@ impl Editor {
         }
         let blame = GitCommand::Blame {
             request,
-            env: repo.env,
+            env: repo.env.clone(),
             root: repo.root.clone(),
             path,
             line: line + 1,

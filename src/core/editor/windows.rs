@@ -36,7 +36,7 @@ pub(super) struct TabPage {
     /// the current one.
     pub(super) windows: BTreeMap<WindowId, Window>,
     /// The tab page's own working directory (`:help :tcd`).
-    pub(super) cwd: Option<EnvPath>,
+    pub(super) cwd: Option<Location>,
     /// The buffer of the tab page's file tree, once it has one.
     pub(super) tree: Option<BufferId>,
     /// The tab page's diff mode (`:help diff`: each tab page has its own).
@@ -191,7 +191,7 @@ impl Editor {
 
     /// The current directory (`:help current-directory`): the window's own (`:lcd`), the tab
     /// page's (`:tcd`), or the global one (`:cd`).
-    pub(super) fn current_dir(&self) -> Option<&EnvPath> {
+    pub(super) fn current_dir(&self) -> Option<&Location> {
         self.window
             .cwd()
             .or(self.tab.cwd.as_ref())
@@ -218,11 +218,20 @@ impl Editor {
             let dir = dir.strip_suffix(b"/").unwrap_or(dir);
             path.strip_prefix(dir)?.strip_prefix(b"/")
         };
-        if let Some(rest) = under(self.current_dir()).filter(|r| !r.is_empty()) {
+        let cwd = self
+            .current_dir()
+            .filter(|dir| dir.env == location.env)
+            .map(|dir| &dir.path);
+        if let Some(rest) = under(cwd).filter(|r| !r.is_empty()) {
             return String::from_utf8_lossy(rest).into_owned();
         }
-        if let Some(rest) = under(self.home.as_ref()) {
-            return format!("~/{}", String::from_utf8_lossy(rest));
+        if let Some(rest) = under(self.env_home(&location.env)) {
+            let rest = String::from_utf8_lossy(rest);
+            return if location.env.is_local() {
+                format!("~/{rest}")
+            } else {
+                format!("{}/~/{rest}", location.env)
+            };
         }
         location.to_string()
     }

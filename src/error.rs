@@ -33,6 +33,9 @@ pub enum Error {
     /// A path is invalid.
     #[error(transparent)]
     Path(#[from] crate::core::location::PathError),
+    /// A user, host, or container name is invalid.
+    #[error(transparent)]
+    Name(#[from] crate::core::location::NameError),
     /// A change does not fit the text it is applied to.
     #[error(transparent)]
     Change(#[from] crate::core::text::ChangeError),

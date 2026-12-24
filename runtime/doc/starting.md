@@ -7,7 +7,9 @@ vied [OPTIONS] [FILE]... [-- FILE...]
 ```
 
 Each file is opened in a buffer, and the first is shown. Files whose names begin with `+` or
-`-` go after `--`.
+`-` go after `--`. A file can be remote: `ssh://build-01/etc/hosts` or `container://web/app`
+(see [remote-names](#)); a remote name that needs the machine's home or working directory
+opens once vied has connected.
 
 | Argument | Meaning |
 |----------|---------|
@@ -75,6 +77,8 @@ level = "info"
 | `[theme]` | The theme and changes to it; see [config-theme](#) |
 | `[statusline]` | The components of the status line; see [config-statusline](#) |
 | `[git]` | Whether vied uses Git, shows change signs, and shows the cursor line's blame; see [config-git](#) |
+| `[remote]` | When idle connections close and how often remote files are checked; see [config-remote](#) |
+| `[container]` | The container engine and the Dev Containers CLI; see [config-container](#) |
 | `[log] level` | The log level |
 
 #### `:Config edit` {#:Config} {#:Config-edit}

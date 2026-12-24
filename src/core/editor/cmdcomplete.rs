@@ -166,6 +166,21 @@ fn theme_names(word: &str, files: &[ListedEntry]) -> Vec<String> {
     names
 }
 
+/// Escapes the characters that ex commands give a meaning in a file name (Vim's
+/// `fnameescape()`), so that the name can be put on a command line as one argument.
+///
+/// # Examples
+///
+/// ```
+/// use vied::core::editor::fnameescape;
+///
+/// assert_eq!(fnameescape("ssh://h/~/a b%"), "ssh://h/~/a\\ b\\%");
+/// ```
+#[must_use]
+pub fn fnameescape(name: &str) -> String {
+    escape(name, FILE_ESCAPED)
+}
+
 fn escape(text: &str, special: &[char]) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -385,6 +400,34 @@ impl Editor {
             CommandId::Cd | CommandId::Lcd | CommandId::Tcd => {
                 return self.complete_file(start, word, true, backward);
             }
+            CommandId::Remote => {
+                // The action, then a host for `ssh` or an environment used before.
+                let before = self.command_line.get(..start).unwrap_or("");
+                let mut words = before.split_whitespace().skip(1);
+                match (words.next(), words.next()) {
+                    (None, _) => fixed(&["list", "ssh", "reconnect", "disconnect"]),
+                    (Some("ssh"), None) => {
+                        let hosts: Vec<&str> =
+                            self.remote.hosts().iter().map(String::as_str).collect();
+                        fixed(&hosts)
+                    }
+                    (Some("reconnect" | "disconnect"), None) => {
+                        let names = self.remote.env_names();
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        fixed(&names)
+                    }
+                    _ => return false,
+                }
+            }
+            CommandId::Container => {
+                let before = self.command_line.get(..start).unwrap_or("");
+                let mut words = before.split_whitespace().skip(1);
+                match (words.next(), words.next()) {
+                    (None, _) => fixed(&["attach", "up"]),
+                    (Some("up"), None) => return self.complete_file(start, word, false, backward),
+                    _ => return false,
+                }
+            }
             _ if spec.takes_file_name() => return self.complete_file(start, word, false, backward),
             _ => return false,
         };
@@ -512,6 +555,20 @@ impl Editor {
                 .filter(|b| b.location().is_some())
                 .map(|b| escape(&self.buffer_name(b), FILE_ESCAPED))
                 .into_iter()
+                .collect();
+            self.offer_completion(start, matches.clone(), matches, start, backward);
+            return true;
+        }
+        // `ssh://` and a host from `~/.ssh/config`, before any path.
+        if let Some(host) = word.strip_prefix(crate::core::location::SSH_SCHEME)
+            && !host.contains('/')
+        {
+            let matches: Vec<String> = self
+                .remote
+                .hosts()
+                .iter()
+                .filter(|h| h.starts_with(host))
+                .map(|h| format!("{}{h}", crate::core::location::SSH_SCHEME))
                 .collect();
             self.offer_completion(start, matches.clone(), matches, start, backward);
             return true;
