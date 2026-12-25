@@ -34,8 +34,9 @@ pub const INVALID_PARAMS: i64 = -32602;
 /// An error of the connection to a language server or an agent.
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
-    /// The server's output ended in the middle of a message.
-    #[error("the server's output ended in the middle of a message")]
+    /// The program's output (a language server's or an agent's) ended in the middle of a
+    /// message.
+    #[error("the program's output ended in the middle of a message")]
     Truncated,
     /// Reading or writing failed.
     #[error("{0}")]

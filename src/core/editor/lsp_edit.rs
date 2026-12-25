@@ -955,6 +955,13 @@ impl Editor {
         self.pending_write.is_some() || self.format_write.as_ref().is_some_and(|f| !f.done)
     }
 
+    /// Returns `true` while a write of `buffer` waits for it to be formatted.
+    pub(super) fn formatting_before_write(&self, buffer: BufferId) -> bool {
+        self.format_write
+            .as_ref()
+            .is_some_and(|f| !f.done && f.buffer == buffer)
+    }
+
     /// Before a write of a buffer's whole own file: formats it first if its language says so
     /// and a server can. Returns `true` if the write waits for the formatting.
     pub(super) fn format_before_write(&mut self, spec: &super::files::WriteSpec<'_>) -> bool {
@@ -1025,6 +1032,14 @@ impl Editor {
         self.write_buffer(&spec);
         // The write started, or was refused with a message: either way nothing waits now.
         self.format_write = None;
+        if spec.then.for_agent() && !self.is_writing(buffer) {
+            // The agent queue hears of a refusal, as of a failed write.
+            let reason = self.message.as_ref().map_or_else(
+                || "vied could not write the file".to_string(),
+                |m| m.text().to_string(),
+            );
+            self.agent_save_done(buffer, Err(reason));
+        }
         if !self.writing() {
             // Refused: as when a write of `:wa` cannot start, the rest is not written.
             self.write_queue = None;

@@ -117,8 +117,10 @@ fn git_busy(command: crate::core::git::GitCommand) -> Option<crate::core::git::G
 }
 
 /// What the core learns when an agent command cannot be queued (design §4.7): a start or a
-/// prompt fails, a request of the agent's is answered with an error, so that the agent does
-/// not wait for it; the others are dropped.
+/// prompt fails, and a mode change or an answer to the agent is reported as not made; the
+/// others are dropped. The ACP service keeps room in its queue for the answers to the agents'
+/// requests, which it bounds, and for stopping, cancelling, and signing in, so that those are
+/// queued while it runs.
 fn agent_busy(
     command: crate::core::agent::protocol::AgentCommand,
 ) -> Option<crate::core::agent::protocol::AgentEvent> {

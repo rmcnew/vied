@@ -8,13 +8,16 @@
 //!
 //! A path is checked twice, as given (after `.` and `..` are taken out) and resolved, and
 //! counts as outside if either is. A file that does not exist yet resolves through its
-//! nearest existing ancestor: the components after it cannot be links.
+//! nearest existing ancestor, once the listings of the directories on the way show that none
+//! of the missing components is there after all: a symbolic link whose target does not exist
+//! fails to resolve as a missing file does, and a write through it would create its target,
+//! wherever that is (review M8 C-1). Such a path counts as outside.
 
 use contracts::*;
 
 use crate::core::agent::protocol::Place;
 use crate::core::location::EnvPath;
-use crate::env::{EnvErrorKind, EnvHandle};
+use crate::env::{EnvErrorKind, EnvHandle, FileKind};
 use crate::lsp::confine::{protected_dir, under};
 
 /// The path with `.` components and repeated slashes taken out and each `..` applied to the
@@ -81,13 +84,22 @@ fn worse(a: Place, b: Place) -> Place {
 }
 
 /// Resolves `path` through the environment, following symbolic links; a path that does not
-/// exist resolves through its nearest existing ancestor. `None` if nothing can be resolved.
+/// exist resolves through its nearest existing ancestor. `None` if nothing can be resolved,
+/// and for a path through a symbolic link whose target does not exist.
 async fn resolve(env: &EnvHandle, path: &EnvPath) -> Option<EnvPath> {
     let mut missing: Vec<Vec<u8>> = Vec::new();
     let mut current = path.clone();
     loop {
         match env.canonicalize(&current).await {
             Ok(resolved) => {
+                // Of the names that did not resolve, only the first can be there at all: the
+                // others are in a directory that does not exist. If it is there, it is a link
+                // to nothing, and the path counts as outside (review M8 C-1).
+                if let Some(first) = missing.last()
+                    && listed(env, &resolved, first).await?
+                {
+                    return None;
+                }
                 let mut out = resolved;
                 for part in missing.iter().rev() {
                     out = out.join(part).ok()?;
@@ -101,6 +113,17 @@ async fn resolve(env: &EnvHandle, path: &EnvPath) -> Option<EnvPath> {
             Err(_) => return None,
         }
     }
+}
+
+/// Whether directory `dir` (resolved) lists an entry named `name`, without following links;
+/// `None` if it cannot be listed. A symbolic link whose name differs from `name` only in ASCII
+/// case counts too, so that a link to nothing is found on a file system that ignores case; on
+/// one that does not, such a match only makes the path count as outside.
+async fn listed(env: &EnvHandle, dir: &EnvPath, name: &[u8]) -> Option<bool> {
+    let entries = env.read_dir(dir).await.ok()?;
+    Some(entries.iter().any(|e| {
+        e.name == name || (e.kind == FileKind::Symlink && e.name.eq_ignore_ascii_case(name))
+    }))
 }
 
 /// Where `path` lies with respect to the project at `root` (both normalized beforehand), after
@@ -137,8 +160,42 @@ mod tests {
         memory.add_file(&path("/home/me/.profile"), &b"x"[..]);
         memory.add_symlink(&path("/p/out"), b"/home/me");
         memory.add_symlink(&path("/p/hooks"), b"/p/.git/hooks");
+        // Links whose targets do not exist yet.
+        memory.add_symlink(&path("/p/keys"), b"/home/me/.ssh/authorized_keys");
+        memory.add_file(&path("/home/me/.ssh/known_hosts"), &b"x"[..]);
+        memory.add_symlink(&path("/p/hook"), b".git/hooks/pre-commit");
+        memory.add_symlink(&path("/p/src/gone"), b"/nowhere/at/all");
+        memory.add_symlink(&path("/p/.git/hooks/post-merge"), b"/nowhere/else");
         let env: Arc<dyn Environment> = Arc::new(memory);
         EnvHandle::new(env)
+    }
+
+    #[tokio::test]
+    async fn links_to_files_that_do_not_exist_are_outside() {
+        // Review M8 C-1: they failed to resolve as missing files do, and counted as inside, so
+        // that a write allowed for the turn would have created their targets unasked.
+        let env = env();
+        let root = path("/p");
+        for link in [
+            "/p/keys",
+            "/p/hook",
+            "/p/KEYS",
+            "/p/src/gone",
+            "/p/src/gone/x",
+            // Reached through a link to a directory.
+            "/p/hooks/post-merge",
+        ] {
+            assert_eq!(
+                place(&env, &root, &path(link)).await,
+                Place::Outside,
+                "{link}"
+            );
+        }
+        // A new file beside them is still inside.
+        assert_eq!(
+            place(&env, &root, &path("/p/src/new.rs")).await,
+            Place::Inside
+        );
     }
 
     #[tokio::test]

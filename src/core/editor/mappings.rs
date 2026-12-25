@@ -490,6 +490,8 @@ impl Editor {
         self.trust.project_pending = false;
         let lsp_changed = self.lsp.config != update.lsp;
         self.lsp.config = update.lsp;
+        // Running sessions keep the configuration they started with.
+        self.agents.config = update.agents;
         if lsp_changed {
             self.lsp_reconfigured();
         }
@@ -873,6 +875,7 @@ mod tests {
             presentation: Default::default(),
             quickfix: Default::default(),
             lsp: crate::core::lsp::config::LspConfig::default(),
+            agents: Default::default(),
             errors: Vec::new(),
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(
@@ -934,6 +937,7 @@ mod tests {
             presentation: Default::default(),
             quickfix: Default::default(),
             lsp: crate::core::lsp::config::LspConfig::default(),
+            agents: Default::default(),
             errors: vec!["c:1:1: one".into(), "c:2:1: two".into()],
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(

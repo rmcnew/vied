@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::core::buffer::{BufferId, BufferKind, LoadState, Revision, SaveFormat};
+use crate::core::buffer::{Buffer, BufferId, BufferKind, LoadState, Revision, SaveFormat};
 use crate::core::diff::{DiffError, DiffJob, DiffJobKind, DiffKey, DiffOptions, DiffOutcome, Hunk};
 use crate::core::edit::motion::{Curswant, MotionOutcome};
 use crate::core::edit::{Count, MotionKind};
@@ -1250,9 +1250,18 @@ impl Editor {
             return;
         }
         let current = self.window_id();
+        // The base is a copy of a version of the file, so it shares the file's place on the
+        // persistence skip list (review M8 M-4).
+        let skip_listed = self
+            .buffers
+            .get(self.window.buffer())
+            .is_some_and(Buffer::may_be_skip_listed);
         let base = self.add_buffer(None, None);
         if let Some(buf) = self.buffers.get_mut(base) {
             buf.set_listing(BufferKind::DiffBase, name, text);
+            if skip_listed {
+                buf.set_skip_listed(true);
+            }
         }
         if !self.split_window_at(Direction::Row, None, None, Some(false)) {
             self.remove_buffer(base, Removal::Wipe, true);

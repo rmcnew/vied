@@ -95,7 +95,7 @@ pub(super) fn utf8(arg: &std::ffi::OsStr, path: Option<&EnvPath>) -> Result<Stri
 /// Returns an error of kind [`EnvErrorKind::InvalidInput`] if an argument, variable, or the
 /// directory is not UTF-8, or a variable's name is not a shell variable's name.
 pub(super) fn wrapped(command: &CommandSpec) -> Result<Vec<String>, EnvError> {
-    wrap_with(WRAPPER, command)
+    wrap_with(WRAPPER, command, Variables::Arguments)
 }
 
 /// The argument vector that runs `command` with the terminal, through
@@ -105,10 +105,58 @@ pub(super) fn wrapped(command: &CommandSpec) -> Result<Vec<String>, EnvError> {
 ///
 /// As [`wrapped`].
 pub(super) fn terminal_wrapped(command: &CommandSpec) -> Result<Vec<String>, EnvError> {
-    wrap_with(TERMINAL_WRAPPER, command)
+    wrap_with(TERMINAL_WRAPPER, command, Variables::Arguments)
 }
 
-fn wrap_with(script: &str, command: &CommandSpec) -> Result<Vec<String>, EnvError> {
+/// As [`wrapped`], for a wrapper whose environment already holds `command`'s variables: the
+/// container engine sets them from its own environment (`-e NAME`), so that their values are
+/// on no command line, where other users of the machine could read them (review M8 H-5).
+///
+/// # Errors
+///
+/// As [`wrapped`].
+pub(super) fn wrapped_inheriting(command: &CommandSpec) -> Result<Vec<String>, EnvError> {
+    wrap_with(WRAPPER, command, Variables::Inherited)
+}
+
+/// As [`terminal_wrapped`], for a wrapper whose environment already holds `command`'s
+/// variables.
+///
+/// # Errors
+///
+/// As [`wrapped`].
+pub(super) fn terminal_wrapped_inheriting(command: &CommandSpec) -> Result<Vec<String>, EnvError> {
+    wrap_with(TERMINAL_WRAPPER, command, Variables::Inherited)
+}
+
+/// The checked names of `command`'s variables.
+///
+/// # Errors
+///
+/// As [`wrapped`].
+pub(super) fn variable_names(command: &CommandSpec) -> Result<Vec<String>, EnvError> {
+    let dir = command.working_dir();
+    command
+        .env_vars()
+        .iter()
+        .map(|(key, _)| variable_name(key, dir))
+        .collect()
+}
+
+/// How the wrapper gets the command's variables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Variables {
+    /// As `NAME=VALUE` arguments, which it exports.
+    Arguments,
+    /// In its environment, from the program that starts it.
+    Inherited,
+}
+
+fn wrap_with(
+    script: &str,
+    command: &CommandSpec,
+    variables: Variables,
+) -> Result<Vec<String>, EnvError> {
     let dir = command.working_dir();
     let mut argv = vec![
         "sh".to_owned(),
@@ -129,13 +177,24 @@ fn wrap_with(script: &str, command: &CommandSpec) -> Result<Vec<String>, EnvErro
             })?,
         None => String::new(),
     });
-    argv.push(command.env_vars().len().to_string());
-    for (key, value) in command.env_vars() {
-        let key = variable_name(key, dir)?;
-        argv.push(format!("{key}={}", utf8(value, dir)?));
+    match variables {
+        Variables::Arguments => {
+            argv.push(command.env_vars().len().to_string());
+            for (key, value) in command.env_vars() {
+                let key = variable_name(key, dir)?;
+                argv.push(format!("{key}={}", utf8(value, dir)?));
+            }
+        }
+        Variables::Inherited => argv.push("0".to_owned()),
     }
-    argv.push(command.removed_env_vars().len().to_string());
-    for key in command.removed_env_vars() {
+    // A variable that is set is kept, also when it is removed (`CommandSpec::env_remove`).
+    let removed: Vec<&OsString> = command
+        .removed_env_vars()
+        .iter()
+        .filter(|key| !command.env_vars().iter().any(|(k, _)| k == *key))
+        .collect();
+    argv.push(removed.len().to_string());
+    for key in removed {
         argv.push(variable_name(key, dir)?);
     }
     argv.push(utf8(command.program(), dir)?);
@@ -284,6 +343,33 @@ mod tests {
         assert!(marker.expect("starts").is_some());
         assert_eq!(out, format!("{path}\na b'c$(x)|unset"));
         assert_eq!(code, Some(0));
+    }
+
+    #[tokio::test]
+    async fn the_inheriting_wrapper_leaves_values_off_its_arguments() {
+        // Review M8 H-5: the engine sets the variables (`-e NAME`) from its own environment.
+        let spec = CommandSpec::new("sh")
+            .args(["-c", "printf '%s|%s' \"$A\" \"${B-unset}\"", "x"])
+            .env("A", "s3cret")
+            .env_remove("A")
+            .env_remove("B");
+        let argv = wrapped_inheriting(&spec).expect("wraps");
+        assert!(argv.iter().all(|a| !a.contains("s3cret")), "{argv:?}");
+        let mut child = tokio::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("A", "s3cret")
+            .env("B", "b")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh starts");
+        let mut stdout = child.stdout.take().expect("stdout");
+        let marker = read_marker(&mut stdout, &spec).await;
+        assert!(marker.expect("starts").is_some());
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).await.expect("reads");
+        // A variable set is kept although it is also removed; the other one is removed.
+        assert_eq!(out, "s3cret|unset");
+        assert_eq!(variable_names(&spec).expect("valid"), ["A"]);
     }
 
     #[tokio::test]

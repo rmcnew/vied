@@ -133,6 +133,7 @@ fn config_loaded(editor: &mut Editor, lsp: crate::core::lsp::config::LspConfig) 
             presentation: crate::core::presentation::PresentationConfig::default(),
             quickfix: crate::core::quickfix::format::QuickfixConfig::default(),
             lsp,
+            agents: crate::core::agent::config::AgentsConfig::default(),
             errors: Vec::new(),
         },
     ))))
@@ -1746,6 +1747,74 @@ fn format_on_save_formats_before_writing() {
         _ => None,
     });
     assert_eq!(written.as_deref(), Some("a = 1\n"));
+}
+
+#[test]
+fn a_save_before_an_agent_prompt_is_formatted_and_an_agent_s_write_is_not() {
+    // Review M8 M-5: the user's changes, saved before a prompt, were written as an agent's
+    // file is, without the formatting `:w` gives them.
+    use crate::core::agent::protocol::{
+        AgentCommand, AgentEvent, AgentInfo, AgentRequest, Place, RequestId, SessionId,
+    };
+    let agent = |editor: &mut Editor, event: AgentEvent| {
+        editor.handle(Event::Service(ServiceMessage::Agent(Box::new(event))))
+    };
+    let session = SessionId(1);
+    let mut editor = formatting_on_save("a  =  1\n");
+    let _ = keys(&mut editor, "A;<Esc>");
+    let _ = keys(&mut editor, ":Agent new<CR>");
+    let _ = agent(
+        &mut editor,
+        AgentEvent::Started {
+            session,
+            info: Box::new(AgentInfo {
+                session_id: "s-1".into(),
+                ..AgentInfo::default()
+            }),
+        },
+    );
+    let _ = keys(&mut editor, "igo<Esc><CR>");
+    let effects = keys(&mut editor, "s");
+    assert!(writes(&effects).is_empty(), "waits for the formatting");
+    let id = formatting(&effects)[0];
+    let effects = respond(
+        &mut editor,
+        id,
+        ClientResponse::TextEdits(vec![text_edit(0, 0, 8, "a = 1;")]),
+    );
+    let saves = writes(&effects);
+    let [save] = saves.as_slice() else {
+        panic!("expected one write, got {saves:?}");
+    };
+    assert_eq!(save.text.contents(), "a = 1;\n");
+    let effects = write_done(&mut editor, save);
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::Agent(command) if matches!(**command, AgentCommand::Prompt { .. })
+    )));
+    // The agent's file is written as the agent wrote it.
+    let _ = agent(
+        &mut editor,
+        AgentEvent::Request {
+            session,
+            id: RequestId::Number(4),
+            request: Box::new(AgentRequest::WriteFile {
+                path: path("/test/a.rs"),
+                place: Place::Inside,
+                content: "b  =  2;\n".into(),
+            }),
+        },
+    );
+    let effects = keys(&mut editor, "a");
+    assert!(formatting(&effects).is_empty());
+    let saves = writes(&effects);
+    assert_eq!(
+        saves
+            .iter()
+            .map(|w| (w.text.contents(), w.format.final_newline))
+            .collect::<Vec<_>>(),
+        [("b  =  2;".to_string(), true)]
+    );
 }
 
 #[test]

@@ -649,10 +649,16 @@ impl Buffer {
     }
 
     /// Returns `true` if the file is on the persistence skip list, or may be because it has
-    /// not been classified yet.
+    /// not been classified yet. An agent conversation's buffers count as skip-listed: what is
+    /// searched or typed in them stays out of persistent storage, as their text does.
     #[must_use]
     pub fn may_be_skip_listed(&self) -> bool {
-        self.skip_listed || (self.location.is_some() && !self.classified)
+        self.skip_listed
+            || (self.location.is_some() && !self.classified)
+            || matches!(
+                self.kind,
+                BufferKind::AgentTranscript | BufferKind::AgentPrompt
+            )
     }
 
     /// Records whether the file is on the persistence skip list.

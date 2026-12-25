@@ -1260,23 +1260,23 @@ impl ContainerEnv {
         let inspected = self.inspected().await?;
         let (stdin, stdout, stderr) = command.stdio();
         let mut args = self.exec_prefix(stdin != StdioSpec::Null, false, inspected.user.as_deref());
+        // The engine sets the variables from its own environment (`-e NAME`), so that their
+        // values, such as an agent's keys, are on no command line (review M8 H-5).
+        let at = args.len().saturating_sub(2);
+        let mut options = env_options(command)?;
         if inspected.shell {
-            args.extend(posix::wrapped(command)?.into_iter().map(OsString::from));
+            args.splice(at..at, options);
+            args.extend(
+                posix::wrapped_inheriting(command)?
+                    .into_iter()
+                    .map(OsString::from),
+            );
         } else {
-            // Without a shell the engine sets the directory and variables itself; variables
-            // to remove are not in the container's environment to begin with.
-            let at = args.len().saturating_sub(2);
-            let mut options: Vec<OsString> = Vec::new();
+            // Without a shell the engine sets the directory itself too; variables to remove
+            // are not in the container's environment to begin with.
             if let Some(dir) = command.working_dir() {
                 options.push("-w".into());
                 options.push(text(EnvOp::Spawn, dir)?.into());
-            }
-            for (key, value) in command.env_vars() {
-                let mut pair = key.clone();
-                pair.push("=");
-                pair.push(value);
-                options.push("-e".into());
-                options.push(pair);
             }
             args.splice(at..at, options);
             args.push(command.program().to_os_string());
@@ -1284,6 +1284,7 @@ impl ContainerEnv {
         }
         let mut cmd = tokio::process::Command::new(&self.options.engine);
         cmd.args(&args)
+            .envs(command.env_vars().iter().map(|(key, value)| (key, value)))
             .stdin(local_stdio(stdin))
             .stdout(if inspected.shell {
                 std::process::Stdio::piped()
@@ -1373,6 +1374,18 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|join| Err(HostError::Io(std::io::Error::other(join.to_string()))))
+}
+
+/// The engine's options that set `command`'s variables in the container: `-e NAME` for each,
+/// the value taken from the engine's environment, as Podman and Docker do for a name without a
+/// value.
+fn env_options(command: &CommandSpec) -> Result<Vec<OsString>, EnvError> {
+    let mut options = Vec::new();
+    for name in posix::variable_names(command)? {
+        options.push(OsString::from("-e"));
+        options.push(OsString::from(name));
+    }
+    Ok(options)
 }
 
 fn local_stdio(spec: StdioSpec) -> std::process::Stdio {
@@ -1664,16 +1677,23 @@ impl Environment for ContainerEnv {
             .and_then(|state| state.as_ref().and_then(|i| i.user.clone()))
             .or_else(|| self.options.user.clone());
         let mut args = self.exec_prefix(true, true, user.as_deref());
+        let at = args.len().saturating_sub(2);
+        args.splice(at..at, env_options(command)?);
         args.extend(
-            posix::terminal_wrapped(command)?
+            posix::terminal_wrapped_inheriting(command)?
                 .into_iter()
                 .map(OsString::from),
         );
-        Ok(CommandSpec::new(self.options.engine.as_os_str())
+        let mut spec = CommandSpec::new(self.options.engine.as_os_str())
             .args(args)
             .stdin(StdioSpec::Inherit)
             .stdout(StdioSpec::Inherit)
-            .stderr(StdioSpec::Inherit))
+            .stderr(StdioSpec::Inherit);
+        // The engine's own environment carries the values to `-e NAME`.
+        for (key, value) in command.env_vars() {
+            spec = spec.env(key.clone(), value.clone());
+        }
+        Ok(spec)
     }
 }
 
@@ -1901,6 +1921,19 @@ esac
         engine
     }
 
+    /// [`fake_engine`], which also writes its arguments, one to a line, to `args`.
+    fn recording_engine(dir: &std::path::Path) -> PathBuf {
+        let engine = fake_engine(dir);
+        let script = std::fs::read_to_string(&engine).expect("read the engine");
+        let script = script.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname -- \"$0\")/args\"\n",
+            1,
+        );
+        std::fs::write(&engine, script).expect("write the engine");
+        engine
+    }
+
     fn fake_env(engine: PathBuf) -> ContainerEnv {
         ContainerEnv::new(
             ContainerName::new("fake").expect("a valid name"),
@@ -1909,6 +1942,44 @@ esac
                 ..ContainerOptions::default()
             },
         )
+    }
+
+    #[tokio::test]
+    async fn variables_reach_the_process_without_their_values_on_a_command_line() {
+        // Review M8 H-5: `NAME=VALUE` went on the engine's command line, which every user of
+        // the machine can read, for as long as an agent ran.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let env = fake_env(recording_engine(dir.path()));
+        let spec = CommandSpec::new("sh")
+            .arg("-c")
+            .arg(r#"printf '%s' "$VIED_TEST_KEY""#)
+            .env("VIED_TEST_KEY", "s3cret value")
+            .stdout(StdioSpec::Piped);
+        let mut child = env.spawn_process(&spec).await.expect("it starts");
+        let mut out = String::new();
+        let mut stdout = child.take_stdout().expect("its output");
+        tokio::time::timeout(Duration::from_secs(30), stdout.read_to_string(&mut out))
+            .await
+            .expect("it ends in time")
+            .expect("it reads");
+        assert_eq!(out, "s3cret value");
+        let args = std::fs::read_to_string(dir.path().join("args")).expect("the arguments");
+        assert!(args.lines().any(|a| a == "VIED_TEST_KEY"), "{args}");
+        assert!(!args.contains("s3cret"), "{args}");
+        let terminal = env.terminal_command(&spec).expect("a command");
+        let words: Vec<String> = terminal
+            .arguments()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(words.iter().any(|w| w == "VIED_TEST_KEY"), "{words:?}");
+        assert!(words.iter().all(|w| !w.contains("s3cret")), "{words:?}");
+        assert!(
+            terminal
+                .env_vars()
+                .iter()
+                .any(|(k, v)| k == "VIED_TEST_KEY" && v == "s3cret value")
+        );
     }
 
     #[tokio::test]

@@ -55,9 +55,9 @@ Stops the agent's process and the commands it runs. The transcript stays.
 
 #### `:Agent restart` {#:Agent-restart}
 
-Starts the agent of the session again, after it stopped or exited. An agent that can load or
-resume a session continues the conversation; vied says so in the transcript, and starts a new
-conversation when the agent cannot.
+Starts the agent of the session again: after it stopped or exited, or, while it runs, after
+stopping it. An agent that can load or resume a session continues the conversation; vied says
+so in the transcript, and starts a new conversation when the agent cannot.
 
 #### `:Agent log` {#:Agent-log}
 
@@ -70,9 +70,15 @@ The transcript is a read-only Markdown buffer: what you sent, each under `## You
 its turn number, the agent's answers under `## Agent`, its thinking as quotes, its plan, its
 tool calls as `▸ title  [status]` with the files they touch and the changes they make, the
 commands it runs with their output, and vied's notes (`> vied: …`). Everything Vim does in a
-read-only buffer works there: search, yank, folds. A window at the end of the transcript
-follows it as it grows. Text from the agent is shown as text: control characters and
-direction overrides are shown visibly, never sent to the terminal.
+read-only buffer works there: search, yank, folds. A window whose cursor is on the last line
+of the transcript follows it as it grows; one you moved back stays where it is. Text from the
+agent is shown as text: control characters and direction overrides are shown visibly, never
+sent to the terminal.
+
+The transcript and the prompt belong to their session: `:bdelete` and `:bwipeout` do not end
+it, and vied makes them again, the transcript whole. What you search for or type in them stays
+out of the histories vied keeps between sessions, as for files on the persistence skip list
+([persist-skip](#)).
 
 The transcript window's status line is the session's header: the agent, the session's
 number, the agent's mode, and the state, as in `claude #1 [code]: ready`. The state is `starting`, `signing in`, `ready`, `● working` while a
@@ -122,20 +128,26 @@ asked one at a time. The first answer, in brackets, is the safe one: `<Esc>`, `<
 
 | What the agent does | What vied does |
 |---------------------|----------------|
-| Asks permission for a tool call | Asks: `[R]eject, (A)llow once, (S)ession, (N)ever`, with the answers the agent offers. Allowing an edit allows the turn's writes in the project; allowing a command allows the turn's commands. |
-| Reads a file in the project | Answers without asking: from its buffer, unsaved changes included, or from the file |
+| Asks permission for a tool call | Asks: `[R]eject, 1 …, 2 …`, with the answers the agent offers, numbered, and what each does. `R` picks the agent's answer that rejects the call. Allowing a call that edits, deletes, or moves files allows the turn's writes in the project (an answer that allows such calls from now on: the session's); allowing a call that runs a command lets the agent run one command without asking; allowing any other call allows only it. |
+| Reads a file in the project | Answers without asking: from its buffer, unsaved changes included, or from the file, decoded as vied reads files. The lines asked for must be within the file's first `message_limit_mib`. |
 | Reads a file outside the project, or in `.git/`, `.vied/`, or `.devcontainer/` | Asks every time: `[R]efuse, (A)llow once` |
 | Writes a file in the project | Asks, `[R]efuse, (A)llow once, (S)ession`, unless writes are allowed for the turn, the session, or by `allow_writes` |
 | Writes a file outside the project, or in `.git/`, `.vied/`, or `.devcontainer/` | Asks every time, naming the risk: Git's hooks run code, vied's project configuration can run commands, a development container's definition runs commands when it is built |
-| Runs a command | Asks, `[R]efuse, (A)llow once, (S)ession`, showing the command and its directory, unless commands are allowed for the session or `confirm_commands` is `false` |
+| Runs a command | Asks, `[R]efuse, (A)llow once, (S)ession`, showing the command and its directory, unless commands are allowed for the session, the call it belongs to was allowed, or `confirm_commands` is `false`. `A` runs this command only; `S` allows the session's commands. |
 
 Where a file is comes from its path with `.` and `..` resolved, and from where its links lead:
-a link in the project to a file outside it is outside. Writes come only during a turn.
+a link in the project to a file outside it is outside, and so is a link to a file that does not
+exist, since writing it would create the file wherever the link leads. An agent's requests
+come only during a turn: outside one, vied refuses them. At most 256 requests of the agents
+wait for your answers at a time; vied refuses more at once.
 
 {#agent-writes} A write goes into the file's buffer, read first if needed, as one undo step,
-and is saved; the agent hears that it succeeded once the file is written. If the buffer has
+and is saved, in the file's format and without formatting; the directories a new file needs
+are made. The agent hears that it succeeded once the file is written. A change whose save
+failed stays the agent's: rejecting the turn takes it back without asking. If the buffer has
 unsaved changes of yours, vied asks which to keep: `[Y]ours, (A)gent's`. Taking the agent's
-replaces yours as one undo step, so `u` brings them back.
+replaces yours as one undo step, so `u` brings them back. Changes of yours saved before a
+prompt (`(S)ave and send`) are formatted as `:w` formats them.
 
 {#agent-commands} Commands run in the agent's environment, in the project root unless the
 agent names another directory, without a shell. Their output shows in the transcript as it
@@ -144,7 +156,9 @@ project's buffers for changes it made to their files, as [:checktime](#) does.
 
 {#agent-sign-in} An agent that needs you to sign in says how: `[L]ater, 1 …, 2 …`. A method
 that runs in the terminal hands the terminal to the agent's program until it ends, then the
-session opens.
+session opens. On an SSH host, that program runs without the agent's `environment`, which
+`ssh` could pass only on its command line, where every user of this machine can read it; set
+those variables on the host.
 
 ## Reviewing changes {#agent-review}
 
@@ -167,9 +181,10 @@ turn's.
 #### `:Agent reject [{turn}]` {#:Agent-reject}
 
 Puts each file the turn changed back as it was before the turn, as one undo step, and saves
-it; a file the turn created is deleted. If a file changed after the agent wrote it, vied asks
-first: `[K]eep it, (R)estore`. A file that cannot be restored keeps its content from before the
-turn, so rejecting again tries again.
+it; a file the turn created is deleted, with its buffer, and the directories made for it stay.
+A new file the turn could not save is only dropped. If a file changed after the agent wrote
+it, vied asks first: `[K]eep it, (R)estore`. A file that cannot be restored keeps its content
+from before the turn, so rejecting again tries again.
 
 ## Agents {#config-agents} {#agent-presets}
 
@@ -197,7 +212,7 @@ environment = { MY_AGENT_TOKEN = "..." }
 |-----|----------|
 | `command` | The program |
 | `args` | Its arguments |
-| `environment` | A table of environment variables for it. vied passes nothing else of its own environment on to an agent in another environment: keys an agent needs go here, or where it runs. |
+| `environment` | A table of environment variables for it, named with letters, digits, and `_`, not starting with a digit. vied passes nothing else of its own environment on to an agent in another environment: keys an agent needs go here, or where it runs. In a container, the values reach the agent through the container engine's environment, never on a command line. |
 | `review` | `"always"` (the default): ask about a turn's changes when it ends; `"on-demand"`: only with `gr` or `:Agent review` |
 | `confirm_commands` | Ask before each command (default `true`) |
 | `allow_writes` | Allow writes in the project for the whole session without asking (default `false`); writes outside the project and to `.git/`, `.vied/`, and `.devcontainer/` are always asked about |
@@ -206,7 +221,8 @@ environment = { MY_AGENT_TOKEN = "..." }
 | `output_limit_mib` | The most output of a command that vied keeps, from 1 to 64 (default 1) |
 
 A project's configuration cannot set `[agents]`: an agent's command runs with your
-credentials ([project-config](#)).
+credentials ([project-config](#)). `:Config reload` applies `[agents]` to the sessions started
+after it; running sessions keep theirs.
 
 When an agent does not start, the transcript says why: a program that is not installed is
 named with how to install it, and an agent that exits shows the end of its error output.

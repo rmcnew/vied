@@ -991,3 +991,227 @@ async fn the_log_is_the_end_of_the_agents_error_output() {
     assert_eq!(text, "starting up\n");
     h.stop().await;
 }
+
+// -------------------------------------------------------------------------------------------
+// Review M8 regressions.
+// -------------------------------------------------------------------------------------------
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_of_a_running_agent_starts_a_new_run() {
+    // `:Agent restart` of a running agent sends Stop, then Start: the start was refused as
+    // "already running", and the session stayed down.
+    let mut h = harness();
+    h.started().await;
+    h.send(AgentCommand::Stop { session: S });
+    h.start_with(config(), None);
+    loop {
+        match h.next().await {
+            AgentEvent::Started { .. } => break,
+            AgentEvent::Notice { text, .. } => panic!("the start was refused: {text}"),
+            _ => {}
+        }
+    }
+    assert_eq!(h.fake.starts(), 2);
+    h.prompt(1, "go");
+    assert_eq!(h.turn_ended().await, Ok(StopReason::EndTurn));
+    h.stop().await;
+}
+
+/// A `session/update` notification of the session `earlier`.
+fn earlier_update(update: Value) -> crate::lsp::jsonrpc::Message {
+    crate::lsp::jsonrpc::Message::Notification {
+        method: "session/update".into(),
+        params: json!({ "sessionId": "earlier", "update": update }),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_conversation_a_loaded_session_replays_is_not_shown_again() {
+    // Review M8 H-4: `session/load` replays the conversation before it answers, and vied's
+    // transcript, which holds it already, showed it twice.
+    let mut h = harness();
+    with_sign_in(&h.fake, true);
+    h.fake.before_reply(
+        "session/load",
+        vec![
+            earlier_update(json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": "old question" },
+            })),
+            earlier_update(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "old answer" },
+            })),
+        ],
+    );
+    h.start_with(config(), Some("earlier"));
+    loop {
+        match h.next().await {
+            AgentEvent::Started { info, .. } => {
+                assert!(info.resumed);
+                break;
+            }
+            AgentEvent::Update { update, .. } => panic!("a replayed update: {update:?}"),
+            _ => {}
+        }
+    }
+    // The updates of new turns still arrive.
+    h.fake.turn(vec![
+        TurnStep::Notify(
+            "session/update".into(),
+            json!({
+                "sessionId": "earlier",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "new answer" },
+                },
+            }),
+        ),
+        TurnStep::End("end_turn".into()),
+    ]);
+    h.prompt(1, "go");
+    let mut said = Vec::new();
+    loop {
+        match h.next().await {
+            AgentEvent::Update { update, .. } => said.push(*update),
+            AgentEvent::TurnEnded { result, .. } => {
+                assert_eq!(result, Ok(StopReason::EndTurn));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(said, [SessionUpdate::AgentText("new answer".into())]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_command_queue_keeps_room_for_answers() {
+    // Review M8 H-5: once the user's commands filled the queue, the answers to an agent's
+    // requests were lost, and the agent waited for them for good. The manager does not run
+    // until the test awaits, so the queue fills.
+    let h = harness();
+    let room = super::service::COMMAND_QUEUE - super::service::RESERVED;
+    for _ in 0..room {
+        h.send(AgentCommand::ReadLog { session: S });
+    }
+    assert!(
+        h.service
+            .send(AgentCommand::ReadLog { session: S })
+            .is_err()
+    );
+    for urgent in [
+        AgentCommand::Reply {
+            session: S,
+            id: RequestId::Number(1),
+            reply: Reply::Permission(None),
+        },
+        AgentCommand::Cancel { session: S },
+        AgentCommand::Stop { session: S },
+    ] {
+        assert!(h.service.send(urgent).is_ok());
+    }
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn requests_beyond_those_that_may_wait_are_refused_at_once() {
+    // Review M8 H-5: an agent could send requests faster than the user answers them; those
+    // beyond the limit are refused, so that the answers always fit in the queue.
+    let mut h = harness();
+    let mut steps: Vec<TurnStep> = (0..super::service::MAX_FORWARDED)
+        .map(|i| {
+            let message = crate::lsp::jsonrpc::Message::Request {
+                id: crate::lsp::jsonrpc::RequestId::Number(1000 + i64::try_from(i).unwrap_or(0)),
+                method: "session/request_permission".into(),
+                params: json!({
+                    "sessionId": crate::testing::FAKE_SESSION,
+                    "toolCall": { "toolCallId": format!("t{i}"), "title": "Edit" },
+                    "options": [{ "optionId": "yes", "name": "Allow", "kind": "allow_once" }],
+                }),
+            };
+            TurnStep::Raw(super::transport::frame(&message))
+        })
+        .collect();
+    steps.push(permission_request());
+    steps.push(TurnStep::End("end_turn".into()));
+    h.fake.turn(steps);
+    h.started().await;
+    h.prompt(1, "ask");
+    let mut asked = 0;
+    loop {
+        match h.next().await {
+            AgentEvent::Request { .. } => asked += 1,
+            AgentEvent::TurnEnded { result, .. } => {
+                assert_eq!(result, Ok(StopReason::EndTurn));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(asked, super::service::MAX_FORWARDED);
+    let error = response(&h.fake, "session/request_permission").expect_err("refused");
+    assert!(
+        error.message.contains("too many requests"),
+        "{}",
+        error.message
+    );
+    h.stop().await;
+}
+
+async fn read_lines(
+    memory: &MemoryEnv,
+    file: &str,
+    line: Option<u32>,
+    limit: Option<u32>,
+    max: usize,
+) -> Result<String, crate::lsp::jsonrpc::ResponseError> {
+    let env = EnvHandle::new(Arc::new(memory.clone()));
+    super::service::read_lines(&env, &path(file), line, limit, max).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn reads_decode_files_as_buffers_do() {
+    // Review M8 M-3: a UTF-16 file was read as UTF-8, or not at all.
+    let memory = MemoryEnv::new();
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend("añ\nb\nc\n".encode_utf16().flat_map(u16::to_le_bytes));
+    memory.add_file(&path("/p/w.txt"), utf16);
+    assert_eq!(
+        read_lines(&memory, "/p/w.txt", Some(2), Some(1), 1 << 20).await,
+        Ok("b\n".to_string())
+    );
+    // Chunks of 7 bytes: the read stops in the middle of a character once it has its lines.
+    memory.set_chunk_size(7);
+    assert_eq!(
+        read_lines(&memory, "/p/w.txt", None, Some(1), 1 << 20).await,
+        Ok("añ\n".to_string())
+    );
+    assert_eq!(
+        read_lines(&memory, "/p/w.txt", None, None, 1 << 20).await,
+        Ok("añ\nb\nc\n".to_string())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reads_take_only_as_much_of_a_file_as_their_lines_need() {
+    // Review M8 M-3: a read of a few lines held the whole file, however large.
+    // Past the bytes the decoder holds to find the encoding, it stops at the lines' end.
+    let memory = MemoryEnv::new();
+    let text: String = (1..=10_000).map(|n| format!("line {n}\n")).collect();
+    memory.add_file(&path("/p/big.txt"), text);
+    memory.set_chunk_size(1024);
+    let max = 16 * 1024;
+    assert_eq!(
+        read_lines(&memory, "/p/big.txt", Some(2), Some(2), max).await,
+        Ok("line 2\nline 3\n".to_string())
+    );
+    let error = read_lines(&memory, "/p/big.txt", None, None, max)
+        .await
+        .expect_err("too large");
+    assert!(
+        error.message.contains("the most one message carries"),
+        "{}",
+        error.message
+    );
+}

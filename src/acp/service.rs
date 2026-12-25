@@ -49,6 +49,15 @@ use crate::lsp::jsonrpc::{INVALID_PARAMS, METHOD_NOT_FOUND, Message, ResponseErr
 /// How many commands from the core wait for the service.
 pub const COMMAND_QUEUE: usize = 1024;
 
+/// How many requests of the agents may wait for the core's answer at once, all agents
+/// together; more are refused at once, so that an agent cannot fill the user's questions.
+pub(super) const MAX_FORWARDED: usize = 256;
+
+/// The room in the command queue kept for the commands that answer an agent's request, or stop,
+/// cancel, or sign in one (review M8 H-5): the answers fit, as at most [`MAX_FORWARDED`]
+/// requests wait for them, and the user's own commands have the rest.
+pub(super) const RESERVED: usize = MAX_FORWARDED + 64;
+
 /// How many messages wait to be written to one agent.
 const WRITE_QUEUE: usize = 512;
 
@@ -103,16 +112,35 @@ impl AcpService {
     }
 
     /// Queues a command without waiting; gives it back if the queue is full or the service
-    /// has stopped.
+    /// has stopped. Room is kept for the commands that answer an agent's request or stop,
+    /// cancel, or sign in an agent, so that they are queued while others are refused; all
+    /// keep their order.
     ///
     /// # Errors
     ///
     /// Returns the command if it could not be queued.
     pub fn send(&self, command: AgentCommand) -> Result<(), Box<AgentCommand>> {
+        if !urgent(&command) && self.commands.capacity() <= RESERVED {
+            return Err(Box::new(command));
+        }
         self.commands
             .try_send(command)
             .map_err(|e| Box::new(e.into_inner()))
     }
+}
+
+/// Whether a command answers an agent's request, which waits for it, or stops, cancels, or
+/// signs in an agent.
+fn urgent(command: &AgentCommand) -> bool {
+    matches!(
+        command,
+        AgentCommand::Reply { .. }
+            | AgentCommand::ReadFile { .. }
+            | AgentCommand::RunTerminal { .. }
+            | AgentCommand::Cancel { .. }
+            | AgentCommand::Stop { .. }
+            | AgentCommand::Authenticate { .. }
+    )
 }
 
 /// The end of a stream of bytes, at most `limit` of them.
@@ -241,7 +269,10 @@ struct Agent {
     generation: u64,
     phase: Phase,
     writer: Option<mpsc::Sender<Vec<u8>>>,
-    kill: Option<oneshot::Sender<()>>,
+    kill: Option<CancellationToken>,
+    /// The agent stopped reading its input, so that a message to it could not be queued; it
+    /// is stopped (review M8 L-3).
+    stalled: std::sync::atomic::AtomicBool,
     next_id: i64,
     pending: HashMap<i64, Pending>,
     /// Requests from the agent that the core answers.
@@ -268,6 +299,7 @@ impl Agent {
             phase: Phase::Spawning,
             writer: None,
             kill: None,
+            stalled: std::sync::atomic::AtomicBool::new(false),
             next_id: 0,
             pending: HashMap::new(),
             forwarded: HashSet::new(),
@@ -282,11 +314,26 @@ impl Agent {
         }
     }
 
-    /// Queues a message for the agent; `false` if the queue is full or the agent gone.
+    /// Queues a message for the agent; `false` if the queue is full or the agent gone. An
+    /// agent whose queue is full does not read its input, and a message lost to it, such as an
+    /// answer it waits for, would leave it waiting: it is stopped.
     fn write(&self, message: &Message) -> bool {
-        self.writer
-            .as_ref()
-            .is_some_and(|writer| writer.try_send(frame(message)).is_ok())
+        let Some(writer) = self.writer.as_ref() else {
+            return false;
+        };
+        match writer.try_send(frame(message)) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(agent = %self.config.name, "the agent does not read its input");
+                self.stalled
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(kill) = &self.kill {
+                    kill.cancel();
+                }
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
     }
 
     fn respond(&self, id: RequestId, result: Result<Value, ResponseError>) {
@@ -322,7 +369,7 @@ enum Internal {
         session: SessionId,
         generation: u64,
         writer: mpsc::Sender<Vec<u8>>,
-        kill: oneshot::Sender<()>,
+        kill: CancellationToken,
     },
     SpawnFailed {
         session: SessionId,
@@ -610,7 +657,7 @@ impl Manager {
                     agent.stopping = true;
                     agent.kill_terminals();
                     if let Some(kill) = agent.kill.take() {
-                        let _ = kill.send(());
+                        kill.cancel();
                     }
                 }
             }
@@ -661,10 +708,12 @@ impl Manager {
     /// Starts an agent's process for a session; an earlier run of the session must have
     /// ended.
     async fn start(&mut self, session: SessionId, start: &StartRequest) {
+        // A run being stopped (`:Agent restart`) is replaced: its events, of an older
+        // generation, are ignored from now on.
         if self
             .agents
             .get(&session)
-            .is_some_and(|a| a.phase != Phase::Down)
+            .is_some_and(|a| a.phase != Phase::Down && !a.stopping)
         {
             let text = "the agent is already running".to_string();
             self.emit(AgentEvent::Notice { session, text }).await;
@@ -778,7 +827,7 @@ impl Manager {
         if let Some(agent) = self.agents.get_mut(&session) {
             agent.failure = Some(error.to_string());
             if let Some(kill) = agent.kill.take() {
-                let _ = kill.send(());
+                kill.cancel();
             }
         }
         self.emit(AgentEvent::StartFailed {
@@ -809,18 +858,9 @@ impl Manager {
         self.helpers.spawn(async move {
             let result = match env {
                 None => Err(error(INTERNAL_ERROR, "the environment is not available")),
-                Some(env) => match env.read_to_end(&path, max.max(1)).await {
-                    Ok(bytes) => match String::from_utf8(bytes) {
-                        Ok(text) => Ok(to_value(&acp::ReadTextFileResponse::new(select_lines(
-                            &text, line, limit,
-                        )))),
-                        Err(_) => Err(error(INTERNAL_ERROR, format!("{path} is not UTF-8 text"))),
-                    },
-                    Err(e) if e.kind() == EnvErrorKind::NotFound => {
-                        Err(error(-32002, format!("{path} does not exist")))
-                    }
-                    Err(e) => Err(error(INTERNAL_ERROR, format!("cannot read {path}: {e}"))),
-                },
+                Some(env) => read_lines(&env, &path, line, limit, max.max(1))
+                    .await
+                    .map(|text| to_value(&acp::ReadTextFileResponse::new(text))),
             };
             let _ = internal
                 .send(Internal::Answer {
@@ -881,14 +921,14 @@ impl Manager {
                 kill,
             } => {
                 let Some(agent) = self.current(session, generation) else {
-                    let _ = kill.send(());
+                    kill.cancel();
                     return;
                 };
                 agent.writer = Some(writer);
                 agent.kill = Some(kill);
                 if agent.stopping {
                     if let Some(kill) = agent.kill.take() {
-                        let _ = kill.send(());
+                        kill.cancel();
                     }
                     return;
                 }
@@ -950,7 +990,7 @@ impl Manager {
                 tracing::info!(agent = %agent.config.name, %error, "the agent's output is invalid");
                 agent.failure = Some(error);
                 if let Some(kill) = agent.kill.take() {
-                    let _ = kill.send(());
+                    kill.cancel();
                 }
             }
             Internal::Stderr {
@@ -1140,6 +1180,9 @@ impl Manager {
         let status = match (agent.stopping, &agent.failure) {
             (true, _) => "stopped".to_string(),
             (false, Some(failure)) => format!("{status}: {failure}"),
+            (false, None) if agent.stalled.load(std::sync::atomic::Ordering::Relaxed) => {
+                format!("{status}: it did not read its input")
+            }
             (false, None) => status,
         };
         let failed_start = !agent.started && agent.failure.is_none() && !agent.stopping;
@@ -1197,12 +1240,16 @@ impl Manager {
                         return;
                     }
                 };
-                let ours = self
-                    .agents
-                    .get(&session)
-                    .and_then(|a| a.session.as_ref())
+                let Some(agent) = self.agents.get(&session) else {
+                    return;
+                };
+                let ours = agent
+                    .session
+                    .as_ref()
                     .is_some_and(|s| *s == notification.session_id);
-                if !ours {
+                // A session that `session/load` continues replays its conversation before it
+                // answers; the core still has it, and would show it twice (review M8 H-4).
+                if !ours || agent.phase == Phase::Opening {
                     return;
                 }
                 if let Some(update) = convert::session_update(&notification.update) {
@@ -1441,6 +1488,20 @@ impl Manager {
         method: &str,
         value: Value,
     ) -> Result<(), ResponseError> {
+        let forwards = matches!(
+            method,
+            "session/request_permission"
+                | "fs/read_text_file"
+                | "fs/write_text_file"
+                | "terminal/create"
+        );
+        let waiting: usize = self.agents.values().map(|a| a.forwarded.len()).sum();
+        if forwards && waiting >= MAX_FORWARDED {
+            return Err(error(
+                INTERNAL_ERROR,
+                "too many requests wait for the user; try again later",
+            ));
+        }
         let Some(agent) = self.agents.get(&session) else {
             return Ok(());
         };
@@ -1664,7 +1725,7 @@ impl Manager {
             agent.stopping = true;
             agent.kill_terminals();
             if let Some(kill) = agent.kill.take() {
-                let _ = kill.send(());
+                kill.cancel();
             }
         }
         self.helpers.abort_all();
@@ -1674,6 +1735,81 @@ impl Manager {
         .await;
         self.tasks.abort_all();
     }
+}
+
+/// Reads lines of a file for `fs/read_text_file`: `limit` lines from line `line` (counted from
+/// 1), or all from there. The file is decoded as buffers are, in any encoding they read
+/// (review M8 M-3), and read only as far as the lines asked for go; at most `max` bytes are
+/// read, so that no more is held than one message to the agent can carry.
+pub(super) async fn read_lines(
+    env: &EnvHandle,
+    path: &EnvPath,
+    line: Option<u32>,
+    limit: Option<u32>,
+    max: usize,
+) -> Result<String, ResponseError> {
+    let failed = |e: crate::env::EnvError| {
+        if e.kind() == EnvErrorKind::NotFound {
+            error(-32002, format!("{path} does not exist"))
+        } else {
+            error(INTERNAL_ERROR, format!("cannot read {path}: {e}"))
+        }
+    };
+    // The lines end at this line break; without a limit, at the end of the file.
+    let first = usize::try_from(line.unwrap_or(1).max(1)).unwrap_or(usize::MAX);
+    let wanted = limit.map(|n| {
+        first
+            .saturating_sub(1)
+            .saturating_add(usize::try_from(n).unwrap_or(usize::MAX))
+    });
+    let too_large = || {
+        error(
+            INTERNAL_ERROR,
+            format!(
+                "{path}: the lines asked for are not within its first {} MiB, the most one \
+                 message carries",
+                max >> 20
+            ),
+        )
+    };
+    let mut options = crate::files::DecodeOptions::default();
+    let mut early = true;
+    // A read that stopped in the middle of a UTF-16 character is done again to the end; a
+    // file whose byte-order mark names UTF-16 but is not decodes without the mark, as the
+    // file service reads it.
+    for _ in 0..3 {
+        let mut stream = env.read_stream(path).await.map_err(failed)?;
+        let mut decoder = crate::files::Decoder::with_options(options);
+        let mut read = 0usize;
+        let mut complete = true;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(failed)?;
+            read = read.saturating_add(chunk.len());
+            if read > max {
+                return Err(too_large());
+            }
+            decoder.push(&chunk);
+            if early && wanted.is_some_and(|w| decoder.line_breaks() >= w) {
+                complete = false;
+                break;
+            }
+        }
+        match decoder.finish() {
+            Ok(decoded) => {
+                let mut text = decoded.text.contents();
+                if decoded.metadata.end_of_line || !complete {
+                    text.push('\n');
+                }
+                return Ok(select_lines(&text, line, limit));
+            }
+            Err(crate::files::DecodeError::MalformedUtf16) if !complete => early = false,
+            Err(crate::files::DecodeError::MalformedUtf16) if !options.ignore_bom => {
+                options.ignore_bom = true;
+            }
+            Err(e) => return Err(error(INTERNAL_ERROR, format!("cannot read {path}: {e}"))),
+        }
+    }
+    Err(error(INTERNAL_ERROR, format!("cannot read {path}")))
 }
 
 /// Runs an agent's process until it exits or is killed, reporting to the manager.
@@ -1723,7 +1859,8 @@ async fn run_agent(
         return;
     };
     let (writer, queue) = mpsc::channel(WRITE_QUEUE);
-    let (kill, killed) = oneshot::channel();
+    let kill = CancellationToken::new();
+    let killed = kill.clone();
     let spawned = Internal::Spawned {
         session,
         generation,
@@ -1743,7 +1880,7 @@ async fn run_agent(
                 Ok(status) => describe(status),
                 Err(error) => format!("waiting for it failed: {error}"),
             },
-            _ = killed => {
+            () = killed.cancelled() => {
                 let _ = child.kill().await;
                 "killed".to_string()
             }
@@ -1938,4 +2075,35 @@ async fn run_terminal(
             status,
         })
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_that_does_not_read_its_input_is_stopped() {
+        // Review M8 H-5: a message that did not fit in the queue was lost, an answer the
+        // agent waited for among them, and the agent waited for good.
+        let start = StartRequest {
+            config: Arc::new(AgentConfig::new("fake", "fake-agent", &["acp"])),
+            env: EnvId::Local,
+            root: EnvPath::new("/p").expect("absolute"),
+            resume: None,
+        };
+        let mut agent = Agent::new(&start, 1);
+        let (writer, _queue) = mpsc::channel(1);
+        let kill = CancellationToken::new();
+        agent.writer = Some(writer);
+        agent.kill = Some(kill.clone());
+        let message = Message::Notification {
+            method: "x".into(),
+            params: Value::Null,
+        };
+        assert!(agent.write(&message));
+        assert!(!kill.is_cancelled());
+        assert!(!agent.write(&message));
+        assert!(kill.is_cancelled());
+        assert!(agent.stalled.load(std::sync::atomic::Ordering::Relaxed));
+    }
 }

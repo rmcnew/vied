@@ -387,19 +387,17 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    /// A permission for this kind of tool call allows writing files.
+    /// A permission for this kind of tool call allows writing files. A call of no known kind
+    /// allows nothing more than itself (review M8 C-2).
     #[must_use]
     pub fn writes(self) -> bool {
-        matches!(
-            self,
-            ToolKind::Edit | ToolKind::Delete | ToolKind::Move | ToolKind::Other
-        )
+        matches!(self, ToolKind::Edit | ToolKind::Delete | ToolKind::Move)
     }
 
-    /// A permission for this kind of tool call allows running commands.
+    /// A permission for this kind of tool call allows running a command.
     #[must_use]
     pub fn runs(self) -> bool {
-        matches!(self, ToolKind::Execute | ToolKind::Other)
+        matches!(self, ToolKind::Execute)
     }
 }
 

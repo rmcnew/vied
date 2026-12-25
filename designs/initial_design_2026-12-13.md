@@ -2023,7 +2023,10 @@ against a remote project would see the wrong file system. As a consequence, the 
 credentials must be available in that environment (Q2): agents are installed and signed in
 wherever they run. vied forwards none of its own environment variables to an agent in another
 environment; `[agents.<name>] environment` sets variables for an agent, as
-`[language_servers.<name>] environment` does for a server. The project root is the working
+`[language_servers.<name>] environment` does for a server. Its values never go on a command
+line that other users of the machine can read: in a container they reach the agent through
+the engine's environment (`-e NAME`), and a terminal sign-in on an SSH host, where `ssh -t`
+could carry them only on its command line, goes without them. The project root is the working
 directory of the tab page where `:Agent new` runs.
 
 ### 16.3 Protocol usage
@@ -2033,15 +2036,20 @@ directory of the tab page where `:Agent new` runs.
 | `initialize` | Advertise client capabilities: `fs.readTextFile`, `fs.writeTextFile`, `terminal`. |
 | `authenticate` | When `session/new` fails with "authentication required", offer the agent's methods. An ordinary method is sent with `authenticate`; a terminal method (ACP's `terminal-auth`) runs the agent's program with its arguments and environment with the terminal handed over, like a shell command, and the session is then opened again without `authenticate`. |
 | `session/new` | Working directory is the project root in the agent's environment. |
-| `session/load`, `session/resume` | Used when the agent advertises support, to continue earlier sessions. |
+| `session/load`, `session/resume` | Used when the agent advertises support, to continue earlier sessions. The conversation `session/load` replays is not shown again: the transcript holds it. |
 | `session/prompt` | Text plus context attachments: a file's or a selection's text, from its buffer, as an embedded resource when the agent supports them (`promptCapabilities.embeddedContext`) and otherwise as text in a code block, after its URI; diagnostics as text. |
 | `session/update` | Render message chunks, thoughts, plans, tool calls and their updates, diffs, available commands, and mode changes. |
-| `session/request_permission` | Show the agent's options (allow once, allow always, reject) as a one-key prompt. Allowing an edit also allows the turn's writes in the project; allowing a command allows the turn's commands. |
+| `session/request_permission` | Show the agent's options as a one-key prompt, numbered after vied's "Reject" (which picks the agent's "reject once" option, or else its "reject always"), each named with what it does. Allowing an edit, delete, or move call also allows the turn's writes in the project, or the session's for an "allow always" option; allowing an execute call lets one command run without asking; other calls allow only themselves. The call's kind comes from its notifications when the request leaves it out. |
 | `session/cancel` | Sent by `<C-c>` in the pane or `:Agent cancel`. |
 | `session/set_mode` | `:Agent mode {mode}` when the agent offers modes. |
-| `fs/read_text_file` | Serve the buffer's current text (including unsaved changes) if the file is open; otherwise read through the environment. Honors `line` and `limit`. |
+| `fs/read_text_file` | Serve the buffer's current text (including unsaved changes) if the file is open; otherwise read through the environment, decoded as buffers are, only as far as the lines asked for and within `message_limit_mib`. Honors `line` and `limit`. |
 | `fs/write_text_file` | Apply to the buffer and save to disk once permitted ([§16.5](#165-reviewing-agent-changes)). Refused outside a turn. |
-| `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` | Run the command in the project environment from an argument vector, stream output into the pane, enforce the output byte limit. Requires confirmation unless allowed for the session. After the command exits, vied checks project buffers for external changes (`checktime`). |
+| `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` | Run the command in the project environment from an argument vector, stream output into the pane, enforce the output byte limit. Requires confirmation unless allowed for the session, or allowed once by the execute call it belongs to. After the command exits, vied checks project buffers for external changes (`checktime`). |
+
+Requests of an agent's (permissions, reads, writes, commands) are served only during a turn,
+and at most 256 of them, across agents, wait for the user at a time; more are refused at once.
+The service's command queue keeps room for answers, stops, cancels, and sign-ins, and an agent
+that stops reading its input is stopped rather than losing a message it waits for.
 
 ### 16.4 Pane layout and interaction
 
@@ -2126,11 +2134,12 @@ sequenceDiagram
     U->>V: accept, or reject (restores buffer and disk)
 ```
 
-- **Permission.** A write is accepted when the user granted permission for an edit in the
-  current turn (`session/request_permission`), or for writes in the session. Otherwise vied
-  asks before writing, showing the file and a summary of the change (lines added and removed).
-  Per-agent configuration (`allow_writes`) can allow writes for a whole session. No permission
-  covers a write outside the project or to `.git/`, `.vied/`, or `.devcontainer/` (G20): each
+- **Permission.** A write is accepted when the user granted permission for an edit, delete,
+  or move call in the current turn (`session/request_permission`), or for writes in the
+  session. Otherwise vied asks before writing, showing the file and a summary of the change
+  (lines added and removed). Per-agent configuration (`allow_writes`) can allow writes for a
+  whole session. No permission covers a write outside the project or to `.git/`, `.vied/`, or
+  `.devcontainer/` (G20), including through a link to a file that does not exist yet: each
   asks, naming the risk. Writes outside a turn are refused.
 - **Clean start.** When the user sends a prompt while project buffers have unsaved changes, vied
   offers to save them first. An agent write to a file that still has unsaved user changes,
@@ -2141,15 +2150,19 @@ sequenceDiagram
 - **Write path.** Each write becomes one transaction in the file's buffer (loading the file as
   a buffer if needed), tagged with the agent turn, and the buffer is then saved atomically
   ([§5.6](#56-loading-and-saving-files)), in the file's own format and line endings, without
-  format-on-save. The agent hears that the write succeeded once the file is saved, or why it
-  failed. Agent saves wait in a queue of their own, so they never overlap the user's writes.
+  format-on-save, making the directories a new file needs. The agent hears that the write
+  succeeded once the file is saved, or why it failed; a failed save leaves the change the
+  agent's. Agent saves wait in a queue of their own, so they never overlap the user's writes.
+  The user's own changes, saved before a prompt (clean start), are formatted as `:w` formats
+  them.
 - **Review.** `gr` on a turn in the transcript, or `:Agent review`, opens a tab page per file
   in diff mode, comparing each pre-turn snapshot (a scratch buffer, `[before turn N] {file}`)
   with the current buffer; `do` and `dp` move individual hunks.
 - **Accept and reject.** Accepting drops the snapshots. Rejecting restores every file the
   agent wrote in that turn, in the buffer and on disk, as one undo step per file, and deletes
-  files the agent created. A file that changed since the agent's last write in the turn asks
-  first; a file whose restore fails keeps its snapshot, so the reject can be retried. With
+  files the agent created (with their buffers), or drops them if they were never saved. A
+  file that changed since the agent's last write in the turn asks first; a file whose restore
+  fails keeps its snapshot, so the reject can be retried. With
   `review = "always"` (the default), vied asks for a decision when the turn ends; with
   `review = "on-demand"`, changes stay until the user reviews them.
 - **Limits.** Rejecting covers only writes made through ACP. Files changed by commands the
@@ -2163,7 +2176,7 @@ sequenceDiagram
   hints).
 - Protocol version mismatch: reported with both versions.
 - Agent process exit: the session is marked ended, its stderr tail is shown, and
-  `:Agent restart` starts a new process (and loads or resumes the session if the agent supports
+  `:Agent restart` (which stops a running agent first) starts a new process (and loads or resumes the session if the agent supports
   it, else starts a new one and says so). The agent's stderr is kept in a ring buffer of
   256 KiB for `:Agent log`.
 - Limits: a line longer than `message_limit_mib` stops the agent; invalid messages are logged
@@ -2753,3 +2766,4 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-24 | M7 implementation. Resolved Q1 (the askpass helper, hardened as G23) and Q3 (the names as proposed, with `//` for a root directory `~`), and recorded the remote naming, the working directory as a location, command lines that wait for a connection, and the registry's factory, states, and idle disconnect ([§10.1](#101-the-environment-abstraction)); the SSH master vied starts itself, control sockets, the POSIX process wrapper, and backups beside remote files ([§10.3](#103-ssh-environment)); container users, the shell-less mode, and `openat` host paths (G22, [§10.4](#104-devcontainer-environment)); `[remote]` and `[container]` ([§17.2](#172-structure)). The integration tests start their own `sshd` instead of an SSH server container. |
 | 2026-12-24 | M7 review. Bind mounts are verified before their host paths are used, and host writes need the container's user to be vied's ([§10.4](#104-devcontainer-environment)); `:Container up` needs a trusted folder; startup waits for the connections its names need; connections whose files are shown stay open ([§10.1](#101-the-environment-abstraction)). |
 | 2026-12-24 | M8 implementation. Decided D14's transport (`agent-client-protocol-schema` with vied's own JSON-RPC transport, after the spike found the SDK without message limits and bounded queues) and D24, resolved Q2 and Q12, and recorded the check of Antigravity's terms ([§16.1](#161-model), [§16.2](#162-where-agents-run), [§26](#26-risks)); the service and the core's messages, sign-in through a terminal, and prompts with context ([§16.3](#163-protocol-usage)); the pane as two windows with the header in the transcript's status line and questions as one-key prompts ([§16.4](#164-pane-layout-and-interaction)); write permissions, saves, review tab pages, and retried rejects ([§16.5](#165-reviewing-agent-changes)); limits and timeouts ([§16.6](#166-failure-handling)); the keys of `[agents.<name>]` ([§17.2](#172-structure)). |
+| 2026-12-25 | M8 review. Agents' requests are served only during a turn, at most 256 wait for the user, and the command queue keeps room for answers; permissions allow writes for edit calls and one command for execute calls; `session/load`'s replay is not shown again ([§16.3](#163-protocol-usage)); links to nothing count as outside the project, failed saves stay the agent's, new files get their directories, and clean starts are formatted ([§16.5](#165-reviewing-agent-changes)); environment values stay off command lines ([§16.2](#162-where-agents-run)). |

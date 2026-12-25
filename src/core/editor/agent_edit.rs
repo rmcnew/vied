@@ -11,7 +11,7 @@
 //! is restored only if the user says so, and one that cannot be restored keeps its record, so
 //! that rejecting again tries again.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::core::agent::protocol::{Reply, RequestId, SessionId};
 use crate::core::buffer::{BufferId, BufferKind, LoadState};
@@ -24,7 +24,7 @@ use crate::core::tree::TreeOperation;
 
 use super::Editor;
 use super::agent::{Question, relative};
-use super::buflist::ReturnColumn;
+use super::buflist::{Removal, ReturnColumn};
 use super::files::{AfterWrite, WriteSpec};
 use super::windows::Leave;
 
@@ -96,7 +96,6 @@ struct Save {
 /// A prompt that waits for the buffers saved before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CleanStart {
-    session: SessionId,
     remaining: HashSet<BufferId>,
     failed: bool,
 }
@@ -111,12 +110,14 @@ pub(super) struct EditState {
     /// The save the file service carries out.
     saving: Option<Save>,
     /// Buffers whose changes are an agent's own, not yet saved: another write of the agent's
-    /// to them asks nothing.
+    /// to them asks nothing. A buffer whose save failed stays here, its changes still the
+    /// agent's (review M8 H-4).
     agent_changed: HashSet<BufferId>,
     /// Files of rejected turns being deleted, which those turns created.
     removing: Vec<(SessionId, u64, Location)>,
-    /// A prompt waiting for the buffers saved before it.
-    clean_start: Option<CleanStart>,
+    /// The prompts waiting for the buffers saved before them, one for each session (review
+    /// M8 M-5).
+    clean_starts: HashMap<SessionId, CleanStart>,
 }
 
 /// The lines added and removed when `old` becomes `new`.
@@ -275,13 +276,23 @@ impl Editor {
                 return;
             }
             Ok(changed) => {
-                self.agent_record(session, turn, &location, before, &content);
+                // What the file holds, as the buffer gives it: a DOS file's line breaks are
+                // the buffer's (review M8 H-4).
+                let written = self
+                    .buffer_content(&location)
+                    .unwrap_or_else(|| content.clone());
                 let new_file = state == Some(LoadState::New);
                 let modified = self.buffers.get(buffer).is_some_and(|b| b.is_modified());
                 if !changed && !modified && !new_file {
+                    // Nothing to save. A write that changed nothing is not one of the turn's,
+                    // unless the turn wrote the file before.
+                    if recorded {
+                        self.agent_record(session, turn, &location, None, &written);
+                    }
                     self.agent_reply(session, id, Reply::Written);
                     return;
                 }
+                self.agent_record(session, turn, &location, before, &written);
             }
         }
         self.agents.edits.agent_changed.insert(buffer);
@@ -454,17 +465,23 @@ impl Editor {
                 self.agent_save_finished(save, Err("the buffer is gone".to_string()));
                 continue;
             }
+            // The user's own changes, saved before a prompt, are formatted as `:w` formats
+            // them; an agent's file is written as the agent wrote it (review M8 M-5).
+            let then = match save.purpose {
+                SavePurpose::CleanStart { .. } => AfterWrite::AgentUser,
+                _ => AfterWrite::Agent,
+            };
             self.agents.edits.saving = Some(save);
             self.write_buffer(&WriteSpec {
                 buffer,
                 force: false,
                 file: None,
                 lines: None,
-                then: AfterWrite::Agent,
+                then,
                 rename: false,
                 encoding: None,
             });
-            if !self.is_writing(buffer) {
+            if !self.is_writing(buffer) && !self.formatting_before_write(buffer) {
                 // Refused at once; the message says why.
                 let reason = self.message.as_ref().map_or_else(
                     || "vied could not write the file".to_string(),
@@ -488,7 +505,12 @@ impl Editor {
 
     fn agent_save_finished(&mut self, save: Save, result: Result<(), String>) {
         let buffer = save.buffer;
-        if !self.agents.edits.saves.iter().any(|s| s.buffer == buffer) {
+        // A failed save leaves the agent's changes in the buffer, still the agent's: another
+        // write of the agent's, or rejecting the turn, does not take them for the user's
+        // (review M8 H-4).
+        let agents_unsaved =
+            result.is_err() && !matches!(save.purpose, SavePurpose::CleanStart { .. });
+        if !agents_unsaved && !self.agents.edits.saves.iter().any(|s| s.buffer == buffer) {
             self.agents.edits.agent_changed.remove(&buffer);
         }
         match save.purpose {
@@ -517,15 +539,15 @@ impl Editor {
                 ),
             },
             SavePurpose::CleanStart { session } => {
-                let ready = match self.agents.edits.clean_start.as_mut() {
-                    Some(start) if start.session == session => {
+                let ready = match self.agents.edits.clean_starts.get_mut(&session) {
+                    Some(start) => {
                         start.remaining.remove(&buffer);
                         start.failed |= result.is_err();
                         start.remaining.is_empty()
                     }
-                    _ => false,
+                    None => false,
                 };
-                if ready && let Some(start) = self.agents.edits.clean_start.take() {
+                if ready && let Some(start) = self.agents.edits.clean_starts.remove(&session) {
                     if start.failed {
                         self.error("vied: not sent: a buffer could not be written");
                     } else {
@@ -549,11 +571,13 @@ impl Editor {
             self.agent_send_now(session);
             return;
         }
-        self.agents.edits.clean_start = Some(CleanStart {
+        self.agents.edits.clean_starts.insert(
             session,
-            remaining: buffers.iter().copied().collect(),
-            failed: false,
-        });
+            CleanStart {
+                remaining: buffers.iter().copied().collect(),
+                failed: false,
+            },
+        );
         for buffer in buffers {
             self.agents.edits.saves.push_back(Save {
                 buffer,
@@ -587,20 +611,18 @@ impl Editor {
         let Some(root) = self.agents.session(session).map(|s| s.root.clone()) else {
             return;
         };
-        // A review starts from a window of the user's, not the pane, whose options it would
-        // copy.
-        let pane = |editor: &Self, buffer: BufferId| {
-            editor.buffers.get(buffer).is_some_and(|b| {
-                matches!(
-                    b.kind(),
-                    BufferKind::AgentTranscript | BufferKind::AgentPrompt
-                )
-            })
+        // A review starts from a window of a file, not the pane, the file tree, or a list,
+        // whose options its tab pages would copy (review M8 M-4).
+        let editing = |editor: &Self, buffer: BufferId| {
+            editor
+                .buffers
+                .get(buffer)
+                .is_some_and(|b| matches!(b.kind(), BufferKind::File | BufferKind::Scratch))
         };
-        if pane(self, self.window.buffer())
+        if !editing(self, self.window.buffer())
             && let Some(other) = self.window_ids().into_iter().find(|&id| {
                 self.window_by_id(id)
-                    .is_some_and(|w| !pane(self, w.buffer()))
+                    .is_some_and(|w| editing(self, w.buffer()))
             })
         {
             self.enter_window(other);
@@ -798,6 +820,20 @@ impl Editor {
             return;
         };
         let Some(before) = file.before else {
+            let unsaved = self
+                .agent_buffer_of(location)
+                .filter(|&b| self.buffers.get(b).map(|b| b.load_state()) == Some(LoadState::New));
+            if let Some(buffer) = unsaved {
+                // Its save failed: the file was never made, and only its buffer goes.
+                self.remove_buffer(buffer, Removal::Delete, true);
+                self.agents.edits.agent_changed.remove(&buffer);
+                self.agent_forget_file(session, turn, location);
+                self.agent_note(
+                    session,
+                    format!("dropped {}, which turn {turn} did not save", location.path),
+                );
+                return;
+            }
             self.agents
                 .edits
                 .removing
@@ -859,6 +895,12 @@ impl Editor {
         let (session, turn, location) = self.agents.edits.removing.remove(index);
         match result {
             Ok(()) => {
+                // The user chose to delete it: its buffer goes too, with changes made after
+                // the agent's, which would otherwise keep vied from quitting (review M8 M-4).
+                if let Some(buffer) = self.agent_buffer_of(&location) {
+                    self.remove_buffer(buffer, Removal::Delete, true);
+                    self.agents.edits.agent_changed.remove(&buffer);
+                }
                 self.agent_forget_file(session, turn, &location);
                 self.agent_note(
                     session,
@@ -882,6 +924,8 @@ impl Editor {
             Waiting::Write { session: s, .. } => *s != session,
             Waiting::Restore { .. } => true,
         });
+        // Its prompt is not sent once the buffers are saved.
+        self.agents.edits.clean_starts.remove(&session);
     }
 
     /// The agent took back a request: a write of it that waits for its file is forgotten.

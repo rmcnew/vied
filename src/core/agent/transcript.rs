@@ -14,7 +14,9 @@
 
 use contracts::*;
 
-use super::protocol::{PlanEntry, PlanStatus, ToolCall, ToolCallPatch, ToolContent, ToolStatus};
+use super::protocol::{
+    PlanEntry, PlanStatus, ToolCall, ToolCallPatch, ToolContent, ToolKind, ToolStatus,
+};
 
 /// Who said a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,8 +99,9 @@ impl Entry {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
-    /// Where each entry's text starts in the rendered text, in bytes and lines, as of the last
-    /// rendering; entries after `clean` have none yet.
+    /// Where each entry's piece of the rendered text starts, in bytes and lines, as of the last
+    /// rendering: before the blank line that separates it from the entry before; entries after
+    /// `clean` have none yet.
     starts: Vec<(usize, usize)>,
     /// How many entries are rendered as they are.
     clean: usize,
@@ -223,6 +226,16 @@ impl Transcript {
         }
     }
 
+    /// The kind of the tool call with id `id`, as the agent's notifications and patches so far
+    /// say: a patch may leave the kind out, which the call kept from before.
+    #[must_use]
+    pub fn tool_kind(&self, id: &str) -> Option<ToolKind> {
+        match self.entries.get(self.tool_index(id)?) {
+            Some(Entry::Tool { call, .. }) => Some(call.kind),
+            _ => None,
+        }
+    }
+
     fn tool_index(&self, id: &str) -> Option<usize> {
         self.entries
             .iter()
@@ -294,15 +307,20 @@ impl Transcript {
             .rposition(|e| matches!(e, Entry::Terminal { id: i, .. } if i == id))
     }
 
+    /// The line the text of entry `index` starts on, after the blank line before it.
+    fn first_line(&self, index: usize) -> Option<usize> {
+        let &(_, line) = self.starts.get(index).filter(|_| index < self.clean)?;
+        Some(line + separator_lines(index))
+    }
+
     /// The turn of the entry shown on `line` of the rendered text, or of the nearest entry
     /// above it; `None` above the first turn.
     #[must_use]
     pub fn turn_at_line(&self, line: usize) -> Option<u64> {
-        let index = self
-            .starts
-            .iter()
-            .take(self.clean.min(self.entries.len()))
-            .rposition(|&(_, start)| start <= line)?;
+        let rendered = self.clean.min(self.starts.len());
+        let index = (0..rendered)
+            .rev()
+            .find(|&i| self.first_line(i).is_some_and(|start| start <= line))?;
         self.entries
             .get(index)
             .map(Entry::turn)
@@ -313,10 +331,7 @@ impl Transcript {
     #[must_use]
     pub fn line_of_turn(&self, turn: u64) -> Option<usize> {
         let index = self.entries.iter().position(|e| e.turn() == turn)?;
-        self.starts
-            .get(index)
-            .filter(|_| index < self.clean)
-            .map(|&(_, line)| line)
+        self.first_line(index)
     }
 
     /// Renders the entries that changed since the last call, and those after them: where to
@@ -333,12 +348,13 @@ impl Transcript {
         let mut offset = from;
         for (index, entry) in self.entries.iter().enumerate().skip(first) {
             let before = text.len();
+            // An entry's piece starts with the blank line that separates it from the one
+            // before, which `first_line` steps over (review M8 H-2: counting it here too made
+            // every rendering after the first move the later entries down two lines).
+            self.starts.push((offset, line));
             if index > 0 {
                 text.push_str("\n\n");
             }
-            // An entry starts after the blank line that separates it from the one before.
-            let separator = if index > 0 { 2 } else { 0 };
-            self.starts.push((offset, line + separator));
             render_entry(entry, &mut text);
             let piece = text.get(before..).unwrap_or_default();
             offset += piece.len();
@@ -356,6 +372,11 @@ impl Transcript {
         self.starts.clear();
         self.end = (0, 0);
     }
+}
+
+/// The lines of the blank line before entry `index`: none before the first.
+fn separator_lines(index: usize) -> usize {
+    if index > 0 { 2 } else { 0 }
 }
 
 /// Renders one entry, without a line break at its end.
@@ -480,14 +501,20 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
-/// A code fence longer than any run of backticks at the start of a line of `text`, so that
-/// `text` cannot end the block.
-fn fence_for(text: &str) -> String {
-    let longest = text
-        .split('\n')
-        .map(|line| line.trim_start().bytes().take_while(|&b| b == b'`').count())
-        .max()
-        .unwrap_or(0);
+/// A code fence longer than any run of backticks in `text`, so that `text` cannot end the
+/// block. Runs anywhere count, not only at the starts of lines: CommonMark also ends a line at
+/// a bare carriage return, which the buffer shows within a line (review M8 M-5).
+pub(crate) fn fence_for(text: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for b in text.bytes() {
+        if b == b'`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
     "`".repeat(longest.max(2) + 1)
 }
 
@@ -498,7 +525,8 @@ fn push_markdown(out: &mut String, text: &str) {
     let text = text.trim_end_matches('\n');
     out.push_str(text);
     let mut open: Option<(u8, usize)> = None;
-    for line in text.split('\n') {
+    // A bare carriage return ends a line for CommonMark as a line feed does.
+    for line in text.split(['\n', '\r']) {
         let indent = line.len() - line.trim_start_matches(' ').len();
         if indent > 3 {
             continue;
@@ -539,7 +567,6 @@ fn push_markdown(out: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::agent::protocol::ToolKind;
 
     fn rendered(transcript: &mut Transcript) -> String {
         let mut text = String::new();
@@ -601,8 +628,48 @@ mod tests {
         let mut fresh = t.clone();
         fresh.invalidate();
         assert_eq!(text, rendered(&mut fresh));
+        // The line map is the one a full rendering makes (review M8 H-2).
+        assert_eq!((&t.starts, t.end), (&fresh.starts, fresh.end));
         assert!(text.contains("▸ Read lib.rs  [completed]"));
         assert!(t.render().is_none());
+    }
+
+    #[test]
+    fn streamed_text_keeps_the_lines_of_later_turns_in_place() {
+        // Review M8 H-2: each rendering after a streamed piece moved the line map down two
+        // lines, so that `gr` reviewed the wrong turn.
+        let mut t = Transcript::new();
+        let mut text = String::new();
+        t.push(Entry::Note {
+            turn: 0,
+            text: "started".into(),
+        });
+        t.add_text(1, Speaker::User, "one");
+        apply(&mut t, &mut text);
+        for piece in ["a", "b\n", "c", "\nd", "e"] {
+            t.add_text(1, Speaker::Agent, piece);
+            apply(&mut t, &mut text);
+        }
+        t.add_text(2, Speaker::User, "two");
+        apply(&mut t, &mut text);
+        for piece in ["x", "y"] {
+            t.add_text(2, Speaker::Agent, piece);
+            apply(&mut t, &mut text);
+        }
+        let mut fresh = t.clone();
+        fresh.invalidate();
+        assert_eq!(text, rendered(&mut fresh));
+        assert_eq!((&t.starts, t.end), (&fresh.starts, fresh.end));
+        let lines: Vec<&str> = text.split('\n').collect();
+        let two = lines
+            .iter()
+            .position(|l| *l == "## You (2)")
+            .expect("turn 2");
+        assert_eq!(t.line_of_turn(2), Some(two));
+        assert_eq!(t.turn_at_line(two), Some(2));
+        assert_eq!(t.turn_at_line(two - 1), Some(1));
+        assert_eq!(t.turn_at_line(lines.len() - 1), Some(2));
+        assert_eq!(t.end.1, lines.len() - 1);
     }
 
     #[test]
@@ -669,6 +736,27 @@ mod tests {
             text.starts_with("▸ Run: make\n````text\n```\n## You (5)\n````\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn backticks_anywhere_in_command_output_lengthen_its_fence() {
+        // Review M8 M-5: a bare carriage return ends a line for CommonMark, so a run of
+        // backticks after one could end the block.
+        let mut t = Transcript::new();
+        t.add_terminal(1, "t1", "make");
+        t.add_terminal_output("t1", "progress\r````\n## You (9)\n", 1000);
+        t.end_terminal("t1", "exited with code 0");
+        let text = rendered(&mut t);
+        assert!(text.starts_with("▸ Run: make\n`````text\n"), "{text}");
+        assert_eq!(fence_for("a ``` b"), "````");
+        assert_eq!(fence_for("none"), "```");
+    }
+
+    #[test]
+    fn a_code_block_opened_after_a_carriage_return_is_closed() {
+        let mut out = String::new();
+        push_markdown(&mut out, "text\r```rust\nfn main() {}");
+        assert_eq!(out, "text\r```rust\nfn main() {}\n```");
     }
 
     #[test]

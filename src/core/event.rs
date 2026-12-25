@@ -159,6 +159,9 @@ pub struct WriteRequest {
     /// The file is on the persistence skip list, so a backup made for an in-place write goes
     /// to the runtime directory (G26).
     pub skip_listed: bool,
+    /// Make the directories the file is in that do not exist yet, as an agent's write of a
+    /// new file expects (review M8 H-3); `:w` leaves them to the user, as Vim does.
+    pub create_dirs: bool,
 }
 
 /// A file that was written.
@@ -775,6 +778,8 @@ pub struct ConfigUpdate {
     pub quickfix: crate::core::quickfix::format::QuickfixConfig,
     /// The language servers.
     pub lsp: crate::core::lsp::config::LspConfig,
+    /// The agents, for sessions started from now on (review M8 L-2).
+    pub agents: crate::core::agent::config::AgentsConfig,
     /// The errors found, as messages.
     pub errors: Vec<String>,
 }

@@ -383,6 +383,7 @@ async fn serve(
                 presentation: config.presentation,
                 quickfix: config.quickfix,
                 lsp: config.lsp,
+                agents: config.agents,
                 errors: errors.iter().map(ToString::to_string).collect(),
             })))
         }

@@ -260,14 +260,7 @@ pub(super) fn prompt(blocks: &[PromptBlock], embedded: bool) -> Vec<acp::Content
                         acp::EmbeddedResourceResource::TextResourceContents(contents),
                     )));
                 } else {
-                    let fence = "`".repeat(
-                        text.split('\n')
-                            .map(|l| l.trim_start().bytes().take_while(|&b| b == b'`').count())
-                            .max()
-                            .unwrap_or(0)
-                            .max(2)
-                            + 1,
-                    );
+                    let fence = crate::core::agent::transcript::fence_for(text);
                     out.push(acp::ContentBlock::Text(acp::TextContent::new(format!(
                         "{uri}\n{fence}\n{}\n{fence}",
                         text.trim_end_matches('\n')
@@ -306,5 +299,20 @@ mod tests {
             prompt(&blocks, true)[0],
             acp::ContentBlock::Resource(_)
         ));
+    }
+
+    #[test]
+    fn a_resource_sent_as_text_cannot_end_its_block_after_a_carriage_return() {
+        // Review M8 M-5: the fence was sized by runs at the starts of lines only.
+        let blocks = [PromptBlock::Resource {
+            path: EnvPath::new("/p/a.rs").expect("a path"),
+            lines: None,
+            text: "x\r````\ny".into(),
+        }];
+        let sent = prompt(&blocks, false);
+        let acp::ContentBlock::Text(text) = &sent[0] else {
+            panic!("text");
+        };
+        assert_eq!(text.text, "file:///p/a.rs\n`````\nx\r````\ny\n`````");
     }
 }

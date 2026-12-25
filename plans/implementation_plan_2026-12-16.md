@@ -2304,8 +2304,9 @@ credentials. Notes on the implementation, recorded in the design where they chan
 - Paths (G20): the service resolves every path an agent sends through the environment
   (`acp::place`): normalized, then canonicalized following links (a file that does not exist
   yet through its nearest existing ancestor), and compared with the resolved root; either form
-  outside the root counts as outside. The protected directories are LSP's (`.git`, `.vied`,
-  `.devcontainer`, `lsp::confine::protected_dir`). Relative paths are refused.
+  outside the root counts as outside, and so does a link to nothing. The protected directories
+  are LSP's (`.git`, `.vied`, `.devcontainer`, `lsp::confine::protected_dir`). Relative paths
+  are refused.
 - Sign-in: when `session/new` reports "authentication required", the core asks which method
   to use. A terminal method runs as a shell command with the terminal handed over
   (`ShellPurpose::AgentAuth`); its command line holds only the program and arguments, while
@@ -2321,11 +2322,13 @@ credentials. Notes on the implementation, recorded in the design where they chan
   into the buffer without undo history. `<CR>`, `<C-c>`, and `gr` are taken in the pane's
   buffers before mappings; `<Leader>ac` also works in Visual mode, on the selected lines.
   `:Agent sessions` is a picker source that `:Pick` does not list.
-- Permissions (M8.3): a permission for an edit, delete, or move tool call allows the turn's
-  writes in the project, one for a command the turn's commands, and one for a tool call of
-  another kind both; the agent's "allow always" option is offered as "Session" and grants the
-  same for the session. Reads in the project are served without asking, from the buffer when
-  the file is loaded, with its final line break as 'eol' and 'fixeol' make it on save.
+- Permissions (M8.3): the agent's own answers to a permission request are offered numbered
+  (`1`–`9`) after vied's "Reject", each named with what it does. Allowing an edit, delete, or
+  move tool call allows the turn's writes in the project (an answer that allows such calls
+  from now on, the session's); allowing an execute call lets one command run without asking;
+  a call of another kind allows only itself. Requests come only during a turn. Reads in the
+  project are served without asking, from the buffer when the file is loaded, with its final
+  line break as 'eol' and 'fixeol' make it on save.
   Commands run without a shell from their argument vector, their output streamed into the
   transcript within `output_limit_mib`; when one exits, every loaded buffer in the agent's
   environment is checked for changes (`checktime`).
@@ -2348,6 +2351,45 @@ credentials. Notes on the implementation, recorded in the design where they chan
   in a pseudo-terminal (`tests/pty.rs`), a fake agent written in POSIX `sh` that writes a file
   and runs a command that writes another, with the turn accepted in one test and rejected in
   the other, where the command's file keeps its change.
+- The code review (`code_reviews/m8-ai-agent-pane.md`, 2026-12-25) led to these changes, each
+  with regression tests:
+  - Paths (C-1): a link to a file that does not exist counts as outside the project, since
+    writing it would create its target wherever it leads; `acp::place` lists the directory of
+    the first name that does not resolve.
+  - Permissions (C-2, M-2): permissions as described above, in place of one allowing every
+    command or write of the turn; a request's kind comes from its tool call's notifications
+    when the request leaves it out; "Allow once" on a command runs only that command. "Reject"
+    picks the agent's "reject once" answer, or else its "reject always", never "cancelled".
+  - The pane's buffers (H-1, M-1): `:bwipeout` of the transcript or the prompt makes them
+    again, the transcript rendered whole, as after `:bdelete` or `:bunload`; closing a pane
+    window with 'nohidden' keeps them; a transcript window follows new text only while its
+    cursor is on the last line. The transcript's line of each turn stays right after streamed
+    text (H-2).
+  - Saves (H-3, H-4, M-5): an agent's file is written with the directories it needs
+    (`WriteRequest::create_dirs`), and they stay after a reject; a failed save keeps the change
+    the agent's; a turn records the file as its buffer holds it (DOS line endings, a file that
+    is one line break), and not a write that changed nothing; a new file that was never saved
+    is dropped on reject, and a deleted one takes its buffer along. Clean starts are kept per
+    session, and the user's changes saved before a prompt are formatted as `:w` formats them
+    (`AfterWrite::AgentUser`).
+  - The service (H-4, H-5, M-3): `session/load`'s replay is not shown again; the command queue
+    keeps room for answers, stops, cancels, and sign-ins, with at most 256 requests waiting for
+    the user across agents; an agent that stops reading its input is stopped instead of
+    losing a message; `:Agent restart` of a running agent replaces its run. Reads decode files
+    as buffers do and read only as far as their lines, within `message_limit_mib`.
+  - Secrets (H-5): variables reach agents and commands in containers through the engine's
+    environment (`-e NAME`), never its command line; a terminal sign-in on an SSH host leaves
+    out `[agents.<name>] environment`, which `ssh -t` could carry only on its command line,
+    and says so.
+  - The skip list (M-4): searches and lines typed in the pane, and in a diff base of a
+    skip-listed file, stay out of the saved histories; review starts from a file window, so
+    its tab pages do not copy the file tree's options.
+  - Markdown (M-5): code blocks are fenced longer than any run of backticks in their text, and
+    `\r` counts as a line break.
+  - Configuration (L-1, L-2): `environment` names must be variable names, and `:Config reload`
+    applies `[agents]` to sessions started after it. The JSON-RPC error for a stream that ends
+    mid-message names programs in general (L-3).
+  - `Cargo.lock` (L-4): an unrelated update needing a newer Rust than 1.97 was left out.
 
 ### M8.0 Decisions and spike (S)
 
@@ -2683,3 +2725,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-24 | M7 implemented. Approved B7 (§3.3) and recorded Q1, Q3, G22 (with `rustix`), G23, and G24 as decided (§3.4); added implementation notes to M7. |
 | 2026-12-24 | M7: fixed the code review findings (`code_reviews/m7-remote-environments.md`) and recorded the changes, with the two decided with the user (mount verification, trust for `:Container up`), in the M7 notes. |
 | 2026-12-24 | M8 implemented. Approved B8 (§3.3) and recorded D14's transport, D24, Q2, Q12, and the Antigravity terms as decided (§3.4); added implementation notes, the spike's (S7) results, and the preset verification checklist to M8. |
+| 2026-12-25 | M8: fixed the code review findings (`code_reviews/m8-ai-agent-pane.md`) and recorded the changes in the M8 notes, with `:Agent restart` of a running agent, which the service refused. |

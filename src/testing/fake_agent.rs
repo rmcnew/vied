@@ -81,6 +81,8 @@ struct FakeState {
     received: Vec<(String, Value)>,
     responses: Vec<(String, Result<Value, ResponseError>)>,
     outgoing: VecDeque<Message>,
+    /// Messages sent before the reply to a method, as `session/load` replays a conversation.
+    preludes: HashMap<String, Vec<Message>>,
     stderr: Vec<u8>,
     starts: usize,
     args: Vec<Vec<String>>,
@@ -139,6 +141,12 @@ impl FakeAgent {
             .entry(method.to_string())
             .or_default()
             .push_back(reply);
+    }
+
+    /// Sends `messages` before each reply to `method`, as an agent replays a conversation
+    /// with `session/update` notifications before it answers `session/load`.
+    pub fn before_reply(&self, method: &str, messages: Vec<Message>) {
+        self.lock().preludes.insert(method.to_string(), messages);
     }
 
     /// Adds the steps of the next turn; a turn without steps of its own ends at once with
@@ -316,6 +324,12 @@ impl FakeAgent {
                             waiting: None,
                         });
                         continue;
+                    }
+                    let prelude = self.lock().preludes.get(&method).cloned();
+                    for message in prelude.unwrap_or_default() {
+                        if stdout.write_all(&frame(&message)).await.is_err() {
+                            return 1;
+                        }
                     }
                     let result = match self.reply_for(&method) {
                         FakeReply::Result(value) => Ok(value),

@@ -75,6 +75,16 @@ pub(super) enum AfterWrite {
     },
     /// Tell the agent queue (design §16.5): an agent's write, or a restore, is saved.
     Agent,
+    /// Tell the agent queue: a buffer of the user's, saved before a prompt, is saved; it is
+    /// formatted first as `:w` formats it (review M8 M-5).
+    AgentUser,
+}
+
+impl AfterWrite {
+    /// The agent queue waits for the write.
+    pub(super) fn for_agent(self) -> bool {
+        matches!(self, AfterWrite::Agent | AfterWrite::AgentUser)
+    }
 }
 
 /// A write the file service is carrying out.
@@ -239,14 +249,7 @@ impl Editor {
             PromptPurpose::LspMessage { key, id, actions } => {
                 self.lsp_message_answered(key, id, actions, picked);
             }
-            PromptPurpose::Agent(question) => {
-                let label = prompt
-                    .choices
-                    .get(picked)
-                    .map(|choice| choice.label.as_str())
-                    .unwrap_or_default();
-                self.agent_answered(*question, picked, label);
-            }
+            PromptPurpose::Agent(question) => self.agent_answered(*question, picked),
         }
     }
 
@@ -569,6 +572,7 @@ impl Editor {
             format,
             overwrite,
             skip_listed: buf.is_skip_listed(),
+            create_dirs: then == AfterWrite::Agent,
         };
         self.effects.push(Effect::WriteFile(Box::new(request)));
         self.pending_write = Some(PendingWrite {
@@ -673,7 +677,7 @@ impl Editor {
             Err(failure) => {
                 let text = write_failure_text(&name, &failure);
                 self.set_message(MessageKind::Error, text.clone());
-                if pending.then == AfterWrite::Agent {
+                if pending.then.for_agent() {
                     self.agent_save_done(buffer, Err(text));
                     return;
                 }
@@ -749,7 +753,7 @@ impl Editor {
                 self.quit(force);
             }
         }
-        if pending.then == AfterWrite::Agent {
+        if pending.then.for_agent() {
             self.agent_save_done(buffer, Ok(()));
         }
         if self.write_queue.is_some() {

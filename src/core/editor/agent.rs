@@ -19,7 +19,7 @@ use crate::core::agent::config::{AgentConfig, DEFAULT_AGENT, ReviewPolicy};
 use crate::core::agent::protocol::{
     AgentCommand, AgentEvent, AgentInfo, AgentRequest, AuthMethod, PermissionKind,
     PermissionOption, Place, PromptBlock, Reply, RequestId, SessionId, SessionUpdate, TerminalSpec,
-    ToolCallPatch, select_lines,
+    ToolCallPatch, ToolKind, select_lines,
 };
 use crate::core::agent::transcript::{Entry, Speaker, Transcript};
 use crate::core::buffer::{BufferId, BufferKind, LoadState};
@@ -127,9 +127,11 @@ pub(super) struct Session {
     pub(super) turn: Option<u64>,
     /// The last turn sent.
     pub(super) last_turn: u64,
-    /// The user allowed writes, or commands, for the turn that runs (design §16.5).
+    /// The user allowed writes for the turn that runs (design §16.5).
     pub(super) turn_writes: bool,
-    pub(super) turn_commands: bool,
+    /// Commands the user allowed in the turn that runs by allowing a tool call that runs one:
+    /// each lets one command run without asking again (review M8 C-2).
+    pub(super) command_permits: u32,
     /// The user allowed writes, or commands, for the whole session.
     pub(super) session_writes: bool,
     pub(super) session_commands: bool,
@@ -153,7 +155,7 @@ impl Session {
     fn reset_turn(&mut self) {
         self.turn = None;
         self.turn_writes = false;
-        self.turn_commands = false;
+        self.command_permits = 0;
     }
 }
 
@@ -165,6 +167,8 @@ pub(super) enum Question {
         session: SessionId,
         id: RequestId,
         tool: ToolCallPatch,
+        /// The call's kind, from the request or else from the call's notifications.
+        kind: ToolKind,
         options: Vec<PermissionOption>,
     },
     /// A read outside the project, or in a protected directory.
@@ -347,25 +351,8 @@ impl Editor {
         };
         self.agents.next_session += 1;
         let id = SessionId(self.agents.next_session);
-        let transcript_buffer = self.add_buffer(None, None);
-        let prompt_buffer = self.add_buffer(None, None);
-        if let Some(buf) = self.buffers.get_mut(transcript_buffer) {
-            buf.set_listing(BufferKind::AgentTranscript, "Agent", Text::new());
-            let _ = buf
-                .options_mut()
-                .set(OptionId::ReadOnly, OptionValue::Bool(true));
-            let _ = buf
-                .options_mut()
-                .set(OptionId::FileType, OptionValue::String("markdown".into()));
-        }
-        self.filetype_changed(transcript_buffer);
-        if let Some(buf) = self.buffers.get_mut(prompt_buffer) {
-            buf.set_agent_prompt("Prompt");
-            let _ = buf
-                .options_mut()
-                .set(OptionId::FileType, OptionValue::String("markdown".into()));
-        }
-        self.filetype_changed(prompt_buffer);
+        let transcript_buffer = self.new_transcript_buffer();
+        let prompt_buffer = self.new_prompt_buffer();
         let mut transcript = Transcript::new();
         transcript.push(Entry::Note {
             turn: 0,
@@ -390,7 +377,7 @@ impl Editor {
             turn: None,
             last_turn: 0,
             turn_writes: false,
-            turn_commands: false,
+            command_permits: 0,
             session_writes: false,
             session_commands: false,
             attachments: Vec::new(),
@@ -408,6 +395,76 @@ impl Editor {
                 }),
             })));
         self.agent_show(id, true);
+    }
+
+    /// Makes a buffer for a transcript: read-only Markdown, filled by `collect_agent`.
+    fn new_transcript_buffer(&mut self) -> BufferId {
+        let buffer = self.add_buffer(None, None);
+        if let Some(buf) = self.buffers.get_mut(buffer) {
+            buf.set_listing(BufferKind::AgentTranscript, "Agent", Text::new());
+            let _ = buf
+                .options_mut()
+                .set(OptionId::ReadOnly, OptionValue::Bool(true));
+            let _ = buf
+                .options_mut()
+                .set(OptionId::FileType, OptionValue::String("markdown".into()));
+        }
+        self.filetype_changed(buffer);
+        buffer
+    }
+
+    /// Makes a buffer for a prompt.
+    fn new_prompt_buffer(&mut self) -> BufferId {
+        let buffer = self.add_buffer(None, None);
+        if let Some(buf) = self.buffers.get_mut(buffer) {
+            buf.set_agent_prompt("Prompt");
+            let _ = buf
+                .options_mut()
+                .set(OptionId::FileType, OptionValue::String("markdown".into()));
+        }
+        self.filetype_changed(buffer);
+        buffer
+    }
+
+    /// Makes the buffers of a session again that `:bwipeout` took away (review M8 H-1): its
+    /// transcript is rendered into the new one whole.
+    fn ensure_agent_buffers(&mut self, id: SessionId) {
+        let Some((transcript, prompt)) = self
+            .agents
+            .session(id)
+            .map(|s| (s.transcript_buffer, s.prompt_buffer))
+        else {
+            return;
+        };
+        let mut made = false;
+        if !self.buffers.contains_key(transcript) {
+            let buffer = self.new_transcript_buffer();
+            if let Some(session) = self.agents.session_mut(id) {
+                session.transcript_buffer = buffer;
+                session.transcript.invalidate();
+            }
+            made = true;
+        }
+        if !self.buffers.contains_key(prompt) {
+            let buffer = self.new_prompt_buffer();
+            if let Some(session) = self.agents.session_mut(id) {
+                session.prompt_buffer = buffer;
+            }
+            made = true;
+        }
+        if made {
+            self.agent_header(id);
+        }
+    }
+
+    /// A buffer was unloaded (`:bdelete`, `:bunload`): a transcript's text went with it, and
+    /// is rendered again whole (review M8 H-1).
+    pub(super) fn agent_buffer_unloaded(&mut self, buffer: BufferId) {
+        for session in &mut self.agents.sessions {
+            if session.transcript_buffer == buffer {
+                session.transcript.invalidate();
+            }
+        }
     }
 
     /// Starts the agent of an ended session again, continuing its conversation if the agent
@@ -758,19 +815,30 @@ impl Editor {
             return;
         };
         let running = session.turn.is_some();
+        // An agent acts only in a turn the user started (review M8 M-3): outside one, nothing
+        // could cancel its questions, and nobody asked it to read anything.
+        if !running {
+            self.agent_reply(id, rid, Reply::Error("no turn is running".into()));
+            return;
+        }
         match request {
             AgentRequest::Permission { tool_call, options } => {
+                let mut kind = tool_call.kind.unwrap_or_default();
                 if let Some(session) = self.agents.session_mut(id) {
                     let turn = session.current_turn();
                     session.transcript.patch_tool(turn, tool_call.clone());
                     session
                         .transcript
                         .set_tool_note(&tool_call.id, Some("awaiting permission".into()));
+                    // A patch may leave out the kind its call was announced with (review M8
+                    // C-2).
+                    kind = session.transcript.tool_kind(&tool_call.id).unwrap_or(kind);
                 }
                 self.agents.questions.push_back(Question::Permission {
                     session: id,
                     id: rid,
                     tool: tool_call,
+                    kind,
                     options,
                 });
             }
@@ -798,10 +866,6 @@ impl Editor {
                 place,
                 content,
             } => {
-                if !running {
-                    self.agent_reply(id, rid, Reply::Error("no turn is running".into()));
-                    return;
-                }
                 let allowed =
                     session.turn_writes || session.session_writes || session.config.allow_writes;
                 if place == Place::Inside && allowed {
@@ -823,10 +887,6 @@ impl Editor {
                 cwd,
                 output_limit,
             } => {
-                if !running {
-                    self.agent_reply(id, rid, Reply::Error("no turn is running".into()));
-                    return;
-                }
                 let limit = output_limit
                     .and_then(|l| usize::try_from(l).ok())
                     .map_or(session.config.output_limit, |l| {
@@ -839,10 +899,18 @@ impl Editor {
                     cwd: cwd.unwrap_or_else(|| session.root.clone()),
                     output_limit: limit.max(1),
                 };
-                let allowed = !session.config.confirm_commands
-                    || session.turn_commands
-                    || session.session_commands;
-                if allowed {
+                let allowed = !session.config.confirm_commands || session.session_commands;
+                let permitted = !allowed && session.command_permits > 0;
+                if permitted && let Some(session) = self.agents.session_mut(id) {
+                    // The tool call the user allowed runs its command.
+                    session.command_permits -= 1;
+                    let note = format!(
+                        "running {} under the permission you gave",
+                        spec.command_line()
+                    );
+                    self.agent_note(id, note);
+                }
+                if allowed || permitted {
                     self.agent_run(id, rid, spec);
                 } else {
                     self.agents.questions.push_back(Question::Command {
@@ -884,21 +952,23 @@ impl Editor {
         }
     }
 
-    /// The text of the loaded buffer that holds `location`, as its file would be written:
-    /// with a final line break where the buffer writes one.
+    /// The text of the loaded or new buffer that holds `location`, as its file would be
+    /// written: with a final line break where the buffer writes one.
     pub(super) fn buffer_content(&self, location: &Location) -> Option<String> {
         let (buffer, buf) = self
             .buffers
             .iter()
             .find(|(_, b)| b.location() == Some(location))?;
-        if buf.load_state() != LoadState::Loaded {
+        if !matches!(buf.load_state(), LoadState::Loaded | LoadState::New) {
             return None;
         }
         let mut content = buf.text().contents();
+        // The format decides also for empty text: a file that is one line break reads as no
+        // text and writes as a line break (review M8 H-4).
         let final_newline = self
             .save_format(buffer, None)
             .is_some_and(|f| f.final_newline);
-        if final_newline && !content.is_empty() {
+        if final_newline {
             content.push('\n');
         }
         Some(content)
@@ -947,33 +1017,44 @@ impl Editor {
                 .unwrap_or(' '),
         };
         let (message, choices) = match question {
-            Question::Permission { tool, options, .. } => {
+            Question::Permission {
+                tool,
+                kind,
+                options,
+                ..
+            } => {
                 let title = tool.title.clone().unwrap_or_else(|| "a tool call".into());
-                let mut message = format!("{who} asks permission: {title}");
-                if let Some(kind) = tool.kind {
-                    message.push_str(&format!(" ({kind:?})"));
-                }
+                let mut message = format!("{who} asks permission: {title} ({kind:?})");
                 if let Some(locations) = tool.locations.as_ref().filter(|l| !l.is_empty()) {
                     message.push_str(&format!("\nFiles: {}", locations.join(", ")));
                 }
-                let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
-                message.push_str(&format!("\nThe agent offers: {}", names.join(" / ")));
+                // Each of the agent's answers has a key of its own, so that the user sees
+                // which one a key picks (review M8 M-2).
                 let mut choices = vec![choice("Reject")];
-                if options.iter().any(|o| o.kind == PermissionKind::AllowOnce) {
-                    choices.push(choice("Allow once"));
+                for (i, option) in options.iter().take(9).enumerate() {
+                    let key =
+                        char::from_digit(u32::try_from(i + 1).unwrap_or(9), 10).unwrap_or('9');
+                    let how = match option.kind {
+                        PermissionKind::AllowOnce => "allows this call",
+                        PermissionKind::AllowAlways => "allows such calls from now on",
+                        PermissionKind::RejectOnce => "rejects this call",
+                        PermissionKind::RejectAlways => "rejects such calls from now on",
+                    };
+                    message.push_str(&format!("\n{key}: {} ({how})", option.name));
+                    choices.push(PromptChoice {
+                        label: format!("{key} {}", option.name),
+                        key,
+                    });
                 }
-                if options
-                    .iter()
-                    .any(|o| o.kind == PermissionKind::AllowAlways)
-                {
-                    message.push_str("\nSession allows such calls for the rest of the session.");
-                    choices.push(choice("Session"));
-                }
-                if options
-                    .iter()
-                    .any(|o| o.kind == PermissionKind::RejectAlways)
-                {
-                    choices.push(choice("Never"));
+                if kind.writes() {
+                    message.push_str(
+                        "\nAllowing it also allows the agent's writes in the project for the \
+                         turn; allowing such calls, for the session.",
+                    );
+                } else if kind.runs() {
+                    message.push_str(
+                        "\nAllowing it lets the agent run one command without asking again.",
+                    );
                 }
                 (message, choices)
             }
@@ -1093,34 +1174,42 @@ impl Editor {
     }
 
     /// The user answered an agent question with choice `picked` (0 is the first, safe one).
-    pub(super) fn agent_answered(&mut self, question: Question, picked: usize, label: &str) {
+    pub(super) fn agent_answered(&mut self, question: Question, picked: usize) {
         let id = question.session();
         match question {
             Question::Permission {
                 session,
                 id: rid,
                 tool,
+                kind,
                 options,
             } => {
-                let kind = match label {
-                    "Allow once" => Some(PermissionKind::AllowOnce),
-                    "Session" => Some(PermissionKind::AllowAlways),
-                    "Never" => Some(PermissionKind::RejectAlways),
-                    _ => Some(PermissionKind::RejectOnce),
+                // Reject picks the agent's answer that rejects this call, or else the one that
+                // rejects such calls: ACP keeps "cancelled" for a cancelled turn (review M8
+                // M-2).
+                let option = match picked.checked_sub(1) {
+                    Some(i) => options.get(i),
+                    None => options
+                        .iter()
+                        .find(|o| o.kind == PermissionKind::RejectOnce)
+                        .or_else(|| {
+                            options
+                                .iter()
+                                .find(|o| o.kind == PermissionKind::RejectAlways)
+                        }),
                 };
-                let option = options.iter().find(|o| Some(o.kind) == kind);
                 let allowed = option.is_some_and(|o| o.kind.allows());
                 if let Some(s) = self.agents.session_mut(session) {
-                    let tool_kind = tool.kind.unwrap_or_default();
                     if allowed {
                         let always = option.is_some_and(|o| o.kind == PermissionKind::AllowAlways);
-                        if tool_kind.writes() {
+                        if kind.writes() {
                             s.turn_writes = true;
                             s.session_writes |= always;
                         }
-                        if tool_kind.runs() {
-                            s.turn_commands = true;
-                            s.session_commands |= always;
+                        if kind.runs() {
+                            // One command, the call's own: later ones are asked about (review
+                            // M8 C-2).
+                            s.command_permits = s.command_permits.saturating_add(1);
                         }
                     }
                     let note = match option {
@@ -1201,9 +1290,11 @@ impl Editor {
                 spec,
             } => match picked {
                 1 | 2 => {
-                    if let Some(s) = self.agents.session_mut(session) {
-                        s.turn_commands = true;
-                        s.session_commands |= picked == 2;
+                    // "Allow once" runs this command only (review M8 C-2).
+                    if picked == 2
+                        && let Some(s) = self.agents.session_mut(session)
+                    {
+                        s.session_commands = true;
                     }
                     self.agent_run(session, rid, spec);
                 }
@@ -1264,11 +1355,16 @@ impl Editor {
                     return;
                 };
                 // The values go in the command's environment, never on its command line,
-                // where others could read them.
+                // where others could read them. `ssh -t` can carry them only on its command
+                // line, so on an SSH host the agent's sign-in gets only the variables the
+                // agent names for it (review M8 H-5).
+                let ssh = matches!(session.env, EnvId::Ssh(_));
+                let withheld = ssh && !session.config.environment.is_empty();
                 let environment: Vec<(String, String)> = session
                     .config
                     .environment
                     .iter()
+                    .filter(|_| !ssh)
                     .cloned()
                     .chain(method.terminal_env.iter().cloned())
                     .collect();
@@ -1279,6 +1375,16 @@ impl Editor {
                     .collect::<Vec<_>>()
                     .join(" ");
                 let place = Location::new(session.env.clone(), session.root.clone());
+                if withheld {
+                    let name = session.config.name.clone();
+                    self.agent_note(
+                        id,
+                        format!(
+                            "the environment of [agents.{name}] stays off the sign-in on an SSH \
+                             host, where ssh would show it to every user; set it on the host"
+                        ),
+                    );
+                }
                 self.agent_note(id, format!("signing in in the terminal: {line}"));
                 self.start_agent_shell(line, environment, place, id, method.id.clone());
             }
@@ -1323,6 +1429,7 @@ impl Editor {
     /// Shows session `id` in the pane of the current tab page, opening the pane if needed;
     /// `focus` goes to the prompt.
     fn agent_show(&mut self, id: SessionId, focus: bool) {
+        self.ensure_agent_buffers(id);
         let Some((transcript, prompt)) = self
             .agents
             .session(id)
@@ -1427,6 +1534,10 @@ impl Editor {
     /// Renders the transcripts that changed into their buffers, keeping windows that showed
     /// the end at the end, and starts the agent saves that wait.
     pub(super) fn collect_agent(&mut self) {
+        let ids: Vec<SessionId> = self.agents.sessions.iter().map(|s| s.id).collect();
+        for id in ids {
+            self.ensure_agent_buffers(id);
+        }
         let mut changed = Vec::new();
         for session in &mut self.agents.sessions {
             if let Some(rendered) = session.transcript.render() {
@@ -1437,13 +1548,14 @@ impl Editor {
             let Some(last) = self.buffers.get(buffer).map(|b| b.text().last_line()) else {
                 continue;
             };
+            // Windows at the end follow the text; the others stay where the user scrolled
+            // them, current or not (review M8 M-1).
             let following: Vec<_> = self
                 .window_ids()
                 .into_iter()
                 .filter(|&id| {
-                    self.window_by_id(id).is_some_and(|w| {
-                        w.buffer() == buffer && (w.cursor().line == last || id != self.window_id())
-                    })
+                    self.window_by_id(id)
+                        .is_some_and(|w| w.buffer() == buffer && w.cursor().line == last)
                 })
                 .collect();
             if let Some(buf) = self.buffers.get_mut(buffer) {
@@ -1953,7 +2065,7 @@ impl Editor {
         let turn = session.last_turn;
         session.turn = Some(turn);
         session.turn_writes = false;
-        session.turn_commands = false;
+        session.command_permits = 0;
         session.attachments.clear();
         session.transcript.push(Entry::Message {
             turn,

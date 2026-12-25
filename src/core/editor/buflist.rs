@@ -32,6 +32,8 @@ impl Editor {
         self.buffers.get(buffer).is_some_and(|b| {
             b.location().is_none() && !b.is_modified() && b.text().len_bytes() == 0
         }) && self.windows_showing(buffer) <= 1
+            // An empty prompt belongs to its session (review M8 H-1).
+            && self.agents.session_of_buffer(buffer).is_none()
     }
 
     /// Adds a buffer to the buffer list with the next buffer number. If `replacing` can make
@@ -705,6 +707,7 @@ impl Editor {
             self.effects.push(Effect::UnwatchFile { buffer });
         }
         self.list_buffer_unloaded(buffer);
+        self.agent_buffer_unloaded(buffer);
         self.reloading.retain(|b| *b != buffer);
         self.remove_recovery(buffer);
         self.search.texts.remove(buffer);

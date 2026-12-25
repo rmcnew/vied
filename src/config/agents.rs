@@ -79,6 +79,17 @@ pub(super) fn parse_agents(
 
 type FieldError = (String, String);
 
+/// Whether `name` can name a variable on every system an agent runs on: POSIX shells, which
+/// start agents on SSH hosts and in containers, take `[A-Za-z_][A-Za-z0-9_]*` only (review M8
+/// L-1).
+fn variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn fail(key: &str, message: &str) -> FieldError {
     (key.to_string(), message.to_string())
 }
@@ -149,8 +160,17 @@ fn agent(name: &str, value: &toml::Value) -> Result<AgentOverride, FieldError> {
             let mut out = Vec::new();
             for (k, v) in vars {
                 match v.as_str() {
-                    Some(v) if !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0') => {
+                    Some(v) if variable_name(k) && !v.contains('\0') => {
                         out.push((k.clone(), v.to_string()));
+                    }
+                    Some(_) if !variable_name(k) => {
+                        return Err(fail(
+                            "environment",
+                            &format!(
+                                "{k:?} is not a variable name: letters, digits, and `_`, not \
+                                 starting with a digit"
+                            ),
+                        ));
                     }
                     _ => return Err(fail("environment", "must be a table of names and strings")),
                 }
@@ -232,14 +252,28 @@ command = "x"
 
 [agents.e]
 message_limit_mib = 0
+
+[agents.f]
+environment = { "FOO-BAR" = "x" }
+
+[agents.g]
+environment = { "1A" = "x" }
 "#;
         let (config, errors) = parse(text, "config.toml");
         let shown: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        assert_eq!(shown.len(), 4, "{shown:?}");
+        assert_eq!(shown.len(), 6, "{shown:?}");
         assert!(shown[0].contains("agents.a.review"), "{shown:?}");
         assert!(shown[1].contains("agents.b.colour"), "{shown:?}");
         assert!(shown[2].contains("an agent name"), "{shown:?}");
         assert!(shown[3].contains("agents.e.message_limit_mib"), "{shown:?}");
+        // Review M8 L-1: names a POSIX shell refuses fail when read, not on a remote host.
+        assert!(shown[4].contains("agents.f.environment"), "{shown:?}");
+        assert!(
+            shown[4].contains("\"FOO-BAR\" is not a variable name"),
+            "{shown:?}"
+        );
+        assert!(shown[5].contains("agents.g.environment"), "{shown:?}");
         assert!(config.agents.get("a").is_none());
+        assert!(config.agents.get("f").is_none());
     }
 }

@@ -143,7 +143,7 @@ async fn create(env: &EnvHandle, path: &EnvPath, directory: bool) -> Result<(), 
 }
 
 /// Creates directory `path` and those missing above it.
-async fn create_dirs(env: &EnvHandle, path: &EnvPath) -> Result<(), String> {
+pub(super) async fn create_dirs(env: &EnvHandle, path: &EnvPath) -> Result<(), String> {
     let mut missing = Vec::new();
     let mut current = Some(path.clone());
     while let Some(dir) = current {
