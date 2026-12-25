@@ -10,14 +10,14 @@
 //! in order, which the buffer applies and passes through the editor's change hook like any
 //! other change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
 use contracts::invariant;
 use serde::{Deserialize, Serialize};
 
-use crate::core::text::{ChangeSet, Position, Transaction};
+use crate::core::text::{ChangeSet, Position, Text, Transaction, TransactionFault};
 
 /// The sequence number of an undo state: the number of the change that produced it, or 0 for
 /// the origin (`:help undo-branches`).
@@ -117,6 +117,33 @@ pub struct UndoLeaf {
     pub time: Duration,
     /// The number of the write that saved it, or 0.
     pub save_nr: u64,
+}
+
+/// Why an undo tree read from an undo file cannot be used (plan M9.1): the file was damaged,
+/// or written for other text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UndoTreeError {
+    /// A state the tree refers to is not in it.
+    #[error("undo state {seq} is missing")]
+    Missing {
+        /// The missing state.
+        seq: UndoSeq,
+    },
+    /// A state's links to its parent and children disagree, or it cannot be reached from the
+    /// origin.
+    #[error("undo state {seq} is linked inconsistently")]
+    Link {
+        /// The state.
+        seq: UndoSeq,
+    },
+    /// A state's change or its inverse does not apply to the text.
+    #[error("undo state {seq} does not apply to the text: {fault}")]
+    Replay {
+        /// The state.
+        seq: UndoSeq,
+        /// What is wrong with its change.
+        fault: TransactionFault,
+    },
 }
 
 /// A unit of time travel for `:earlier` and `:later` (`:help :earlier`).
@@ -348,6 +375,14 @@ impl UndoTree {
         }
         self.saved = Some(self.current);
         self.unrecorded = false;
+    }
+
+    /// Takes this tree, read from an undo file and checked with [`UndoTree::validate`], as the
+    /// history of text just read from the file: the current state is the file's contents.
+    pub fn mark_restored(&mut self) {
+        self.saved = Some(self.current);
+        self.unrecorded = false;
+        self.pending = None;
     }
 
     /// Records that the state `seq` was written to the file, although the text has changed
@@ -653,10 +688,153 @@ impl UndoTree {
     }
 }
 
+// Outside the impl with invariants: a tree read from a file may break them, which is what these
+// methods find out.
+impl UndoTree {
+    /// Checks a tree read from an undo file (plan M9.1), whose current state is `text`:
+    /// every state is reached from the origin exactly once, through links that agree, and
+    /// every change and its inverse apply to the text of the state they leave. The tree comes
+    /// from outside the program, so a tree that fails is never used: its moves could loop or
+    /// fail part way.
+    ///
+    /// The check replays every change once in each direction, on copies of the text (a copy
+    /// costs O(1)), so it takes time in proportion to the history; run it off the event loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`UndoTreeError`] found.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use std::time::Duration;
+    /// use vied::core::text::{ByteIdx, Edit, Position, Text, Transaction};
+    /// use vied::core::undo::UndoTree;
+    ///
+    /// let mut text = Text::from("abc");
+    /// let mut tree = UndoTree::new(Duration::ZERO);
+    /// let change = text.apply(&Transaction::single(Edit::insert(ByteIdx::new(3), "d")))?;
+    /// tree.record(&change, Position::default(), Duration::from_secs(1));
+    /// tree.commit(1000);
+    /// tree.validate(&text)?;
+    /// assert!(tree.validate(&Text::from("")).is_err());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn validate(&self, text: &Text) -> Result<(), UndoTreeError> {
+        self.validate_links()?;
+        // Up from the current state to the origin, then down every branch.
+        // The links were checked: the walk up ends at the origin.
+        let mut origin = text.clone();
+        let mut seq = self.current;
+        while seq != self.root {
+            let Some(node) = self.nodes.get(&seq) else {
+                return Err(UndoTreeError::Missing { seq });
+            };
+            replay(&mut origin, node.inverses.iter().rev(), seq)?;
+            seq = node.parent.ok_or(UndoTreeError::Link { seq })?;
+        }
+        let mut stack = vec![(self.root, origin)];
+        while let Some((seq, text)) = stack.pop() {
+            let Some(node) = self.nodes.get(&seq) else {
+                return Err(UndoTreeError::Missing { seq });
+            };
+            for &child in &node.children {
+                let Some(child_node) = self.nodes.get(&child) else {
+                    return Err(UndoTreeError::Missing { seq: child });
+                };
+                let mut after = text.clone();
+                replay(&mut after, child_node.changes.iter(), child)?;
+                replay(&mut after.clone(), child_node.inverses.iter().rev(), child)?;
+                stack.push((child, after));
+            }
+        }
+        Ok(())
+    }
+
+    /// The structural half of [`UndoTree::validate`].
+    fn validate_links(&self) -> Result<(), UndoTreeError> {
+        let missing = |seq| UndoTreeError::Missing { seq };
+        let link = |seq| UndoTreeError::Link { seq };
+        let root = self.nodes.get(&self.root).ok_or(missing(self.root))?;
+        if root.parent.is_some() {
+            return Err(link(self.root));
+        }
+        if !self.nodes.contains_key(&self.current) {
+            return Err(missing(self.current));
+        }
+        if let Some(saved) = self.saved
+            && !self.nodes.contains_key(&saved)
+        {
+            return Err(missing(saved));
+        }
+        for (&seq, node) in &self.nodes {
+            let mut children = BTreeSet::new();
+            let consistent = seq <= self.last_seq
+                && node.changes.len() == node.inverses.len()
+                && node.children.iter().all(|c| children.insert(*c))
+                && node.redo_child.is_none_or(|r| children.contains(&r));
+            if !consistent {
+                return Err(link(seq));
+            }
+            for &child in &node.children {
+                let child_node = self.nodes.get(&child).ok_or(missing(child))?;
+                if child_node.parent != Some(seq) {
+                    return Err(link(child));
+                }
+            }
+            if seq != self.root {
+                let parent = node.parent.ok_or(link(seq))?;
+                let parent_node = self.nodes.get(&parent).ok_or(missing(parent))?;
+                if !parent_node.children.contains(&seq) {
+                    return Err(link(seq));
+                }
+            }
+        }
+        // Each state names one parent, which lists it: reaching every state from the origin
+        // rules out cycles.
+        let mut reached = BTreeSet::new();
+        let mut stack = vec![self.root];
+        while let Some(seq) = stack.pop() {
+            if !reached.insert(seq) {
+                return Err(link(seq));
+            }
+            if let Some(node) = self.nodes.get(&seq) {
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        match self.nodes.keys().find(|seq| !reached.contains(seq)) {
+            Some(&seq) => Err(link(seq)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Applies `transactions` to `text`, checking each first, so that a damaged undo file is an
+/// error and never a contract violation.
+fn replay<'a>(
+    text: &mut Text,
+    transactions: impl Iterator<Item = &'a Transaction>,
+    seq: UndoSeq,
+) -> Result<(), UndoTreeError> {
+    for transaction in transactions {
+        transaction
+            .validate(text)
+            .map_err(|fault| UndoTreeError::Replay { seq, fault })?;
+        // Checked just above; a failure here would be a bug in the check.
+        if let Err(error) = text.apply(transaction) {
+            tracing::warn!(%error, "a checked undo transaction did not apply");
+            return Err(UndoTreeError::Link { seq });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::text::{ByteIdx, Edit, Text};
+    use crate::core::text::{ByteIdx, Edit};
     use proptest::prelude::*;
 
     struct Fixture {
@@ -694,6 +872,108 @@ mod tests {
             }
             n
         }
+    }
+
+    /// A tree with branches: "ab" then undo, "ac", then "acd".
+    fn branched() -> Fixture {
+        let mut f = Fixture::new("a");
+        f.change(1, "b");
+        let plan = f.tree.undo(1);
+        f.run(plan);
+        f.change(1, "c");
+        f.change(2, "d");
+        f
+    }
+
+    #[test]
+    fn a_tree_read_back_validates_against_its_text() {
+        let f = branched();
+        let json = serde_json::to_string(&f.tree).expect("encodes");
+        let read: UndoTree = serde_json::from_str(&json).expect("decodes");
+        assert_eq!(read, f.tree);
+        assert_eq!(read.validate(&f.text), Ok(()));
+        // Every state is reachable after validation, across branches.
+        let mut f2 = Fixture {
+            text: f.text.clone(),
+            tree: read,
+            time: 10,
+        };
+        let plan = f2.tree.goto(UndoSeq::new(1)).expect("state 1 exists");
+        f2.run(plan);
+        assert_eq!(f2.text.contents(), "ab");
+    }
+
+    #[test]
+    fn validation_rejects_other_text() {
+        let f = branched();
+        assert!(matches!(
+            f.tree.validate(&Text::from("zz")),
+            Err(UndoTreeError::Replay { .. })
+        ));
+    }
+
+    /// Edits the JSON form of a tree and reads it back.
+    fn tampered(tree: &UndoTree, edit: impl FnOnce(&mut serde_json::Value)) -> UndoTree {
+        let mut value = serde_json::to_value(tree).expect("encodes");
+        edit(&mut value);
+        serde_json::from_value(value).expect("still a tree")
+    }
+
+    #[test]
+    fn validation_rejects_broken_links_and_cycles() {
+        let f = branched();
+        // A child that names another parent.
+        let tree = tampered(&f.tree, |v| v["nodes"]["3"]["parent"] = 1.into());
+        assert!(matches!(
+            tree.validate(&f.text),
+            Err(UndoTreeError::Link { .. })
+        ));
+        // A missing current state.
+        let tree = tampered(&f.tree, |v| v["current"] = 99.into());
+        assert_eq!(
+            tree.validate(&f.text),
+            Err(UndoTreeError::Missing {
+                seq: UndoSeq::new(99)
+            })
+        );
+        // A cycle away from the origin: 2 and 3 name each other.
+        let tree = tampered(&f.tree, |v| {
+            v["nodes"]["0"]["children"] = serde_json::json!([1]);
+            v["nodes"]["0"]["redo_child"] = 1.into();
+            v["nodes"]["2"]["parent"] = 3.into();
+            v["nodes"]["3"]["children"] = serde_json::json!([2]);
+        });
+        assert!(matches!(
+            tree.validate(&f.text),
+            Err(UndoTreeError::Link { .. } | UndoTreeError::Missing { .. })
+        ));
+        // A state listed twice.
+        let tree = tampered(&f.tree, |v| {
+            v["nodes"]["0"]["children"] = serde_json::json!([1, 2, 2]);
+        });
+        assert!(matches!(
+            tree.validate(&f.text),
+            Err(UndoTreeError::Link { .. })
+        ));
+        // A change without its inverse.
+        let tree = tampered(&f.tree, |v| {
+            v["nodes"]["3"]["inverses"] = serde_json::json!([]);
+        });
+        assert!(matches!(
+            tree.validate(&f.text),
+            Err(UndoTreeError::Link { .. })
+        ));
+    }
+
+    #[test]
+    fn a_restored_tree_counts_as_saved() {
+        let mut f = branched();
+        assert!(f.tree.is_modified());
+        f.tree.mark_restored();
+        assert!(!f.tree.is_modified());
+        let plan = f.tree.undo(1);
+        f.run(plan);
+        assert!(f.tree.is_modified());
     }
 
     #[test]

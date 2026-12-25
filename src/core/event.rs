@@ -304,6 +304,15 @@ pub enum ServiceMessage {
         /// The text.
         text: ClipboardText,
     },
+    /// The answer to [`Effect::LoadUndo`] (plan M9.1).
+    UndoRead {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its revision when the file was read; a buffer changed since keeps its history.
+        revision: Revision,
+        /// What was found.
+        result: UndoRead,
+    },
     /// The answer to [`Effect::FindRecovery`].
     RecoveryFound {
         /// The buffer.
@@ -659,6 +668,47 @@ pub struct JournalBatch {
     pub skip_listed: bool,
 }
 
+/// An undo tree to keep in its file's undo file (plan M9.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UndoSave {
+    /// The file.
+    pub location: Location,
+    /// The BLAKE3 hash of the file's contents as written.
+    pub hash: [u8; 32],
+    /// The tree, whose current state is the text written.
+    pub tree: crate::core::undo::UndoTree,
+}
+
+/// A request to read a file's undo file (plan M9.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UndoLoad {
+    /// The buffer.
+    pub buffer: BufferId,
+    /// Its revision once the file was read.
+    pub revision: Revision,
+    /// The file.
+    pub location: Location,
+    /// The BLAKE3 hash of the contents read.
+    pub hash: [u8; 32],
+    /// The text read: an O(1) clone, which the tree is checked against.
+    pub text: Text,
+}
+
+/// What reading an undo file found (plan M9.1, `:help undo-persistence`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UndoRead {
+    /// There is no undo file for the file.
+    None,
+    /// The history, checked against the text.
+    Restored(Box<crate::core::undo::UndoTree>),
+    /// The file changed since its undo file was written; the undo file was removed.
+    Mismatch,
+    /// A newer version of vied wrote the undo file, which is left alone.
+    Newer,
+    /// The undo file cannot be used, for the reason given; it was removed.
+    Unusable(String),
+}
+
 /// Recovery data found for a file (design §5.7).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FoundRecovery {
@@ -874,6 +924,10 @@ pub enum Effect {
         /// The file is on the persistence skip list.
         skip_listed: bool,
     },
+    /// Write a file's undo file (plan M9.1).
+    SaveUndo(Box<UndoSave>),
+    /// Read a file's undo file; the answer is [`ServiceMessage::UndoRead`].
+    LoadUndo(Box<UndoLoad>),
     /// Remove a buffer's recovery data: it was saved, its changes were discarded, or the user
     /// deleted it.
     RemoveRecovery {

@@ -64,6 +64,10 @@ so in the transcript, and starts a new conversation when the agent cannot.
 Shows the end of what the agent wrote to its standard error (up to 256 KiB), where agents
 report their own problems.
 
+#### `:Agent help` {#:Agent-help}
+
+Opens this help page.
+
 ## The transcript and the prompt {#agent-pane}
 
 The transcript is a read-only Markdown buffer: what you sent, each under `## You (N)` with
@@ -193,8 +197,8 @@ on the local machine, or on the SSH host or in the container of a remote project
 
 | Name | Command | Install |
 |------|---------|---------|
-| `claude` | `claude-agent-acp` | `npm install -g @agentclientprotocol/claude-agent-acp`, with Node.js 22 or newer; sign in as its documentation says |
-| `antigravity` | `agy acp` | The Antigravity CLI; sign in with it once |
+| `claude` {#config-agents.claude} | `claude-agent-acp` | `npm install -g @agentclientprotocol/claude-agent-acp`, with Node.js 22 or newer; sign in as its documentation says |
+| `antigravity` {#config-agents.antigravity} | `agy acp` | The Antigravity CLI; sign in with it once |
 
 `[agents.<name>]` in the configuration file changes an agent, field by field, or adds one:
 
@@ -210,15 +214,15 @@ environment = { MY_AGENT_TOKEN = "..." }
 
 | Key | Contents |
 |-----|----------|
-| `command` | The program |
-| `args` | Its arguments |
-| `environment` | A table of environment variables for it, named with letters, digits, and `_`, not starting with a digit. vied passes nothing else of its own environment on to an agent in another environment: keys an agent needs go here, or where it runs. In a container, the values reach the agent through the container engine's environment, never on a command line. |
-| `review` | `"always"` (the default): ask about a turn's changes when it ends; `"on-demand"`: only with `gr` or `:Agent review` |
-| `confirm_commands` | Ask before each command (default `true`) |
-| `allow_writes` | Allow writes in the project for the whole session without asking (default `false`); writes outside the project and to `.git/`, `.vied/`, and `.devcontainer/` are always asked about |
-| `message_limit_mib` | The longest message vied reads from the agent, from 1 to 1024 (default 64); a longer one stops the agent |
-| `request_timeout_ms` | How long a request other than a prompt waits for its answer, from 1 to 600000 (default 60000) |
-| `output_limit_mib` | The most output of a command that vied keeps, from 1 to 64 (default 1) |
+| `command` {#config-agents.command} | The program |
+| `args` {#config-agents.args} | Its arguments |
+| `environment` {#config-agents.environment} | A table of environment variables for it, named with letters, digits, and `_`, not starting with a digit. vied passes nothing else of its own environment on to an agent in another environment: keys an agent needs go here, or where it runs. In a container, the values reach the agent through the container engine's environment, never on a command line. |
+| `review` {#config-agents.review} | `"always"` (the default): ask about a turn's changes when it ends; `"on-demand"`: only with `gr` or `:Agent review` |
+| `confirm_commands` {#config-agents.confirm_commands} | Ask before each command (default `true`) |
+| `allow_writes` {#config-agents.allow_writes} | Allow writes in the project for the whole session without asking (default `false`); writes outside the project and to `.git/`, `.vied/`, and `.devcontainer/` are always asked about |
+| `message_limit_mib` {#config-agents.message_limit_mib} | The longest message vied reads from the agent, from 1 to 1024 (default 64); a longer one stops the agent |
+| `request_timeout_ms` {#config-agents.request_timeout_ms} | How long a request other than a prompt waits for its answer, from 1 to 600000 (default 60000) |
+| `output_limit_mib` {#config-agents.output_limit_mib} | The most output of a command that vied keeps, from 1 to 64 (default 1) |
 
 A project's configuration cannot set `[agents]`: an agent's command runs with your
 credentials ([project-config](#)). `:Config reload` applies `[agents]` to the sessions started

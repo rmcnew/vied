@@ -39,6 +39,7 @@ mod mouse;
 mod normal;
 mod operator;
 mod output;
+mod persisted;
 mod picker;
 mod quickfix;
 mod recovery;
@@ -54,6 +55,7 @@ mod substitute;
 mod syntax;
 mod tree;
 mod trust;
+mod undofile;
 mod view;
 mod visual;
 mod wincmd;
@@ -269,6 +271,20 @@ pub struct EditorConfig {
     pub remote_poll: std::time::Duration,
     /// The agents `:Agent new` starts (`[agents.<name>]`, design §16.2).
     pub agents: crate::core::agent::config::AgentsConfig,
+    /// Registers are kept between sessions (`[persist] registers`, design §18).
+    pub persist_registers: bool,
+    /// What `:version` shows about this build and its directories.
+    pub about: About,
+}
+
+/// What `:version` shows besides the version itself (`:help :version`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct About {
+    /// The operating system and processor the binary was built for, such as `linux x86_64`.
+    pub platform: String,
+    /// The directory of the state file, undo files, and recovery data; `None` with
+    /// `--clean`, which keeps no state.
+    pub state_dir: Option<EnvPath>,
 }
 
 impl Default for EditorConfig {
@@ -299,6 +315,8 @@ impl Default for EditorConfig {
             git: crate::core::git::GitSettings::default(),
             remote_poll: remote::DEFAULT_REMOTE_POLL,
             agents: crate::core::agent::config::AgentsConfig::default(),
+            persist_registers: true,
+            about: About::default(),
         }
     }
 }
@@ -381,8 +399,13 @@ pub struct Editor {
     line_undo: Option<LineUndo>,
     /// The previous context mark (`''`, `:help ''`).
     pcmark: Option<Position>,
-    /// The uppercase marks, with their buffers (`:help file-marks`).
-    file_marks: [Option<(BufferId, Position)>; 26],
+    /// The uppercase marks and the numbered marks `'0`–`'9` that earlier sessions left, with
+    /// their buffers (`:help file-marks`); see [`persisted::file_mark_index`].
+    file_marks: [Option<(BufferId, Position)>; persisted::FILE_MARKS],
+    /// What the state of earlier sessions held, for comparing at exit (design §18).
+    restored: persisted::Restored,
+    /// Registers are kept between sessions (`[persist] registers`).
+    persist_registers: bool,
     /// The line a new Insert session starts with only autoindent on it.
     pending_auto_indent: Option<LineIdx>,
     /// The directory that file names in commands are relative to; it may be in a remote
@@ -445,6 +468,8 @@ pub struct Editor {
     pending_reads: Vec<filecmd::PendingRead>,
     /// The configuration file, for `:Config edit`.
     config_file: Option<EnvPath>,
+    /// What `:version` shows about the build and its directories.
+    about: About,
     /// The last search, the `/` prompt, and the search caches.
     search: search::SearchState,
     /// The current tab page; [`Editor::window`] is its current window.
@@ -629,7 +654,9 @@ impl Editor {
             failed: false,
             line_undo: None,
             pcmark: None,
-            file_marks: [None; 26],
+            file_marks: [None; persisted::FILE_MARKS],
+            restored: persisted::Restored::default(),
+            persist_registers: config.persist_registers,
             pending_auto_indent: None,
             cwd: config.cwd.map(Location::local),
             home: config.home,
@@ -659,6 +686,7 @@ impl Editor {
             write_queue: None,
             pending_reads: Vec::new(),
             config_file: config.config_file,
+            about: config.about,
             search: search::SearchState::new(config.search_cache_limit, config.search_lookahead),
             tab: windows::TabPage::new(windows::FIRST_WINDOW, 1, 1),
             other_tabs: Vec::new(),
@@ -1536,6 +1564,7 @@ impl Editor {
             | ServiceMessage::FileChanged { .. }
             | ServiceMessage::FileTouched { .. }
             | ServiceMessage::RecoveryFound { .. }
+            | ServiceMessage::UndoRead { .. }
             | ServiceMessage::TreeOperationDone { .. }
             | ServiceMessage::Agent(_)
                 if self.clipboard_wait.is_some() =>
@@ -1601,6 +1630,11 @@ impl Editor {
             ServiceMessage::RecoveryStatus { buffer, problem } => {
                 self.recovery_status(buffer, problem);
             }
+            ServiceMessage::UndoRead {
+                buffer,
+                revision,
+                result,
+            } => self.undo_read(buffer, revision, result),
             ServiceMessage::SearchDone { id, outcome } => self.search_done(id, outcome),
             ServiceMessage::DirectoryChecked { location, check } => {
                 self.directory_checked(&location, check);
@@ -1698,6 +1732,8 @@ impl Editor {
         }
         let metadata = file.metadata;
         let bytes = file.bytes;
+        // A mark, a jump, or an earlier visit says where the cursor goes.
+        let placed = buf.last_cursor().is_some();
         // Vim counts the lines read: an empty file has none.
         let lines = if bytes == 0 { 0 } else { file.text.len_lines() };
         if reload {
@@ -1707,7 +1743,7 @@ impl Editor {
             self.remove_recovery(buffer);
             self.restart_syntax(buffer);
         } else {
-            let now = self.clock.now();
+            let now = self.undo_clock();
             if let Some(buf) = self.buffers.get_mut(buffer) {
                 buf.set_loaded(file.text, metadata, now);
             }
@@ -1779,7 +1815,9 @@ impl Editor {
             // After the file's message, as Vim's FileType autocommands run after it, so that
             // a warning that highlighting is off shows.
             self.detect_filetype(buffer);
+            self.restore_file_state(buffer, placed);
             self.find_recovery(buffer);
+            self.load_undo_file(buffer);
             self.remember_recent(buffer);
             self.go_to_picked_position(buffer);
             self.go_to_entry_position(buffer);
@@ -2131,7 +2169,7 @@ impl Editor {
             return None;
         }
         self.note_line_undo(&transaction);
-        let now = self.clock.now();
+        let now = self.undo_clock();
         let buf = self.buffers.get_mut(id)?;
         match buf.apply(&transaction) {
             Ok(change) => {

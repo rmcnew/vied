@@ -374,6 +374,27 @@ mod tests {
     }
 
     #[test]
+    fn every_named_action_is_documented() {
+        // Plan M9.3: the actions a mapping of the configuration can name.
+        let help = HelpIndex::new();
+        let text: String = help
+            .pages()
+            .iter()
+            .flat_map(|p| p.lines())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let missing: Vec<&str> = crate::core::keymap::NamedAction::ALL
+            .iter()
+            .map(|a| a.name())
+            .filter(|name| !text.contains(&format!("`{name}`")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "named actions without help: {missing:?}"
+        );
+    }
+
+    #[test]
     fn every_option_has_a_help_tag_and_its_summary_matches_the_registry() {
         let help = HelpIndex::new();
         let mut problems = Vec::new();

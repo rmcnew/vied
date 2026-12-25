@@ -702,7 +702,8 @@ impl Editor {
             let _ = buf
                 .options_mut()
                 .set(OptionId::ReadOnly, OptionValue::Bool(false));
-            if buf.revision() == revision {
+            let unchanged = buf.revision() == revision;
+            if unchanged {
                 buf.undo_tree_mut().mark_saved();
             } else if let Some(state) = pending.state {
                 // Changed while it was written: undoing back to the text written makes the
@@ -720,6 +721,9 @@ impl Editor {
             }
             if saved {
                 self.remove_recovery(buffer);
+            }
+            if unchanged {
+                self.save_undo_file(buffer);
             }
         }
         let mut text = format!("\"{name}\"");
@@ -1000,7 +1004,7 @@ impl Editor {
     /// to 10,000 lines replaces the text as one undo step (Vim's 'undoreload'); otherwise the
     /// history starts again. The cursor stays on its line (`:help :edit!`).
     pub(super) fn reloaded(&mut self, buffer: BufferId, file: LoadedFile) {
-        let now = self.clock.now();
+        let now = self.undo_clock();
         let current = buffer == self.window.buffer();
         let cursor_line = self.window.cursor().line;
         if current {

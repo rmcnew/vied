@@ -27,7 +27,7 @@ ssh://build-01/~/x`, holds back the ones after it until it is done.
 | `-o[N]` {#-o} | Opens a window for each file, stacked; `N` windows if given |
 | `-O[N]` {#-O} | Opens a window for each file, side by side |
 | `-p[N]` {#-p} | Opens a tab page for each file |
-| `--clean` {#--clean} | Starts without reading the configuration file, and neither reads nor writes the history kept between sessions ([state-file](#)) |
+| `--clean` {#--clean} | Starts without reading the configuration file, and neither reads nor writes the state kept between sessions ([state-file](#)) or undo files ([undo-persistence](#)) |
 | `--log-level LEVEL` {#--log-level} | Log level: `error`, `warn`, `info`, `debug`, or `trace` |
 
 With `-o`, `-O`, or `-p`, files that do not fit on the screen are left out of the layout but
@@ -69,13 +69,14 @@ level = "info"
 | `leader` {#config-leader} | The key [`<Leader>`](#<Leader>) stands for (default `\`) |
 | `[editor]` {#config-editor} | Global values of [options](#options), by their full names: `true` or `false`, a number, or a string; list options also take an array of strings |
 | `[keymap.<mode>]` {#config-keymap} | Key mappings; see [config-mappings](#) |
-| `[files] max_file_size_mib` | The largest file vied reads (default 1024) |
-| `[files] hash_limit_mib` | The largest file whose contents are hashed to notice changes made by others (default 64) |
-| `[files] journal_sync_ms` | How long the recovery journal waits without edits before it is flushed to disk (default 1000) |
-| `[persist] skip` | The persistence skip list; see [recovery-skip](#) |
-| `[search] cache_limit_mib` | The memory the search text caches may use together (default 256) |
-| `[search] lookahead_mib` | How far past its range a `:s` match may extend (default 64); see [:s-lookahead](#) |
-| `[shell] output_limit_mib` {#config-shell} | The most output a filter, `:r !`, or `:w !` command may give (default 64); see [filter](#) |
+| `[files] max_file_size_mib` {#config-files} {#config-files.max_file_size_mib} | The largest file vied reads (default 1024) |
+| `[files] hash_limit_mib` {#config-files.hash_limit_mib} | The largest file whose contents are hashed to notice changes made by others (default 64) |
+| `[files] journal_sync_ms` {#config-files.journal_sync_ms} | How long the recovery journal waits without edits before it is flushed to disk (default 1000) |
+| `[persist] skip` {#config-persist} {#config-persist.skip} | The persistence skip list; see [recovery-skip](#) |
+| `[persist] registers` {#config-persist.registers} | Whether registers are kept between sessions (default `true`); see [state-file](#) |
+| `[search] cache_limit_mib` {#config-search} {#config-search.cache_limit_mib} | The memory the search text caches may use together (default 256) |
+| `[search] lookahead_mib` {#config-search.lookahead_mib} | How far past its range a `:s` match may extend (default 64); see [:s-lookahead](#) |
+| `[shell] output_limit_mib` {#config-shell} {#config-shell.output_limit_mib} | The most output a filter, `:r !`, or `:w !` command may give (default 64); see [filter](#) |
 | `[grep]`, `[make]` | The program, error formats, and output limit of `:grep` and `:make`; see [config-grep](#) |
 | `[languages.<name>]` | File types and their settings; see [config-languages](#) |
 | `[syntax]` | When syntax highlighting stops; see [config-syntax](#) |
@@ -85,7 +86,8 @@ level = "info"
 | `[remote]` | When idle connections close and how often remote files are checked; see [config-remote](#) |
 | `[container]` | The container engine and the Dev Containers CLI; see [config-container](#) |
 | `[agents.<name>]` | The AI agents `:Agent` starts; see [config-agents](#) |
-| `[log] level` | The log level |
+| `[language_servers.<name>]` | The language servers; see [config-language-servers](#) |
+| `[log] level` {#config-log} {#config-log.level} | The log level |
 
 #### `:Config edit` {#:Config} {#:Config-edit}
 

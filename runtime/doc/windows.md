@@ -16,7 +16,9 @@ buffer (`12,5-9  Top`), as Vim's ruler shows them. In a Git repository, the bran
 file's status follow the flags ([statusline-git](#)). A window too narrow for all of it leaves
 out the encoding, then the file type, then the Git status, then the mode.
 
-The `[statusline]` table of the configuration file chooses the components and their order:
+The `[statusline]` table of the configuration file chooses the components and their order,
+`left` {#config-statusline.left} for the left side and `right` {#config-statusline.right} for
+the right:
 
 ```toml
 [statusline]
@@ -171,7 +173,9 @@ global one.
 
 Every file opened gets a buffer with a number. A buffer that is not shown can stay loaded, as
 a hidden buffer: ['hidden'](#) is on by default, so abandoning a buffer with changes keeps them.
-Buffers such as help pages are not in the list (unlisted).
+Buffers such as help pages are not in the list (unlisted), nor are the buffers of files that
+a mark or jump of an earlier session names, until they are shown ([state-file](#)).
+{#unlisted-buffer}
 
 #### `:ls[!] [flags]` {#:ls} {#:buffers} {#:buffers!} {#:files} {#:files!}
 

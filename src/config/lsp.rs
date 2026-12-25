@@ -108,7 +108,7 @@ fn server(name: &str, value: &toml::Value) -> Result<ServerOverride, (String, St
                 key.clone(),
                 format!(
                     "unknown field `{key}`, expected one of {}",
-                    SERVER_FIELDS.join(", ")
+                    super::quoted_list(SERVER_FIELDS)
                 ),
             ));
         }

@@ -84,15 +84,17 @@ patterns = ["*/scripts/*"]
 
 | Field | Contents |
 |-------|----------|
-| `grammar` | The grammar that parses it: `bash`, `c`, `containerfile`, `cpp`, `css`, `diff`, `gitcommit`, `go`, `html`, `java`, `javascript`, `json`, `lua`, `make`, `markdown`, `python`, `rust`, `toml`, `tsx`, `typescript`, or `yaml` |
-| `file_names` | File names that have the language |
-| `patterns` | Patterns, as above, of paths or names that have it |
-| `extensions` | Extensions without the dot |
-| `shebangs` | Programs that, on a `#!` first line, mean the language |
-| `line_comment` | The line comment, which makes 'commentstring' `{line_comment} %s` |
-| `block_comment` | The start and end of a block comment, used for 'commentstring' when there is no line comment |
-| `shiftwidth`, `tabstop`, `softtabstop`, `expandtab`, `textwidth` | Values the options get in the language's buffers |
-| `injections` | Which languages the grammar's injections may start: `true` for any, `false` for none, or a list of names |
+| `grammar` {#config-languages.grammar} | The grammar that parses it: `bash`, `c`, `containerfile`, `cpp`, `css`, `diff`, `gitcommit`, `go`, `html`, `java`, `javascript`, `json`, `lua`, `make`, `markdown`, `python`, `rust`, `toml`, `tsx`, `typescript`, or `yaml` |
+| `file_names` {#config-languages.file_names} | File names that have the language |
+| `patterns` {#config-languages.patterns} | Patterns, as above, of paths or names that have it |
+| `extensions` {#config-languages.extensions} | Extensions without the dot |
+| `shebangs` {#config-languages.shebangs} | Programs that, on a `#!` first line, mean the language |
+| `line_comment` {#config-languages.line_comment} | The line comment, which makes 'commentstring' `{line_comment} %s` |
+| `block_comment` {#config-languages.block_comment} | The start and end of a block comment, used for 'commentstring' when there is no line comment |
+| `shiftwidth`, `tabstop`, `softtabstop`, `expandtab`, `textwidth` {#config-languages.shiftwidth} {#config-languages.tabstop} {#config-languages.softtabstop} {#config-languages.expandtab} {#config-languages.textwidth} | Values the options get in the language's buffers |
+| `injections` {#config-languages.injections} | Which languages the grammar's injections may start: `true` for any, `false` for none, or a list of names |
+| `language_servers` {#config-languages.language_servers} | The language servers of its buffers, in order; see [lsp-servers](#) |
+| `format_on_save` {#config-languages.format_on_save} | Format a buffer with its language server before `:w` writes it (default `false`); see [lsp-format](#) |
 
 ### Languages inside others {#syntax-injections}
 
@@ -108,9 +110,9 @@ large, when a line is too long, or when parsing takes too long. These limits com
 
 | Key | Contents |
 |-----|----------|
-| `max_file_size_mib` | Files larger than this many MiB show as plain text (default 10) |
-| `max_line_length` | Files with a line longer than this many bytes show as plain text (default 20000) |
-| `parse_timeout_ms` | A parse that takes longer stops, and the file shows as plain text (default 10000) |
+| `max_file_size_mib` {#config-syntax.max_file_size_mib} | Files larger than this many MiB show as plain text (default 10) |
+| `max_line_length` {#config-syntax.max_line_length} | Files with a line longer than this many bytes show as plain text (default 20000) |
+| `parse_timeout_ms` {#config-syntax.parse_timeout_ms} | A parse that takes longer stops, and the file shows as plain text (default 10000) |
 
 The limits are checked again as the text changes. Each line is highlighted up to
 ['synmaxcol'](#) bytes. Setting 'filetype' again tries highlighting again.
@@ -150,8 +152,9 @@ Comment = { fg = "#808080", italic = true }
 "@keyword" = { link = "Statement" }
 ```
 
-`name` is the theme used at startup, found as `:colorscheme` finds it. The styles of
-`[theme.overrides]` replace those of every theme, including one chosen with `:colorscheme`.
+`name` {#config-theme.name} is the theme used at startup, found as `:colorscheme` finds it.
+The styles of `[theme.overrides]` {#config-theme.overrides} replace those of every theme,
+including one chosen with `:colorscheme`.
 
 ### Theme files {#theme-files}
 

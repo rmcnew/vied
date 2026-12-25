@@ -691,6 +691,19 @@ Vim's default), except for files on the persistence skip list ([§18](#18-persis
 which may hold secrets. Undo files start with a magic number and a format version, so the
 format can change later without losing users' history.
 
+As built (M9.1): an undo file is `VIEDUNDO`, a four-byte big-endian format version (1), then
+JSON holding the location, the hash, and the tree (Q5). It is written by the persistence
+writer after each successful write that the buffer did not change meanwhile, and only for a
+tree with no pending group and no unrecorded changes; a tree with nothing to undo removes the
+file. It is asked for when the file is first read and is used only if the buffer is still
+unchanged when it arrives. Before use, the tree is checked against the text read: links,
+reachability from the origin, and every state's transactions replayed (`UndoTree::validate`).
+A file whose hash does not match, or that is damaged, is removed with a message
+(`:help undo-persistence`); a file of a later version is left for the newer vied. Undo files
+are 0600 in a 0700 directory, larger than 256 MiB are not written, and `--clean` neither reads
+nor writes them. Node times are wall-clock time (the session's start time plus the editor's
+clock), so `:earlier 10m` and the undo messages' ages hold across sessions.
+
 ### 5.5 Marks, jump list, change list
 
 | Kind | Scope | Persisted |
@@ -2288,7 +2301,7 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 |------|----------|--------|
 | Registers (except `+`, `*`), global and file marks, last positions, jump lists, change lists, command and search history, recent files, trust records | `$XDG_STATE_HOME/vied/state.json` | Versioned JSON |
 | Approved project configurations | `$XDG_STATE_HOME/vied/trust/` | Copies of approved files |
-| Undo trees | `$XDG_STATE_HOME/vied/undo/<BLAKE3 hash of location>` | Magic number and format version, then serde data (see [§27](#27-open-questions)) |
+| Undo trees | `$XDG_STATE_HOME/vied/undo/<BLAKE3 hash of location>` | Magic number and format version, then JSON (Q5, [§5.4](#54-undo-tree)) |
 | Recovery data | `$XDG_STATE_HOME/vied/recovery/`; `$XDG_RUNTIME_DIR/vied/recovery/` for skip-list paths | Snapshot plus append-only journal ([§5.7](#57-crash-recovery)) |
 | Logs | `$XDG_STATE_HOME/vied/log/` | Text |
 | Caches | `$XDG_CACHE_HOME/vied/` | Implementation-defined |
@@ -2307,10 +2320,19 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
   hard link that fails rather than replace an earlier backup, then removing the old name), and
   a new file is started, with a message. A file that cannot be read at all (a symbolic link,
   another user's) is never replaced.
-- **Contents so far:** command-line and search history (M2.11) and up to 100 recent files
-  (M3.8), recorded when a file is opened: local paths that are valid UTF-8, never those on the
-  skip list. Trust records, registers, marks, jump and change lists, and last positions join
-  later (plan A4).
+- **Contents:** command-line and search history (M2.11); up to 100 recent files (M3.8),
+  recorded when a file is opened: local paths that are valid UTF-8, never those on the skip
+  list; trust records (M5.1); and (M9.2) the registers `a`–`z`, `0`–`9`, and `-` of at most
+  50 lines and 10 KiB (blocks at most 10240 columns wide), the global marks `A`–`Z`, the last
+  ten exits (`'0`–`'9`), the current window's jump list (100 entries), and for up to 100
+  files their marks `a`–`z`, last position (`'"`), and change list (100 entries). Files are
+  named by their location's text (`ssh://`, `container://` for remote ones). Each entry
+  carries a time: one this session left as it found it keeps the earlier session's time, one
+  it changed gets the time of the save, so the merge keeps the newest. The state arrives after
+  startup; registers fill only empty ones, marks only unset ones, and a file read before it
+  arrives gets its marks then, and its cursor if the cursor has not moved. A mark or jump to a
+  file without a buffer gets an unlisted buffer, read when it is used. Positions are fitted to
+  the text when the file is read; a line past the end is reported (E19) when used.
 - **Skip list** (D38): `persist.skip` lists path patterns whose files get no undo file, marks,
   last position, or recent-file entry, and whose recovery data stays in the runtime directory
   ([§5.7](#57-crash-recovery)). Command lines and search patterns typed while such a file is
@@ -2427,7 +2449,7 @@ resident memory are measured with a scripted terminal session (an ignored test i
 | Rendering tests | Draw into ratatui's `TestBackend` and compare with snapshots (`insta`). |
 | Service tests | Fake environments (in-memory file system, scripted processes), a fake language server, and a fake ACP agent built with the ACP SDK's agent role. |
 | Remote integration tests | An SSH server and a container started in CI; tests run the real SSH and container environments. |
-| Fuzzing | Ex command parser, pattern validator, key-notation parser, and file decoders (optional CI job). |
+| Fuzzing | Every parser of outside input: the ex parser, pattern validator, key notation, file decoders, Git's porcelain output, error formats, undo files, recovery data, the state file, JSON-RPC messages, and configuration. Property tests over arbitrary and damaged input (`tests/fuzz.rs`), and undo and state files fed through the editor; the scheduled `fuzz` job runs them with many more cases (`designs/security_review_2026-12-25.md` §4). |
 | Benchmarks | See [§22](#22-performance). |
 
 All tests are hermetic and deterministic: no real network, API keys, or terminal; time-based
@@ -2594,8 +2616,6 @@ The hex editing mode (D33) follows in a 1.x release.
 
 | # | Question | Proposed answer |
 |---|----------|-----------------|
-| Q5 | Which format for undo files: JSON or a compact binary format? | Start with versioned JSON behind a magic number and format version, so a later switch to a compact or compressed format (needs a dependency) keeps users' history. |
-| Q6 | Which other option defaults should differ from Vim's (D27)? | The table in [§6.7](#67-options); `mouse=nvi` is decided; confirm `undofile` on. |
 | Q10 | Should LSP snippets be expanded with tab stops? | Plain-text insertion in 1.0; snippet navigation in 1.x. |
 | Q11 | Should Vim's `:source` run files of ex commands? | Deferred; configuration covers startup needs. |
 | Q13 | Is the default persistence skip list right? | As listed in [§18](#18-persistent-state); extend it with paths found during the self-hosting checkpoint. |
@@ -2621,6 +2641,14 @@ The hex editing mode (D33) follows in a 1.x release.
 |---|------------|
 | Q2 | Agents are installed and signed in in the environment where they run; vied forwards no environment variables of its own to them, and `[agents.<name>] environment` sets variables for an agent ([§16.2](#162-where-agents-run)). |
 | Q12 | The Claude preset requires Node.js 22 or newer: the official Claude ACP adapter is an npm package. A native Anthropic Messages API client was considered and not chosen (D14). |
+
+
+**Resolved in M9 (2026-12-25)**
+
+| # | Resolution |
+|---|------------|
+| Q5 | Versioned JSON behind a magic number and format version, as proposed ([§5.4](#54-undo-tree)). |
+| Q6 | The defaults of [§6.7](#67-options) as built, with `undofile` on. |
 
 ---
 
@@ -2767,3 +2795,4 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-24 | M7 review. Bind mounts are verified before their host paths are used, and host writes need the container's user to be vied's ([§10.4](#104-devcontainer-environment)); `:Container up` needs a trusted folder; startup waits for the connections its names need; connections whose files are shown stay open ([§10.1](#101-the-environment-abstraction)). |
 | 2026-12-24 | M8 implementation. Decided D14's transport (`agent-client-protocol-schema` with vied's own JSON-RPC transport, after the spike found the SDK without message limits and bounded queues) and D24, resolved Q2 and Q12, and recorded the check of Antigravity's terms ([§16.1](#161-model), [§16.2](#162-where-agents-run), [§26](#26-risks)); the service and the core's messages, sign-in through a terminal, and prompts with context ([§16.3](#163-protocol-usage)); the pane as two windows with the header in the transcript's status line and questions as one-key prompts ([§16.4](#164-pane-layout-and-interaction)); write permissions, saves, review tab pages, and retried rejects ([§16.5](#165-reviewing-agent-changes)); limits and timeouts ([§16.6](#166-failure-handling)); the keys of `[agents.<name>]` ([§17.2](#172-structure)). |
 | 2026-12-25 | M8 review. Agents' requests are served only during a turn, at most 256 wait for the user, and the command queue keeps room for answers; permissions allow writes for edit calls and one command for execute calls; `session/load`'s replay is not shown again ([§16.3](#163-protocol-usage)); links to nothing count as outside the project, failed saves stay the agent's, new files get their directories, and clean starts are formatted ([§16.5](#165-reviewing-agent-changes)); environment values stay off command lines ([§16.2](#162-where-agents-run)). |
+| 2026-12-25 | M9 implementation. Resolved Q5 (versioned JSON) and Q6 (`undofile` on); recorded the undo file format, when undo files are written and read, their validation, and wall-clock undo times ([§5.4](#54-undo-tree)); the registers, marks, and lists in the state file, with their limits, times, and restoring ([§18](#18-persistent-state)). The M9.5 review of the security model is `designs/security_review_2026-12-25.md`. |

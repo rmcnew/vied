@@ -181,7 +181,7 @@ impl Editor {
             None => ("after", current),
         };
         let ago = last.map_or(String::new(), |step| {
-            let seconds = self.clock.now().saturating_sub(step.time).as_secs();
+            let seconds = self.undo_clock().saturating_sub(step.time).as_secs();
             let unit = if seconds == 1 { "second" } else { "seconds" };
             format!("  {seconds} {unit} ago")
         });
@@ -211,12 +211,13 @@ impl Editor {
     /// The cursor after undoing or redoing a step whose changes span lines `top` to
     /// `bottom`, and whether its column is kept.
     fn undo_cursor(&self, saved: Position, top: usize, bottom: usize) -> (Position, bool) {
+        // The saved cursor can come from an undo file, so it may be any number: saturate.
         let line = saved.line.get();
-        if line + 1 >= top && line <= bottom + 1 {
+        if line.saturating_add(1) >= top && line <= bottom.saturating_add(1) {
             return (saved, true);
         }
         // The first changed line; one line below the saved cursor counts as its line (`o`).
-        if line + 1 == top && top > 0 {
+        if line.saturating_add(1) == top && top > 0 {
             return (saved, true);
         }
         let pos = Position::new(LineIdx::new(top), ByteCol::ZERO);

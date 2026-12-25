@@ -158,6 +158,8 @@ pub struct Config {
     pub remote: RemoteConfig,
     /// The AI agents: the presets and `[agents.<name>]` (design §16.1).
     pub agents: crate::core::agent::config::AgentsConfig,
+    /// Registers are kept between sessions (`[persist] registers`, design §18).
+    pub persist_registers: bool,
 }
 
 /// How vied uses remote environments and containers (`[remote]`, `[container]`, design §10).
@@ -207,6 +209,7 @@ impl Default for Config {
             git: GitSettings::default(),
             remote: RemoteConfig::default(),
             agents: crate::core::agent::config::AgentsConfig::default(),
+            persist_registers: true,
         }
     }
 }
@@ -408,6 +411,7 @@ struct FilesOnly {
 #[serde(deny_unknown_fields)]
 struct PersistSection {
     skip: Option<Spanned<Vec<Spanned<String>>>>,
+    registers: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -479,6 +483,14 @@ struct ContainerSection {
 struct ContainerOnly {
     #[serde(default)]
     container: Option<ContainerSection>,
+}
+
+/// Names keys as serde's messages do: `` `a`, `b` ``.
+fn quoted_list(keys: &[&str]) -> String {
+    keys.iter()
+        .map(|key| format!("`{key}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The sections and keys this version understands.
@@ -831,6 +843,9 @@ pub(super) fn parse_unmerged(text: &str, file: &str) -> (Config, Vec<ConfigError
             Ok(PersistOnly {
                 persist: Some(section),
             }) => {
+                if let Some(registers) = section.registers {
+                    config.persist_registers = registers;
+                }
                 if let Some(skip) = section.skip {
                     // A pattern that is empty or holds a NUL byte could never name a file; the
                     // whole list is kept or ignored, so that a typo never drops one entry.
@@ -1160,6 +1175,74 @@ mod tests {
         errors.iter().map(ToString::to_string).collect()
     }
 
+    /// The keys a table accepts, as its parser names them when it meets an unknown key
+    /// (serde's "unknown field `x`, expected one of `a`, `b`").
+    fn accepted_keys(table: &str, prefix: &str) -> Vec<String> {
+        let text = format!("[{table}]\n{prefix}zz_unknown = 1\n");
+        let (_, errors) = parse(&text, "c");
+        let message = messages(&errors).join("\n");
+        let Some((_, expected)) = message.split_once("expected") else {
+            return Vec::new();
+        };
+        let expected = expected.lines().next().unwrap_or_default();
+        expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn every_configuration_key_has_a_help_tag() {
+        // Plan M9.3: the configuration reference is checked against the parser. Each section
+        // has the tag `config-{section}` and each key `config-{section}.{key}`; the keys of
+        // `[keymap.<mode>]` are mappings, and those of `[editor]` options, which have their
+        // own tags.
+        let help = crate::core::help::HelpIndex::new();
+        let mut missing = Vec::new();
+        for section in KNOWN_KEYS {
+            if help.tag(&format!("config-{section}")).is_none() {
+                missing.push(format!("config-{section}"));
+            }
+        }
+        let tables = [
+            ("files", "files"),
+            ("log", "log"),
+            ("persist", "persist"),
+            ("search", "search"),
+            ("shell", "shell"),
+            ("git", "git"),
+            ("remote", "remote"),
+            ("container", "container"),
+            ("syntax", "syntax"),
+            ("theme", "theme"),
+            ("statusline", "statusline"),
+            ("grep", "grep"),
+            ("make", "make"),
+            ("languages.x", "languages"),
+            ("agents.x", "agents"),
+            ("language_servers.x", "language_servers"),
+        ];
+        let mut probed = 0;
+        for (table, name) in tables {
+            let keys = accepted_keys(table, "");
+            assert!(!keys.is_empty(), "[{table}] names no keys");
+            probed += keys.len();
+            for key in keys {
+                let tag = format!("config-{name}.{key}");
+                if help.tag(&tag).is_none() {
+                    missing.push(tag);
+                }
+            }
+        }
+        assert!(probed > 30, "keys are found ({probed})");
+        assert!(
+            missing.is_empty(),
+            "configuration without help: {missing:?}"
+        );
+    }
+
     #[test]
     fn one_bad_editor_entry_is_skipped_and_the_others_apply() {
         let text = "[editor]\nnumber = true\ntabstop = 0\nshiftwidth = 4\nmouse = \"z\"\n";
@@ -1458,11 +1541,15 @@ colour = true
         );
         let (_, errors) = parse("[persist]\nskip = \"/tmp/*\"\n", "c");
         assert_eq!(errors.len(), 1, "{errors:?}");
-        let (_, errors) = parse("[persist]\nregisters = false\n", "c");
+        let (config, errors) = parse("[persist]\nregisters = false\n", "c");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(!config.persist_registers);
+        assert!(Config::default().persist_registers);
+        let (_, errors) = parse("[persist]\nregister = false\n", "c");
         assert!(
             messages(&errors)
                 .first()
-                .is_some_and(|m| m.contains("unknown field `registers`")),
+                .is_some_and(|m| m.contains("unknown field `register`")),
             "{errors:?}"
         );
     }

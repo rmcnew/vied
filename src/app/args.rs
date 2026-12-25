@@ -49,7 +49,7 @@ pub struct Args {
     #[arg(last = true, value_name = "FILE", hide = true)]
     pub literal_files: Vec<PathBuf>,
 
-    /// Start without reading the configuration file.
+    /// Start without reading the configuration file or the saved state, and save no state.
     #[arg(long)]
     pub clean: bool,
     /// Read-only mode: set 'readonly' for every file, so writing needs `!` (as `vim -R`).

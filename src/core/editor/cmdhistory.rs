@@ -5,6 +5,7 @@
 //! into the other prompt swaps the separators (Vim's `cmdline_browse_history()`).
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use crate::core::ex::ExError;
 use crate::core::options::OptionId;
@@ -304,8 +305,17 @@ impl Editor {
         self.start_time.saturating_add(self.clock.now().as_secs())
     }
 
+    /// The time undo states are stamped with: the wall-clock time since the Unix epoch, as
+    /// the editor's clock measures it from its start, so that the states of an undo file
+    /// written by an earlier session compare with this session's (plan M9.1).
+    pub(super) fn undo_clock(&self) -> Duration {
+        Duration::from_secs(self.start_time).saturating_add(self.clock.now())
+    }
+
     /// Returns what is kept between sessions (design §18): the histories, without the lines
-    /// typed while a skip-listed file was edited (G26), and the files opened recently.
+    /// typed while a skip-listed file was edited (G26), the files opened recently, the trust
+    /// decisions, and the registers, marks, and lists (plan M9.2). [`Editor::exit_state`] adds
+    /// where the cursor is at exit.
     ///
     /// # Examples
     ///
@@ -328,12 +338,15 @@ impl Editor {
     /// ```
     #[must_use]
     pub fn saved_state(&self) -> SavedState {
-        SavedState {
+        let mut state = SavedState {
             command_history: self.histories.command.saved(),
             search_history: self.histories.search.saved(),
             recent_files: self.recent_files.clone(),
             trust: self.trust_records(),
-        }
+            ..SavedState::default()
+        };
+        self.add_persisted(&mut state);
+        state
     }
 
     /// The state of earlier sessions was read: it is merged into the histories, and a notice
@@ -346,6 +359,7 @@ impl Editor {
         self.recent_files = merge_recent(&state.recent_files, &self.recent_files);
         // The entry being browsed may have moved.
         self.cmdline.stop_browsing();
+        self.restore_persisted(state);
         if let Some(notice) = notice {
             self.set_message(super::MessageKind::Error, notice);
         }

@@ -391,7 +391,7 @@ impl Editor {
         let levels = self
             .options
             .number(OptionId::UndoLevels, self.option_context());
-        let now = self.clock.now();
+        let now = self.undo_clock();
         let Some(buf) = self.buffers.get_mut(buffer) else {
             return Vec::new();
         };

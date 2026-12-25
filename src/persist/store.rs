@@ -207,6 +207,35 @@ pub fn write_snapshot(
     Ok(tmp)
 }
 
+/// Writes `bytes` to the file `name` in the private directory `dir`, with mode 0600: to a
+/// temporary file named for this process, synced, then renamed into place and the directory
+/// synced, so that a crash never leaves a partial file and two processes never write the
+/// same temporary file.
+///
+/// # Errors
+///
+/// Returns the I/O error if the file cannot be written or renamed.
+pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let written = (|| {
+        let mut file = open(&tmp, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)?;
+        check_private(&file, 0o600)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, dir.join(name))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
+    sync_dir(dir)
+}
+
 /// Renames a prepared snapshot into place.
 ///
 /// # Errors

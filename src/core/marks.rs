@@ -144,6 +144,17 @@ impl BufferMarks {
         self.change_index
     }
 
+    /// Puts the change list an earlier session kept (design §18) before this session's
+    /// changes, keeping the newest [`CHANGE_LIST_SIZE`].
+    pub fn restore_changes(&mut self, older: &[Position]) {
+        let mut changes = older.to_vec();
+        changes.append(&mut self.changes);
+        let extra = changes.len().saturating_sub(CHANGE_LIST_SIZE);
+        changes.drain(..extra);
+        self.changes = changes;
+        self.change_index = None;
+    }
+
     /// Records a change at `pos` for `'.` and the change list. As in Vim, a change on the same
     /// line as the newest entry and close to it replaces that entry.
     pub fn record_change(&mut self, pos: Position, textwidth: usize) {
@@ -285,6 +296,25 @@ impl JumpList {
         if self.entries.len() > JUMP_LIST_SIZE {
             self.entries.remove(0);
         }
+        self.index = self.entries.len();
+    }
+
+    /// Puts the jumps an earlier session kept (design §18) before this window's: an older jump
+    /// to a line this list has already is dropped, and the newest [`JUMP_LIST_SIZE`] are kept.
+    /// The list is past its newest entry afterwards.
+    pub fn restore(&mut self, older: &[Jump]) {
+        let mut entries: Vec<Jump> = Vec::with_capacity(older.len() + self.entries.len());
+        for jump in older.iter().chain(&self.entries).rev() {
+            if !entries
+                .iter()
+                .any(|j| j.buffer == jump.buffer && j.pos.line == jump.pos.line)
+            {
+                entries.push(*jump);
+            }
+        }
+        entries.truncate(JUMP_LIST_SIZE);
+        entries.reverse();
+        self.entries = entries;
         self.index = self.entries.len();
     }
 

@@ -150,7 +150,7 @@ fn language(name: String, path: &str, fields: &Fields) -> Result<LanguageConfig,
         if !LANGUAGE_FIELDS.contains(&key.as_str()) {
             let message = format!(
                 "unknown field `{key}`, expected one of {}",
-                LANGUAGE_FIELDS.join(", ")
+                super::quoted_list(LANGUAGE_FIELDS)
             );
             return Err((value.span(), format!("{path}.{key}"), message));
         }

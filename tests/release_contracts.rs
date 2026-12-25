@@ -251,3 +251,23 @@ fn diff_queries_about_buffers_not_compared_answer_safely_and_log() {
     assert_eq!(view.status(1), LineStatus::Same);
     assert_eq!(view.filler_above(1), 0);
 }
+
+/// The release binary holds none of the messages that the `contracts` crate gives a failed
+/// check (`Pre-condition of {function} violated: ...`): no contract check is compiled in,
+/// however the binary is built (design D34, plan M9.5). A debug binary holds them all.
+#[test]
+fn the_release_binary_holds_no_contract_checks() -> io::Result<()> {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_vied"))?;
+    for message in [
+        "Pre-condition of ",
+        "Post-condition of ",
+        "Invariant (as pre-condition) of ",
+        "Invariant (as post-condition) of ",
+    ] {
+        let found = binary
+            .windows(message.len())
+            .any(|window| window == message.as_bytes());
+        assert!(!found, "the release binary holds {message:?}");
+    }
+    Ok(())
+}

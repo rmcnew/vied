@@ -260,7 +260,7 @@ M8 uses `agent-client-protocol-schema` in place of the latter (B8).
 | M6.3 | Git access | D18, A12 | `git` CLI, in trusted projects only |
 | M7.0 | SSH interactive authentication; remote naming; askpass hardening; name validation; container links | Q1, Q3, G22, G23, G24 | The askpass helper (Q1, G23); the names as proposed (Q3, G24); G22 with `rustix`'s `openat` in place of `nix` |
 | M8.0 | Where agents run; agent credentials; Node.js for Claude; Antigravity terms; path confinement; ACP transport | D24, Q2, Q12, design §26, G20, D14 | As proposed in design §27 and in G20; decided 2026-12-24 as proposed, with the Antigravity preset kept (its terms permit ACP clients) and the schema crate with vied's own transport (B8) |
-| M9.1 | Undo file format | Q5 | Versioned JSON |
+| M9.1 | Undo file format | Q5 | Versioned JSON; decided 2026-12-25 as proposed, with `undofile` on (Q6) |
 
 Q11 (`:source`) stays deferred. Decided on 2026-12-16 for M0, as proposed: A1–A9, D31, D35, G1,
 G2, G3, G4, G15, and G17. Also decided on 2026-12-16: G9 (design D34: contracts are compiled
@@ -290,8 +290,8 @@ a documented deviation from Vim's `myers`).
 | M3.0 | Confirm the C/C++ toolchain on both runners; cache grammar builds. |
 | M5.8 | `lsp-servers` job: installs rust-analyzer, clangd, and gopls and runs the ignored LSP tests. |
 | M7.6 | `remote` job: SSH server container, Podman, devcontainer CLI; runs the ignored remote tests. |
-| M9.5 | Optional fuzzing job (nightly toolchain, `cargo-fuzz`). |
-| M9.6 | Release workflow that builds binaries for the NFR-8 platforms. |
+| M9.5 | Optional fuzzing job (nightly toolchain, `cargo-fuzz`). Done as `fuzz.yml`: the property-test fuzz targets with many cases, weekly, on the stable toolchain (`cargo-fuzz` needs a dependency that is not approved). |
+| M9.6 | Release workflow that builds binaries for the NFR-8 platforms. Done as `release.yml`. |
 
 ---
 
@@ -2531,6 +2531,76 @@ scratch Git repository, and record the agent's version and the result in the pul
 | M9.5 | Hardening | M | M8 |
 | M9.6 | Packaging and the 1.0 release | M | M9.1–M9.5 |
 
+**Status:** implemented on 2026-12-25; the release itself (pushing the `v1.0.0` tag, which
+starts `release.yml` and `publish.yml`) is the maintainer's. Q5 and Q6 were decided as proposed
+(versioned JSON; `undofile` on), and the fuzzing job uses property tests in place of
+`cargo-fuzz`, whose dependency is not approved. Notes on the implementation, recorded in the
+design where they change it:
+
+- Undo files (M9.1, design §5.4): `persist::undo` writes `VIEDUNDO`, a four-byte big-endian
+  version, and JSON (`{location, hash, tree}`) with `store::write_private` (O_EXCL temporary
+  file of mode 0600, synced, renamed, directory synced), on the persistence writer thread in
+  order with the other requests. The core asks for a file's undo file when it is first read
+  (`Effect::LoadUndo`, with the text read) and keeps the tree after each write the buffer did
+  not change meanwhile (`Effect::SaveUndo`); `undofile` is checked per buffer, and skip-listed
+  and unhashed files have none. The service validates the tree against the text before
+  answering (`UndoTree::validate`: links, reachability, and replay of every state), and the
+  core takes it only if the buffer is still unchanged (`UndoTree::mark_restored`). Undo node
+  times became wall-clock time (`EditorConfig::start_time` plus the clock), so ages and
+  `:earlier` hold across sessions.
+- Persistent state (M9.2, design §18): `SavedState` gained registers, global marks, exits
+  (`'0`–`'9`), the jump list, and per-file marks, last positions, and change lists, each with a
+  time, merged newest first within Neovim's default shada limits. `core::editor::persisted`
+  restores them when the state arrives, after the first files may have been read (registers
+  fill empty ones only, marks unset ones only; the cursor goes to the last position only if it
+  has not moved), and `Editor::exit_state` gives them back with the exit position. A file mark
+  or jump to a file without a buffer creates an unlisted buffer, read when it is used, and
+  `'0`–`'9` became file marks like `A`–`Z` (`:marks`, `:delmarks`). `[persist] registers =
+  false` keeps no registers.
+- Documentation (M9.3): coverage tests now also require a help tag for every vied subcommand
+  (`cmdcomplete::SUBCOMMANDS`, also used for completion), every configuration key the
+  validation code accepts (found by probing it, so the reference cannot drift), and a mention
+  of every named action. `:version` shows the platform, the build (release builds say their
+  contracts are compiled out), the built-in grammars, and the configuration file and state
+  directory.
+- Hardening (M9.5): `designs/security_review_2026-12-25.md` ties every threat of design §21,
+  every resolution G19–G29, and what M9 adds to tests or documented mitigations. The fuzz
+  targets (`tests/fuzz.rs`, design §23) found three problems in crafted undo and state files,
+  all fixed: an overflow in placing the cursor after undo, an overflow in the line numbers of
+  `:marks`, `:jumps`, and `:changes`, and kept block registers of any width.
+  `tests/release_contracts.rs` now also checks that the release binary holds no contract
+  checks (D34).
+- Packaging (M9.6): `release.yml` builds the four NFR-8 targets on a version tag (Intel macOS
+  on Apple silicon), runs `release_contracts` on the native ones, and drafts a GitHub release
+  with the archives and their SHA-256 sums for the maintainer to publish. The crate is 1.0.0.
+
+Measurements (M9.4), release build, on the machine of the M1 baseline (Intel Core i5-5300U),
+idle; medians. Every NFR target is met, so none is revised. The render and highlight rows are
+from a second run of those benchmarks alone, because the full run heats this laptop's
+processor enough to slow its later benchmarks by up to half.
+
+| Measurement | M1 or M3 | M9 | Target |
+|-------------|----------|----|--------|
+| Keystroke to frame, 1,000,000 lines, 400 keys (`j`, `x`, `u`) | p99 4.6 ms, max 17 ms | median 2.3 ms, p95 3.6 ms, p99 4.2 ms, max 17 ms | NFR-1: p99 under 16 ms |
+| First frame, 10,000-line file, from process start | 24 ms | 33 ms | NFR-2: 100 ms |
+| Opening a 100 MiB file, from process start to the read message | 311 ms | 370 ms | NFR-3: 2 s |
+| Resident memory: 10,000 lines; 1,000,000 lines; 100 MiB file | 12; 71; 127 MiB | 23; 82; 139 MiB | NFR-4: base under 50 MiB |
+| Full screen of text, 80×24; 200×60 | 0.34; 1.3 ms | 0.36; 1.2 ms | |
+| Highlight queries over a screen of Rust, 24; 60 lines | 106; 258 µs | 132; 291 µs | |
+| Drawing a screen of highlighted text, 80×24; 200×60 | 137; 588 µs | 161; 745 µs | |
+| Typing in a highlighted 1,000,000-line file (`x` and `<BS>`) | 1.64 ms | 1.9 ms | NFR-1 |
+| One `j` and `k` through the core, 1,000,000 lines | 0.37 ms | 0.07 ms | |
+| Inserting a character in the rope, 10,000; 1,000,000 lines | 6.1; 4.8 µs | 6.2; 8.3 µs | |
+| Journal record for a keystroke: encoding; appending; with `fsync` | 1.2 µs; 1.3 µs; 3.7 ms | 0.6 µs; 2.1 µs; 4.0 ms | |
+| Snapshot of 10,000; 1,000,000 lines; replaying 10,000 records | 1.3 ms; 86 ms; 67 ms | 0.9 ms; 98 ms; 81 ms | |
+| Picker: first results from 100,000 files | 9.5 ms | 7.5 ms | Under 50 ms |
+
+The base memory grew from 12 to 23 MiB since M1, with the services, grammars, and help pages
+of M2–M8; it stays under half of NFR-4's target. Long commands over every line of a
+100,000-line buffer take seconds (`:g/fox/s/quick/slow/` 3.6 s, a macro running `:s` on each
+line 10 s). They grow linearly (G19), `<C-c>` stops them (design §4.8), and NFR-1 excludes
+them.
+
 ### M9.1 Persistent undo (M)
 
 *Design:* §5.4 (persistent undo), §18, Q5.
@@ -2726,3 +2796,4 @@ design document (or in `AGENTS.md`, where noted).
 | 2026-12-24 | M7: fixed the code review findings (`code_reviews/m7-remote-environments.md`) and recorded the changes, with the two decided with the user (mount verification, trust for `:Container up`), in the M7 notes. |
 | 2026-12-24 | M8 implemented. Approved B8 (§3.3) and recorded D14's transport, D24, Q2, Q12, and the Antigravity terms as decided (§3.4); added implementation notes, the spike's (S7) results, and the preset verification checklist to M8. |
 | 2026-12-25 | M8: fixed the code review findings (`code_reviews/m8-ai-agent-pane.md`) and recorded the changes in the M8 notes, with `:Agent restart` of a running agent, which the service refused. |
+| 2026-12-25 | M9 implemented. Recorded Q5 and Q6 as decided (§3.4) and the fuzzing and release jobs (§3.5); added implementation notes and the NFR measurements to M9. The security review is `designs/security_review_2026-12-25.md`. |

@@ -606,7 +606,8 @@ Reserved: the milliseconds to wait for the rest of a key code sequence.
 ### undofile {#'undofile'} {#'udf'} {#'noundofile'} {#'noudf'}
 boolean (default on), local to buffer
 
-Reserved: keeping undo history in a file between sessions.
+Keeps the undo tree in a file when the buffer is written, and brings it back when the file is
+read again; never for files on the persistence skip list. See [undo-persistence](#).
 
 ### undolevels {#'undolevels'} {#'ul'}
 number (default `1000`), global or local to buffer

@@ -126,8 +126,8 @@ blame = false
 
 | Key | Meaning |
 |-----|---------|
-| `enabled` | Whether vied uses Git at all (default `true`) |
-| `signs` | Whether the sign column shows changes against the index (default `true`); [`]h`](#), [`[h`](#), and the commands work either way |
-| `blame` | Whether the cursor line shows who last changed it, at its end, once the cursor has stayed on it for a moment (default `false`), in the [GitBlame](#highlight-groups) group |
+| `enabled` {#config-git.enabled} | Whether vied uses Git at all (default `true`) |
+| `signs` {#config-git.signs} | Whether the sign column shows changes against the index (default `true`); [`]h`](#), [`[h`](#), and the commands work either way |
+| `blame` {#config-git.blame} | Whether the cursor line shows who last changed it, at its end, once the cursor has stayed on it for a moment (default `false`), in the [GitBlame](#highlight-groups) group |
 
 The `[git]` section applies when vied starts, and only from the user configuration.

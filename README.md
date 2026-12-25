@@ -2,9 +2,11 @@
 
 A terminal text editor with Vim key bindings and grammar, written in async Rust.
 
-vied is at an early stage. It edits files with Vim's Normal, Insert, Replace, Visual, and
-Command-line modes, operators, motions, text objects, counts, registers (including the system
-clipboard), macros, marks, the jump and change lists, and an undo tree. It has Vim's ex
+vied edits files with Vim's Normal, Insert, Replace, Visual, and Command-line modes,
+operators, motions, text objects, counts, registers (including the system clipboard), macros,
+marks, the jump and change lists, and an undo tree. Between sessions it keeps each file's undo
+history (`undofile`, on by default), registers, global and file marks, the jump and change
+lists, and the last cursor position, where it puts the cursor when the file is opened again. It has Vim's ex
 commands for editing, searching (`/`, `?`, `:s`, `:g`, `:sort`, `:normal`), options (`:set`),
 mappings, windows, tab pages, buffers, and shell commands and filters (`:!`, `:r !`, `!`),
 with command-line history (kept between sessions) and completion, and a `:help` that
@@ -33,7 +35,8 @@ It hosts AI coding agents that speak the Agent Client Protocol, such as Claude
 (`:Agent`, `<Leader>aa`): the agent runs in the project, wherever the project is, reads your
 buffers with their unsaved changes, and writes files and runs commands only when you allow it;
 each turn's changes are saved, can be reviewed in diff mode, and can be rejected
-(`:help agent`). The rest of the planned features are described in the
+(`:help agent`). `:help` documents every command, option, key, and configuration key; the
+remaining planned features (hex editing) are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
@@ -50,7 +53,7 @@ vied [OPTIONS] [FILE]...
 | `-o[N]`, `-O[N]`, `-p[N]` | Open a window for each file, stacked or side by side, or a tab page for each (`N` of them if given) |
 | `-d` | Diff mode: compare two to four files side by side (stacked with `-o`), as `vimdiff` |
 | `+{command}` | Run an ex command once the first file has been read; `+` alone goes to the last line, `+N` to line N (at most ten) |
-| `--clean` | Start without reading the configuration file or the saved history, and save no history |
+| `--clean` | Start without reading the configuration file or the saved state, and save no state or undo files |
 | `--log-level LEVEL` | Log level: `error`, `warn`, `info`, `debug`, or `trace` |
 
 Files are opened in buffers; the first is shown. A file can be a remote name
@@ -134,9 +137,16 @@ than four times `[files] max_file_size_mib` is reported instead of read.
   file before it takes another key.
 - `%` and `#` in a shell command are inserted quoted for the shell, so that a file name with
   spaces or shell characters stays one word and runs nothing. Vim inserts them as they are.
-- The command-line and search histories are kept in `$XDG_STATE_HOME/vied/state.json`, a JSON
-  file merged by every instance that exits, not in a viminfo file. Lines typed while a file on
-  the persistence skip list is edited are not kept.
+- The command-line and search histories, registers, marks, and jump and change lists are kept
+  in `$XDG_STATE_HOME/vied/state.json`, a JSON file merged by every instance that exits, not in
+  a viminfo file, with the limits of Neovim's default `shada`. Lines typed while a file on the
+  persistence skip list is edited are not kept, and neither is text yanked or deleted from such
+  a file; `[persist] registers = false` keeps no registers.
+- The cursor goes to the file's last position when it is opened, as with the autocommand of
+  Vim's `defaults.vim`.
+- `undofile` is on by default. Undo files are kept in `$XDG_STATE_HOME/vied/undo/`, named by a
+  hash of the file's name, and are used only if the file's contents hash to what was written;
+  files on the persistence skip list get none. There is no `undodir`, `:wundo`, or `:rundo`.
 - Highlighting comes from tree-sitter grammars and themes in TOML files, not from Vim syntax
   files and color schemes; there is no `:syntax` or `:highlight`. The status line is chosen
   from a fixed set of components in the configuration, not with `statusline`.

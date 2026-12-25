@@ -6,7 +6,7 @@ defined, completes code, renames, and formats. vied starts the servers of a file
 when the file is opened in a trusted project ([project-trust](#)), and talks to them in the
 background, so typing never waits for a server.
 
-## Servers and languages {#lsp-servers} {#config-language-servers}
+## Servers and languages {#lsp-servers} {#config-language-servers} {#config-language_servers}
 
 Each language uses the servers named by `language_servers` in its `[languages.<name>]` table,
 in order. These are built in; a server whose program is not installed is left out quietly
@@ -44,14 +44,14 @@ check = { command = "clippy" }
 
 | Key | Contents |
 |-----|----------|
-| `command` | The program |
-| `args` | Its arguments |
-| `environment` | A table of environment variables for it |
-| `initialization_options` | What `initializationOptions` sends |
-| `settings` | Its settings: sent as written with `workspace/didChangeConfiguration`, and the part a `workspace/configuration` request names (a section named after the server, when the settings do not have one, is the settings themselves) |
-| `root_markers` | File names that mark a project's root, nearest first |
-| `message_limit_mib` | The longest message vied reads from it, from 1 to 1024 (default 64); a longer one ends the connection |
-| `request_timeout_ms` | How long a request waits for its answer (default 10000) |
+| `command` {#config-language_servers.command} | The program |
+| `args` {#config-language_servers.args} | Its arguments |
+| `environment` {#config-language_servers.environment} | A table of environment variables for it |
+| `initialization_options` {#config-language_servers.initialization_options} | What `initializationOptions` sends |
+| `settings` {#config-language_servers.settings} | Its settings: sent as written with `workspace/didChangeConfiguration`, and the part a `workspace/configuration` request names (a section named after the server, when the settings do not have one, is the settings themselves) |
+| `root_markers` {#config-language_servers.root_markers} | File names that mark a project's root, nearest first |
+| `message_limit_mib` {#config-language_servers.message_limit_mib} | The longest message vied reads from it, from 1 to 1024 (default 64); a longer one ends the connection |
+| `request_timeout_ms` {#config-language_servers.request_timeout_ms} | How long a request waits for its answer (default 10000) |
 
 `format_on_save` in `[languages.<name>]` formats a buffer with its server before `:w` writes
 it ([lsp-format](#)).
@@ -142,7 +142,8 @@ A jump to another place is a jump: `CTRL-O` and `''` come back. When a go-to req
 several places, they go to the quickfix list. A popup closes at the next key; in Normal mode
 `CTRL-F`, `CTRL-B`, `CTRL-E`, and `CTRL-Y` scroll it first.
 
-`:Pick symbols` {#:Pick-symbols} picks among the symbols of the workspace, asking the server
+`:Pick symbols` {#:Pick-symbols} (the named action `picker.symbols`) picks among the symbols
+of the workspace, asking the server
 again as the query changes; the request for the query before is cancelled, and its answer, if
 it still comes, is dropped.
 
@@ -194,7 +195,7 @@ that creates, renames, or deletes files, is refused as a whole, with a message.
 
 #### `:Lsp format` {#:Lsp-format}
 
-Formats the buffer with its server.
+Formats the buffer with its server; the named action `lsp.format` does the same.
 
 `gq` and `=` format their lines with a server that formats ranges, where ['formatprg'](#) and
 ['equalprg'](#) are empty ([gq](#), [=](#)). With `format_on_save`, `:w` formats the buffer

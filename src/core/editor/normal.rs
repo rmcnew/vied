@@ -1,7 +1,7 @@
 //! Normal-mode commands: motions, marks, jumps, and the actions that are not operators
 //! (`:help motion.txt`, `:help mark-motions`, `:help change.txt`).
 
-use crate::core::buffer::{Buffer, LoadState};
+use crate::core::buffer::{Buffer, BufferKind, LoadState};
 use crate::core::edit::motion::{self, Curswant, MotionContext, MotionOutcome, WhichWrap};
 use crate::core::edit::word::Keywords;
 use crate::core::edit::{
@@ -177,10 +177,9 @@ impl Editor {
     /// previous context mark is set first, and the buffer left must be hidden or unchanged
     /// (E37). Returns whether the window now shows another buffer, at the mark's line.
     fn enter_file_mark_buffer(&mut self, name: char) -> Result<bool, ()> {
-        if !name.is_ascii_uppercase() {
+        let Some(index) = super::persisted::file_mark_index(name) else {
             return Ok(false);
-        }
-        let index = usize::from(u8::try_from(name).unwrap_or(b'A') - b'A');
+        };
         let Some((buffer, pos)) = self.file_marks.get(index).copied().flatten() else {
             return Ok(false);
         };
@@ -201,6 +200,9 @@ impl Editor {
         self.set_pcmark();
         if let Some(buf) = self.buffers.get_mut(buffer) {
             buf.set_last_cursor(pos);
+            if buf.kind() == BufferKind::File {
+                buf.set_listed(true);
+            }
         }
         let leave = if hidden { Leave::Hide } else { Leave::Unload };
         self.show_buffer(buffer, leave, ReturnColumn::FirstNonBlank);
@@ -376,8 +378,8 @@ impl Editor {
             .ok_or(MarkError::NotSet)?;
         let pos = match name {
             'a'..='z' => marks.get(name),
-            'A'..='Z' => {
-                let index = usize::from(u8::try_from(name).unwrap_or(b'A') - b'A');
+            'A'..='Z' | '0'..='9' => {
+                let index = super::persisted::file_mark_index(name).unwrap_or(0);
                 match self.file_marks.get(index).copied().flatten() {
                     Some((b, pos)) if b == buffer => Some(pos),
                     // A motion without an operator has gone to the mark's buffer first
@@ -507,6 +509,11 @@ impl Editor {
             }
             if let Some(buf) = self.buffers.get_mut(jump.buffer) {
                 buf.set_last_cursor(jump.pos);
+                // As Vim's do_ecmd(): a file's buffer that is edited is listed, such as one
+                // made for a jump of an earlier session.
+                if buf.kind() == BufferKind::File {
+                    buf.set_listed(true);
+                }
             }
             let leave = if hidden { Leave::Hide } else { Leave::Unload };
             self.show_buffer(jump.buffer, leave, ReturnColumn::LineStart);

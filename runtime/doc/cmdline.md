@@ -44,22 +44,48 @@ Lists the history: `cmd` or `:`, `search` or `/`, `all`, and `expr`, `input`, an
 which are empty. `{first}` and `{last}` select entries by number; negative numbers count from
 the newest.
 
-### Kept between sessions {#state-file} {#viminfo} {#state.json}
+### Kept between sessions {#state-file} {#viminfo} {#shada} {#state.json}
 
-The histories are kept in `$XDG_STATE_HOME/vied/state.json` (`~/.local/state/vied/state.json`
-when `XDG_STATE_HOME` is not set), a private JSON file of mode 0600, with the picker's recent
-files ([picker-recent](#)). vied reads it in the
-background when it starts, so lines typed before it has been read come after the saved ones,
-and writes it when it exits. Several vied instances can run at once: on exit each reads the
-file again and merges its entries with the file's by the time each line was last used, so
-that the newest ['history'](#) entries of every instance are kept. An instance waits at most
-two seconds for another one that is writing the file; after that it does not save.
+vied keeps in `$XDG_STATE_HOME/vied/state.json` (`~/.local/state/vied/state.json` when
+`XDG_STATE_HOME` is not set), a private JSON file of mode 0600:
 
-Lines typed while a file on the persistence skip list is being edited are not saved
-([recovery-skip](#)). `--clean` neither reads nor writes the file.
+- the `:` and search histories, the newest ['history'](#) entries of each;
+- the registers `a`–`z`, `0`–`9`, and `-`, each of at most 50 lines and 10 KiB (and a block
+  at most 10240 columns wide), as Neovim's default 'shada' keeps them; never the clipboard registers `+` and `*`, and never text
+  yanked or deleted from a file on the persistence skip list. With `[persist] registers =
+  false` in the configuration no register is kept. {#persist-registers}
+- the global marks `A`–`Z`, and where vied exited: `'0` the last time, `'1` the time before,
+  up to `'9` ([mark-motions](#));
+- the jump list of the window that is current at exit, at most 100 jumps;
+- for each of the last 100 files edited: its marks `a`–`z`, its change list (at most 100
+  places), and where the cursor was when it was left (`'"`);
+- the picker's recent files ([picker-recent](#)) and the trust decisions ([:Trust](#)).
 
-A file written by a newer vied is left untouched, and the history of the session is not
-saved. A file that cannot be parsed, or that is larger than 64 MiB, is moved to
+Nothing is kept of a file on the persistence skip list ([recovery-skip](#)): no marks,
+position, jumps, or registers taken from it, and no history typed while it was edited.
+
+When a file is opened, the cursor goes to where it was when the file was last left, if that
+line is still in the file, as the autocommand of Vim's `defaults.vim` does; not in a commit
+message (a file type with `commit` in its name), and not when a mark, a jump, or an earlier
+visit in this session says where the cursor goes. {#restore-cursor} {#last-position-jump}
+
+vied reads the file in the background when it starts, so what is set before it has been read
+wins: lines typed before come after the saved ones, a register already set keeps its text,
+and a file already read gets its last position only if the cursor has not moved since. A file
+that a global mark or a jump names, and that has no buffer, gets an unlisted one
+([unlisted-buffer](#)), read when the mark or jump is used.
+
+vied writes the file when it exits. Several vied instances can run at once: on exit each reads
+the file again and merges it with what it has by time. A line counts at the time it was last
+used; a register, mark, jump, or file's record that the session changed counts at the time of
+the exit, and one it left as it was read keeps the time it had. The newest of each is kept,
+within the limits above. An instance waits at most two seconds for another one that is
+writing the file; after that it does not save.
+
+`--clean` neither reads nor writes the file.
+
+A file written by a newer vied is left untouched, and the state of the session is not saved.
+A file that cannot be parsed, or that is larger than 64 MiB, is moved to
 `state.json.corrupt-{seconds}`, with a number added if that name is taken, and a new one is
 started. Both are reported when vied starts.
 

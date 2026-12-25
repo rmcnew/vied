@@ -385,6 +385,28 @@ impl Registers {
         slot.is_some_and(RegisterValue::is_sensitive)
     }
 
+    /// Puts a register kept by an earlier session (design §18) into its slot if the slot is
+    /// empty: `a`–`z`, `0`–`9`, or `-`. Returns `false`, storing nothing, for a slot that holds
+    /// a value already or another register.
+    pub fn restore(&mut self, name: RegisterName, value: RegisterValue) -> bool {
+        let slot = match name {
+            RegisterName::Numbered(n) => self.numbered.get_mut(usize::from(n)),
+            RegisterName::Named {
+                letter,
+                append: false,
+            } => letter_index(letter).and_then(|i| self.named.get_mut(i)),
+            RegisterName::SmallDelete => Some(&mut self.small_delete),
+            _ => None,
+        };
+        match slot {
+            Some(slot @ None) => {
+                *slot = Some(value);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Returns the register the unnamed register refers to.
     #[must_use]
     pub fn unnamed_target(&self) -> RegisterName {

@@ -102,8 +102,9 @@ shortcoming.
 
 The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
 commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), M5 (language
-server protocol), M6 (Git and diff mode), M7 (remote environments), and M8 (AI agent pane) of
-the [implementation plan](plans/implementation_plan_2026-12-16.md) are done: the library and a
+server protocol), M6 (Git and diff mode), M7 (remote environments), M8 (AI agent pane), and M9
+(persistence and 1.0) of the [implementation plan](plans/implementation_plan_2026-12-16.md) are
+done, and the crate's version is 1.0.0: the library and a
 thin binary; the environment abstraction, file loading, and configuration; the terminal UI and
 the event loop; an editor with Vim's modes, operator/motion grammar, registers (with the system
 clipboard), macros, marks, an undo tree, safe saves in any supported encoding, external-change
@@ -120,7 +121,11 @@ the system `ssh` (with an askpass helper for interactive authentication) and con
 the Podman or Docker CLI, with `ssh://` and `container://` names, `:Remote`, and `:Container`;
 and an AI agent pane, an Agent Client Protocol client whose agents run in the project's
 environment, with permissions, confined paths, commands, and reviewable, rejectable edits
-(`:Agent`). Of the features above beyond Vim's core, the file browser, the fuzzy finder, LSP
+(`:Agent`); and persistent undo (undo files checked against the file's hash) and the
+registers, marks, jump and change lists, and last positions kept in the state file, with a
+security review of the whole design
+([`designs/security_review_2026-12-25.md`](designs/security_review_2026-12-25.md)). Of the
+features above beyond Vim's core, the file browser, the fuzzy finder, LSP
 support, Git integration, devcontainer support, remote editing over SSH, and the AI agent pane
 are implemented; the others are planned. The core technology stack is decided (see
 [§8.3](#83-core-technology-stack)); the remaining crates are added to `Cargo.toml` when the
@@ -145,12 +150,13 @@ Consequences for agents:
 | [`clippy.toml`](clippy.toml) | Clippy configuration (allows `.unwrap()` / `.expect()` in tests while banning them in production code). |
 | [`src/`](src/) | The library ([`src/lib.rs`](src/lib.rs), one module per subsystem) and the thin binary ([`src/main.rs`](src/main.rs)). Rendering snapshots live in [`src/ui/snapshots/`](src/ui/snapshots/). |
 | [`runtime/`](runtime/) | Files built into the binary: the help pages in [`runtime/doc/`](runtime/doc/), Markdown with `{#tag}` targets, which `:help` shows, and the built-in themes in [`runtime/themes/`](runtime/themes/). |
-| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), the line diff checked against Vim's ([`tests/diff_vim.rs`](tests/diff_vim.rs), with fixtures in [`tests/diff/`](tests/diff/)), file-change scenarios, the remote feature matrix, end-to-end tests in a pseudo-terminal, and tests against real language servers and remote environments (an `sshd` the test starts, and Podman), ignored by default. |
+| [`tests/`](tests/) | Integration tests: layer rules, error-type coverage, environment conformance, release-mode contracts, the binary's command-line output, editing cases checked against Vim ([`tests/editing/`](tests/editing/)), the line diff checked against Vim's ([`tests/diff_vim.rs`](tests/diff_vim.rs), with fixtures in [`tests/diff/`](tests/diff/)), file-change scenarios, the remote feature matrix, end-to-end tests in a pseudo-terminal, the fuzz targets ([`tests/fuzz.rs`](tests/fuzz.rs)), and tests against real language servers and remote environments (an `sshd` the test starts, and Podman), ignored by default. |
 | [`proptest-regressions/`](proptest-regressions/) | Inputs that once failed a property test; `proptest` runs them again before new cases. Committed. |
 | [`benches/`](benches/) | Benchmarks (`divan`): the performance baseline in [`benches/baseline.rs`](benches/baseline.rs). |
 | [`.devcontainer/`](.devcontainer/) | Development container: its definition (`devcontainer.json`), image (`Containerfile`), and configuration for Podman inside it (`containers.conf`). |
 | [`git-hooks/`](git-hooks/) | Version-controlled git hooks and the script that installs them. |
-| [`designs/`](designs/) | Design documents, named `<topic>_<YYYY-MM-DD>.md`. The current architecture is in [`initial_design_2026-12-13.md`](designs/initial_design_2026-12-13.md). |
+| [`designs/`](designs/) | Design documents, named `<topic>_<YYYY-MM-DD>.md`. The current architecture is in [`initial_design_2026-12-13.md`](designs/initial_design_2026-12-13.md); the 1.0 security review, which ties each threat to its tests, is [`security_review_2026-12-25.md`](designs/security_review_2026-12-25.md). |
+| [`.github/workflows/`](.github/workflows/) | CI (`build-and-test.yml`), the weekly fuzzing job (`fuzz.yml`), the release binaries built from a version tag into a draft GitHub release (`release.yml`), and publishing to crates.io (`publish.yml`). |
 | [`plans/`](plans/) | Implementation plans, named `<topic>_<YYYY-MM-DD>.md`. The current plan is [`implementation_plan_2026-12-16.md`](plans/implementation_plan_2026-12-16.md). |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting policy. |
 | [`CODEOWNERS`](CODEOWNERS) | Required reviewers for all paths. |
@@ -178,7 +184,11 @@ The layout follows `rust-instructions.md` and design §24.1:
   between core and service) is `core/lsp/`, and project trust is `core/trust.rs`; likewise the
   pure side of Git (the parsers of `git`'s output and the messages) is `core/git/`, and the
   pure side of the agent pane (agent configuration, the messages, and the transcript) is
-  `core/agent/`, with the pane itself in `core/editor/agent.rs` and `agent_edit.rs`. Workers
+  `core/agent/`, with the pane itself in `core/editor/agent.rs` and `agent_edit.rs`. The
+  persistence service (`persist/`) writes the state file, recovery data, and undo files
+  (`persist/undo.rs`); the core's side is the state's data (`core/state.rs`), what is restored
+  and kept (`core/editor/persisted.rs`), and when undo files are asked for and written
+  (`core/editor/undofile.rs`). Workers
   that run pure core code in the background, such as the syntax worker (`app/syntax.rs`) and
   the diff worker (`app/diff.rs`), live in `app/`.
   Modules are created when first needed.
@@ -934,6 +944,14 @@ AI providers. Treat every boundary as hostile.
   mode with `--ignored --nocapture`. The baseline is recorded in the implementation plan, with
   the M3 measurements of highlighting, typing in a highlighted 1,000,000-line file, and the
   picker's first results from 100,000 files.
+- **Fuzz targets.** Every parser of input from outside vied has a fuzz target in
+  [`tests/fuzz.rs`](tests/fuzz.rs): a property test over arbitrary bytes, text made of the
+  parser's special characters, and valid inputs damaged at random. Files vied reads back from
+  earlier sessions are also fed through the whole editor (`a_tampered_undo_file_never_breaks_undo`,
+  `a_hostile_state_file_never_breaks_the_editor`). They run with 256 cases in the default suite.
+  The weekly `fuzz` CI job runs them with many more, set with `PROPTEST_CASES`. A new parser of
+  outside input gets a target there. Cases that once failed are kept in
+  `proptest-regressions/` (and `tests/fuzz.txt`), where proptest replays them first.
 - **Regex tests** cover pathological patterns, and check that hitting the backtrack limit
   produces an error rather than a hang.
 - **Test names describe behavior**, for example `dw_at_end_of_line_deletes_to_newline`.
@@ -1026,7 +1044,12 @@ Notes:
   in the devcontainer.
 - CI also runs on macOS, installs Vim for the differential editing tests, fails if a second
   copy of `crossterm` appears, and builds in release mode, where it runs
-  `cargo test --release --locked --test release_contracts`.
+  `cargo test --release --locked --test release_contracts`; that file also checks that the
+  release binary holds no contract checks (design D34).
+- The weekly `fuzz` workflow runs the fuzz targets with many cases (see
+  [§13](#13-testing)). A version tag (`v*`) starts `release.yml`, which builds the binaries for
+  Linux (x86-64, aarch64) and macOS (aarch64, x86-64) into a draft GitHub release, and
+  `publish.yml`, which publishes the crate; only the maintainer pushes tags.
 
 ---
 

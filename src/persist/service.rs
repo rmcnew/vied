@@ -31,7 +31,7 @@ use super::format::{self, SnapshotInfo, location_key, read_snapshot, replay};
 use super::registry::RecoveryRegistry;
 use super::store::{self, DirLock};
 use crate::core::buffer::{BufferId, Fingerprint};
-use crate::core::event::{FoundRecovery, JournalBatch, ServiceMessage};
+use crate::core::event::{FoundRecovery, JournalBatch, ServiceMessage, UndoLoad, UndoSave};
 use crate::core::location::Location;
 
 /// How many requests may wait for the writer.
@@ -53,6 +53,10 @@ pub enum PersistRequest {
         /// The file is on the persistence skip list.
         skip_listed: bool,
     },
+    /// Write a file's undo file (plan M9.1).
+    SaveUndo(Box<UndoSave>),
+    /// Read a file's undo file; the answer is [`ServiceMessage::UndoRead`].
+    LoadUndo(Box<UndoLoad>),
     /// Remove a buffer's recovery data.
     Remove {
         /// The buffer.
@@ -72,6 +76,9 @@ pub enum PersistRequest {
 pub struct PersistConfig {
     /// `$XDG_STATE_HOME/vied/recovery`, if it could be created.
     pub recovery_dir: Option<PathBuf>,
+    /// `$XDG_STATE_HOME/vied/undo`, for undo files (plan M9.1); `None` turns them off, as
+    /// `--clean` does. Created when the first undo file is written.
+    pub undo_dir: Option<PathBuf>,
     /// `$XDG_RUNTIME_DIR/vied/recovery`, for files on the skip list; `None` where there is no
     /// runtime directory, which turns recovery off for those files.
     pub runtime_recovery_dir: Option<PathBuf>,
@@ -105,6 +112,7 @@ impl Default for PersistConfig {
     fn default() -> Self {
         Self {
             recovery_dir: None,
+            undo_dir: None,
             runtime_recovery_dir: None,
             sync_after: Duration::from_millis(DEFAULT_SYNC_MS),
             compact_bytes: DEFAULT_COMPACT_BYTES,
@@ -276,6 +284,8 @@ impl Writer {
                         found,
                     });
                 }
+                PersistRequest::SaveUndo(save) => self.save_undo(&save),
+                PersistRequest::LoadUndo(load) => self.load_undo(&load),
                 PersistRequest::Remove { buffer, found } => self.remove(buffer, found),
                 PersistRequest::Shutdown { clean } => {
                     self.shutdown(clean);
@@ -290,6 +300,28 @@ impl Writer {
     fn reply(&self, message: ServiceMessage) {
         // The event loop always drains its channel; once it is gone nobody is listening.
         let _ = self.replies.blocking_send(message);
+    }
+
+    fn save_undo(&self, save: &UndoSave) {
+        let Some(dir) = &self.config.undo_dir else {
+            return;
+        };
+        if let Err(error) = super::undo::save(dir, save, super::undo::UNDO_FILE_LIMIT) {
+            // The file itself was written; only its history is not kept.
+            tracing::warn!(path = %save.location, %error, "could not write an undo file");
+        }
+    }
+
+    fn load_undo(&self, load: &UndoLoad) {
+        let result = match &self.config.undo_dir {
+            Some(dir) => super::undo::load(dir, load, super::undo::UNDO_FILE_LIMIT),
+            None => crate::core::event::UndoRead::None,
+        };
+        self.reply(ServiceMessage::UndoRead {
+            buffer: load.buffer,
+            revision: load.revision,
+            result,
+        });
     }
 
     fn root(&self, skip_listed: bool) -> Result<&Path, PersistError> {

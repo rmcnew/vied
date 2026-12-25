@@ -287,10 +287,10 @@ continuation = '^\s{4,}(?<message>\S.*)$'
 
 | Key | Contents |
 |-----|----------|
-| `program` | The value of ['grepprg'](#) or ['makeprg'](#) |
-| `error_formats` | The names of the formats to use, in order: built-in ones or custom ones of either section |
-| `custom_formats` | Formats of your own: a `name`, a `pattern`, and optionally a `continuation` pattern; a custom format with a built-in name takes its place |
-| `output_limit_mib` | The most output the command may give, from 1 to 65536 (default 64) |
+| `program` {#config-grep.program} {#config-make.program} | The value of ['grepprg'](#) or ['makeprg'](#) |
+| `error_formats` {#config-grep.error_formats} {#config-make.error_formats} | The names of the formats to use, in order: built-in ones or custom ones of either section |
+| `custom_formats` {#config-grep.custom_formats} {#config-make.custom_formats} | Formats of your own: a `name`, a `pattern`, and optionally a `continuation` pattern; a custom format with a built-in name takes its place |
+| `output_limit_mib` {#config-grep.output_limit_mib} {#config-make.output_limit_mib} | The most output the command may give, from 1 to 65536 (default 64) |
 
 A pattern that is not valid is reported with where it is, and that section keeps its
 default formats.

@@ -102,6 +102,12 @@ impl Dirs {
         self.state.join("recovery")
     }
 
+    /// Where undo files go (plan M9.1).
+    #[must_use]
+    pub fn undo_dir(&self) -> PathBuf {
+        self.state.join("undo")
+    }
+
     /// Where recovery data for skip-list paths goes (D38), if there is a runtime directory.
     #[must_use]
     pub fn runtime_recovery_dir(&self) -> Option<PathBuf> {

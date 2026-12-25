@@ -343,6 +343,13 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         color_depth: color_depth(&env),
         remote_poll: config.remote.poll_interval,
         agents: config.agents,
+        persist_registers: config.persist_registers,
+        about: crate::core::editor::About {
+            platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            state_dir: (!args.clean)
+                .then(|| EnvPath::from_local(&dirs.state).ok())
+                .flatten(),
+        },
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
     let service_config = files::ServiceConfig {
@@ -363,6 +370,8 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     };
     let persist_config = PersistConfig {
         recovery_dir: private_path(&dirs.recovery_dir()).await,
+        // `--clean` keeps no undo files, as it keeps no other state.
+        undo_dir: (!args.clean).then(|| dirs.undo_dir()),
         runtime_recovery_dir: match dirs.runtime_recovery_dir() {
             Some(dir) => private_path(&dir).await,
             None => None,
@@ -1015,7 +1024,7 @@ fn spawn_state_load(
 
 /// Merges this session's state into the state file at exit, waiting a bounded time.
 async fn save_state(store: StateStore, editor: &Editor) {
-    let state = editor.saved_state();
+    let state = editor.exit_state();
     let limit = editor.history_limit();
     let write = tokio::task::spawn_blocking(move || store.save(&state, limit));
     match tokio::time::timeout(STATE_SHUTDOWN, write).await {

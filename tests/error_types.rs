@@ -25,6 +25,7 @@ const NESTED: &[(&str, &str)] = &[
     ("TagStackError", "core::ex::ExError::TagStack"),
     ("GitParseError", "core::git::GitError::Parse"),
     ("DiffOptReason", "core::diff::DiffOptError's reason"),
+    ("UndoTreeError", "persist::undo::UndoFileError::Tree"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

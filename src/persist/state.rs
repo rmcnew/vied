@@ -56,7 +56,7 @@ pub enum StateError {
     /// The file was written by a newer vied; it is left untouched.
     #[error(
         "{path} was written by a newer vied (format {version}, this one reads {STATE_VERSION}); \
-         it is left untouched and this session's history is not saved"
+         it is left untouched and this session's state is not saved"
     )]
     Newer {
         /// The state file.
@@ -562,6 +562,68 @@ mod tests {
         // The limit keeps the newest.
         first.save(&SavedState::default(), 2)?;
         assert_eq!(texts(&first.load(10).state), ["from a", "old"]);
+        Ok(())
+    }
+
+    #[test]
+    fn two_instances_merge_their_marks_registers_and_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::core::state::{SavedFile, SavedPlace, SavedPosition, SavedRegister};
+        let dir = tempfile::tempdir()?;
+        let first = StateStore::new(dir.path());
+        let second = StateStore::new(dir.path());
+        let register = |name, text: &str, time| SavedRegister {
+            name,
+            lines: vec![text.to_string()],
+            time,
+            ..SavedRegister::default()
+        };
+        let file = |name: &str, time| SavedFile {
+            file: name.to_string(),
+            time,
+            last: Some(SavedPosition { line: time, col: 0 }),
+            ..SavedFile::default()
+        };
+        let jump = |line, time| SavedPlace {
+            file: "/j".to_string(),
+            pos: SavedPosition { line, col: 0 },
+            time,
+        };
+        first.save(
+            &SavedState {
+                registers: vec![register('a', "first", 5), register('b', "first", 5)],
+                files: vec![file("/shared", 5), file("/first", 5)],
+                jumps: vec![jump(1, 5), jump(2, 5)],
+                ..SavedState::default()
+            },
+            10,
+        )?;
+        second.save(
+            &SavedState {
+                registers: vec![register('a', "second", 9)],
+                files: vec![file("/shared", 9)],
+                jumps: vec![jump(2, 9), jump(3, 9)],
+                ..SavedState::default()
+            },
+            10,
+        )?;
+        let state = first.load(10).state;
+        let registers: Vec<(char, &str)> = state
+            .registers
+            .iter()
+            .map(|r| (r.name, r.lines.first().map_or("", String::as_str)))
+            .collect();
+        assert_eq!(registers, [('b', "first"), ('a', "second")]);
+        let files: Vec<(&str, u64)> = state
+            .files
+            .iter()
+            .map(|f| (f.file.as_str(), f.time))
+            .collect();
+        assert_eq!(files, [("/first", 5), ("/shared", 9)]);
+        let jumps: Vec<u64> = state.jumps.iter().map(|j| j.pos.line).collect();
+        assert_eq!(jumps, [1, 2, 3]);
+        let mode = fs::metadata(first.path())?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         Ok(())
     }
 

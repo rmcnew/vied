@@ -132,7 +132,7 @@ fn agent(name: &str, value: &toml::Value) -> Result<AgentOverride, FieldError> {
                 key.clone(),
                 format!(
                     "unknown field `{key}`, expected one of {}",
-                    AGENT_FIELDS.join(", ")
+                    super::quoted_list(AGENT_FIELDS)
                 ),
             ));
         }

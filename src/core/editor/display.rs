@@ -232,7 +232,12 @@ impl Editor {
             return false;
         };
         ('a'..='z').any(|letter| buf.marks().get(letter).is_some())
-            || self.file_marks.iter().flatten().any(|(b, _)| *b == buffer)
+            || self
+                .file_marks
+                .iter()
+                .take(26)
+                .flatten()
+                .any(|(b, _)| *b == buffer)
             || self.diagnostics(buffer).is_some()
             || self.has_git_signs(buffer)
     }

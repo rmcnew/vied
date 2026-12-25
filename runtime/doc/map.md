@@ -171,6 +171,9 @@ The sections are `normal`, `visual` (Visual and Select), `select`, `operator`, `
 | `agent.cancel` | [`:Agent cancel`](#:Agent-cancel) |
 | `agent.review` | [`:Agent review`](#:Agent-review) |
 
+The actions of language servers, such as `lsp.hover`, are listed with their keys in
+[lsp-keys](#), and `picker.symbols` is [`:Pick symbols`](#:Pick-symbols).
+
 An action is listed as `<Action:name>`. Each entry is checked on its own; a wrong one is
 reported with its file, line, and key, and the others still apply. `:Config reload` replaces
 the mappings the configuration made, and leaves those of mapping commands.

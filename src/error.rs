@@ -66,6 +66,9 @@ pub enum Error {
     /// A crash-recovery file is malformed.
     #[error(transparent)]
     Format(#[from] crate::persist::format::FormatError),
+    /// An undo file could not be written or used.
+    #[error(transparent)]
+    UndoFile(#[from] crate::persist::undo::UndoFileError),
     /// The connection to a language server failed.
     #[error(transparent)]
     Rpc(#[from] crate::lsp::jsonrpc::RpcError),

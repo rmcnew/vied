@@ -93,7 +93,13 @@ the last `{count}`; `:messages clear` forgets them.
 
 #### `:ve[rsion]` {#:version} {#:ve}
 
-Shows vied's version and license.
+Shows vied's version and license, then:
+
+- the platform the binary was built for, and whether it is a release build, whose contract
+  checks are compiled out, or a debug build, which checks them;
+- the languages whose grammars are built in ([syntax](#syntax));
+- the configuration file ([vied-config](#vied-config)) and the state directory, which holds
+  the state file, undo files, and recovery data (none with `--clean`).
 
 ## Running Normal-mode commands {#normal-commands}
 

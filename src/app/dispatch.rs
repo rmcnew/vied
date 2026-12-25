@@ -832,6 +832,14 @@ impl Dispatcher {
                 self.persist_in_order(request, feedback);
                 None
             }
+            Effect::SaveUndo(save) => {
+                self.persist_in_order(PersistRequest::SaveUndo(save), feedback);
+                None
+            }
+            Effect::LoadUndo(load) => {
+                self.persist_in_order(PersistRequest::LoadUndo(load), feedback);
+                None
+            }
             Effect::RemoveRecovery { buffer, found } => {
                 self.persist_in_order(PersistRequest::Remove { buffer, found }, feedback);
                 None
@@ -1326,6 +1334,8 @@ mod tests {
                 )
             }
             PersistRequest::Find { .. } => "find".to_string(),
+            PersistRequest::SaveUndo(_) => "save undo".to_string(),
+            PersistRequest::LoadUndo(_) => "load undo".to_string(),
             PersistRequest::Remove { .. } => "remove".to_string(),
             PersistRequest::Shutdown { clean } => format!("shutdown {clean}"),
         })

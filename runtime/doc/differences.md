@@ -26,8 +26,8 @@ on purpose, and the Vim features it does not have.
 - The configuration file is TOML ([vied-config](#)), not a vimrc. There is no Vimscript: no
   `:let`, no expressions, no `=` register, no `<expr>` mappings, and no `:source`.
 - ['hidden'](#) and ['autoread'](#) are on by default, as in Neovim, and ['history'](#) is
-  10000. ['undofile'](#) is on and ['modeline'](#) off by default; both are reserved
-  ([options-reserved](#)).
+  10000. ['undofile'](#) is on by default ([undo-persistence](#)), and ['modeline'](#) off and
+  reserved ([options-reserved](#)).
 - Some options keep their value for a later feature and change nothing yet; they are marked
   *Reserved* in [option-list](#).
 - ['fileformat'](#) `mac` is accepted, and a buffer with it is written with LF line endings.
@@ -124,10 +124,16 @@ on purpose, and the Vim features it does not have.
 - `:normal` nests at most 100 deep.
 - `:hide {command}` is not supported; `:hide` alone closes the window.
 - `:append` is recognized but not supported ([:append](#)).
-- The histories are kept between sessions in a JSON file, not a viminfo file, and there is no
-  'viminfo' option and no `:wviminfo` or `:rviminfo` ([state-file](#)). Lines typed while a
-  file on the persistence skip list is edited are not kept, even when they are used again
-  in another buffer.
+- The histories, registers, marks, and jump and change lists are kept between sessions in a
+  JSON file, not a viminfo file, with the limits of Neovim's default 'shada' (`'100,<50,s10`),
+  and there is no 'viminfo' option and no `:wviminfo` or `:rviminfo` ([state-file](#)). Lines
+  typed while a file on the persistence skip list is edited are not kept, even when they are
+  used again in another buffer, and neither is text yanked or deleted from such a file.
+- The cursor goes to the file's last position when it is opened, as with the autocommand of
+  Vim's `defaults.vim` ([restore-cursor](#)).
+- Undo files are kept in `$XDG_STATE_HOME/vied/undo/`, named by a hash of the file's name, and
+  are checked against a hash of the file's contents; there is no 'undodir' option and no
+  `:wundo` or `:rundo` ([undo-persistence](#)).
 - A search pattern recalled into the other prompt (`/` into `?`) gets its separator escaped
   after an escaped backslash too: `/a\\?b` becomes `?a\\\?b`. Vim leaves that `?` as it is,
   which ends the pattern.

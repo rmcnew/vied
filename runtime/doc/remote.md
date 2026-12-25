@@ -187,4 +187,11 @@ engine = "docker"              # default: "podman"
 devcontainer = "devcontainer"  # the Dev Containers CLI
 ```
 
+| Key | Contents |
+|-----|----------|
+| `[remote] idle_disconnect_minutes` {#config-remote.idle_disconnect_minutes} | Minutes after which an idle connection closes; 0 keeps connections open (default 30) |
+| `[remote] poll_interval_seconds` {#config-remote.poll_interval_seconds} | How often remote files that are shown are checked for changes made by others (default 15) |
+| `[container] engine` {#config-container.engine} | The container engine's program, Podman's or Docker's (default `podman`) |
+| `[container] devcontainer` {#config-container.devcontainer} | The Dev Containers CLI's program, for `:Container up` (default `devcontainer`) |
+
 A project's configuration cannot set `[remote]` or `[container]`.
