@@ -16,7 +16,7 @@ use crate::core::buffer::{BufferId, Revision};
 use crate::core::edit::{Count, Operator};
 use crate::core::event::{Effect, ShellJob, ShellMode, ShellOutcome, prompt_ignores};
 use crate::core::keymap::{Key, KeyInput};
-use crate::core::location::{EnvId, EnvPath};
+use crate::core::location::{EnvId, EnvPath, Location};
 use crate::core::options::{OptionId, OptionValue};
 use crate::core::text::{ByteCol, ByteIdx, Edit, LineIdx, Position, Text};
 
@@ -57,6 +57,12 @@ enum ShellPurpose {
     },
     /// `:w !`: the output is shown.
     Write,
+    /// An agent's sign-in in the terminal (design §16.2): the session opens again once it
+    /// has ended.
+    AgentAuth {
+        session: crate::core::agent::protocol::SessionId,
+        method: String,
+    },
 }
 
 /// What `:shell` runs on a remote machine, with `sh -c`: the user's login shell.
@@ -128,6 +134,7 @@ impl Editor {
             cwd,
             command,
             mode,
+            environment: Vec::new(),
         };
         self.effects.push(Effect::RunShell(Box::new(job)));
         self.shell_job = Some(ShellWait {
@@ -434,6 +441,41 @@ impl Editor {
 
     /// A shell command ended (or could not be started): its output is used as its purpose
     /// says, files are checked, and the keys typed meanwhile run.
+    /// Hands the terminal to an agent's sign-in (design §16.2): `command`, shell code that
+    /// vied built with every word quoted, runs with `environment` in `place`, and the session
+    /// opens again once it has ended.
+    pub(super) fn start_agent_shell(
+        &mut self,
+        command: String,
+        environment: Vec<(String, String)>,
+        place: Location,
+        session: crate::core::agent::protocol::SessionId,
+        method: String,
+    ) {
+        if self.shell_job.is_some() {
+            self.error("vied: a shell command is already running");
+            return;
+        }
+        let id = self.next_shell_id;
+        self.next_shell_id = self.next_shell_id.wrapping_add(1);
+        let job = ShellJob {
+            id,
+            shell: self.shell_for(&place.env),
+            env: place.env,
+            cwd: Some(place.path),
+            command: Some(command),
+            mode: ShellMode::Terminal { prompt: true },
+            environment,
+        };
+        self.effects.push(Effect::RunShell(Box::new(job)));
+        self.shell_job = Some(ShellWait {
+            id,
+            purpose: ShellPurpose::AgentAuth { session, method },
+            cancelled: false,
+        });
+        self.redraw = true;
+    }
+
     pub(super) fn shell_done(&mut self, id: u64, result: Result<ShellOutcome, String>) {
         if self.shell_job.as_ref().is_none_or(|w| w.id != id) {
             return;
@@ -443,6 +485,14 @@ impl Editor {
         };
         let frames = self.in_frame();
         self.redraw = true;
+        if let ShellPurpose::AgentAuth { session, .. } = &wait.purpose
+            && (wait.cancelled || result.is_err())
+        {
+            self.agent_note(
+                *session,
+                "the sign-in did not run; :Agent restart tries again",
+            );
+        }
         match result {
             _ if wait.cancelled => self.error("Interrupted"),
             Err(message) => {
@@ -505,6 +555,15 @@ impl Editor {
                     self.insert_output(below, &outcome.output);
                 }
                 self.report_status(&outcome);
+            }
+            ShellPurpose::AgentAuth { session, method } => {
+                if let Some(key) = outcome.key
+                    && key.simplified() == KeyInput::ctrl('c')
+                {
+                    self.typeahead.clear();
+                    self.parser.reset();
+                }
+                self.agent_signed_in(session, method);
             }
             ShellPurpose::Write => {
                 let lines: Vec<String> = output_lines(&outcome.output)

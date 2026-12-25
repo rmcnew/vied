@@ -54,7 +54,13 @@ const DEFAULT_MAPPINGS: &[(&str, NamedAction)] = &[
     ("hr", NamedAction::GitHunkReset),
     ("hb", NamedAction::GitBlame),
     ("hd", NamedAction::GitDiff),
+    ("aa", NamedAction::AgentToggle),
+    ("an", NamedAction::AgentNew),
+    ("ac", NamedAction::AgentAdd),
 ];
+
+/// vied's default Visual-mode mappings, as [`DEFAULT_MAPPINGS`].
+const DEFAULT_VISUAL_MAPPINGS: &[(&str, NamedAction)] = &[("ac", NamedAction::AgentAdd)];
 
 /// What the typeahead gives next, after mappings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +222,9 @@ impl Editor {
         if self.output.is_some() && self.output_takes_key(key) {
             return false;
         }
-        if mode == MapMode::Normal && (self.tree_takes_key(key) || self.list_takes_key(key)) {
+        if mode == MapMode::Normal
+            && (self.tree_takes_key(key) || self.list_takes_key(key) || self.agent_takes_key(key))
+        {
             return false;
         }
         match mode {
@@ -398,6 +406,22 @@ impl Editor {
             NamedAction::GitHunkReset => self.ex_git("hunk reset"),
             NamedAction::GitBlame => self.ex_git("blame"),
             NamedAction::GitDiff => self.ex_git("diff"),
+            NamedAction::AgentToggle => self.ex_agent("toggle", None),
+            NamedAction::AgentNew => self.ex_agent("new", None),
+            NamedAction::AgentAdd => {
+                // From Visual mode, the selected lines, as `:'<,'>Agent add`.
+                let range = self.visual.as_ref().map(|v| {
+                    let cursor = self.window.cursor().line;
+                    (v.anchor.line.min(cursor), v.anchor.line.max(cursor))
+                });
+                if range.is_some() {
+                    self.exit_visual();
+                }
+                self.ex_agent("add", range);
+            }
+            NamedAction::AgentSend => self.ex_agent("send", None),
+            NamedAction::AgentCancel => self.ex_agent("cancel", None),
+            NamedAction::AgentReview => self.ex_agent("review", None),
         }
     }
 
@@ -405,29 +429,34 @@ impl Editor {
     /// of the ones defined before. Keys that another mapping uses keep it.
     pub(super) fn define_default_mappings(&mut self) {
         self.keymaps.remove_origin(MapOrigin::Default);
-        let normal = ModeSet::of(MapMode::Normal);
-        for &(keys, action) in DEFAULT_MAPPINGS {
-            let lhs: Vec<KeyInput> = std::iter::once(self.leader)
-                .chain(keys.chars().map(KeyInput::char))
-                .map(KeyInput::canonical)
-                .collect();
-            let taken = self
-                .keymaps
-                .list(normal, &lhs)
-                .iter()
-                .any(|m| m.lhs() == lhs.as_slice());
-            if taken {
-                continue;
+        let lists = [
+            (ModeSet::of(MapMode::Normal), DEFAULT_MAPPINGS),
+            (ModeSet::of(MapMode::Visual), DEFAULT_VISUAL_MAPPINGS),
+        ];
+        for (modes, list) in lists {
+            for &(keys, action) in list {
+                let lhs: Vec<KeyInput> = std::iter::once(self.leader)
+                    .chain(keys.chars().map(KeyInput::char))
+                    .map(KeyInput::canonical)
+                    .collect();
+                let taken = self
+                    .keymaps
+                    .list(modes, &lhs)
+                    .iter()
+                    .any(|m| m.lhs() == lhs.as_slice());
+                if taken {
+                    continue;
+                }
+                let _ = self.keymaps.define(MapDefinition {
+                    modes,
+                    lhs,
+                    rhs: MapRhs::Action(action),
+                    remap: false,
+                    nowait: false,
+                    unique: false,
+                    origin: MapOrigin::Default,
+                });
             }
-            let _ = self.keymaps.define(MapDefinition {
-                modes: normal,
-                lhs,
-                rhs: MapRhs::Action(action),
-                remap: false,
-                nowait: false,
-                unique: false,
-                origin: MapOrigin::Default,
-            });
         }
     }
 
@@ -461,6 +490,8 @@ impl Editor {
         self.trust.project_pending = false;
         let lsp_changed = self.lsp.config != update.lsp;
         self.lsp.config = update.lsp;
+        // Running sessions keep the configuration they started with.
+        self.agents.config = update.agents;
         if lsp_changed {
             self.lsp_reconfigured();
         }
@@ -730,6 +761,10 @@ mod tests {
             printed(&mut editor, "map"),
             [
                 "   Q             dd",
+                "x  \\ac         * <Action:agent.add>",
+                "n  \\ac         * <Action:agent.add>",
+                "n  \\an         * <Action:agent.new>",
+                "n  \\aa         * <Action:agent.toggle>",
                 "n  \\hd         * <Action:git.diff>",
                 "n  \\hb         * <Action:git.blame>",
                 "n  \\hr         * <Action:git.hunk_reset>",
@@ -840,6 +875,7 @@ mod tests {
             presentation: Default::default(),
             quickfix: Default::default(),
             lsp: crate::core::lsp::config::LspConfig::default(),
+            agents: Default::default(),
             errors: Vec::new(),
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(
@@ -858,6 +894,9 @@ mod tests {
             printed(&mut editor, "nmap"),
             [
                 "n  <Space>l    * ~",
+                "n  <Space>ac   * <Action:agent.add>",
+                "n  <Space>an   * <Action:agent.new>",
+                "n  <Space>aa   * <Action:agent.toggle>",
                 "n  <Space>hd   * <Action:git.diff>",
                 "n  <Space>hb   * <Action:git.blame>",
                 "n  <Space>hr   * <Action:git.hunk_reset>",
@@ -898,6 +937,7 @@ mod tests {
             presentation: Default::default(),
             quickfix: Default::default(),
             lsp: crate::core::lsp::config::LspConfig::default(),
+            agents: Default::default(),
             errors: vec!["c:1:1: one".into(), "c:2:1: two".into()],
         };
         let _ = editor.handle(Event::Service(ServiceMessage::ConfigLoaded(Box::new(

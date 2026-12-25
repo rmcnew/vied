@@ -31,11 +31,12 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 /// The JSON-RPC error code of a request with invalid parameters.
 pub const INVALID_PARAMS: i64 = -32602;
 
-/// An error of the connection to a language server.
+/// An error of the connection to a language server or an agent.
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
-    /// The server's output ended in the middle of a message.
-    #[error("the server's output ended in the middle of a message")]
+    /// The program's output (a language server's or an agent's) ended in the middle of a
+    /// message.
+    #[error("the program's output ended in the middle of a message")]
     Truncated,
     /// Reading or writing failed.
     #[error("{0}")]
@@ -57,6 +58,13 @@ pub enum RpcError {
     TooLarge {
         /// The length the message announced.
         size: u64,
+        /// The limit.
+        limit: usize,
+    },
+    /// A message of a newline-delimited connection (the Agent Client Protocol) is longer
+    /// than the connection allows.
+    #[error("a message is longer than the limit of {limit} bytes")]
+    LineTooLong {
         /// The limit.
         limit: usize,
     },

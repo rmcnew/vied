@@ -73,6 +73,18 @@ pub(super) enum AfterWrite {
         /// Quit even with other modified buffers.
         force: bool,
     },
+    /// Tell the agent queue (design §16.5): an agent's write, or a restore, is saved.
+    Agent,
+    /// Tell the agent queue: a buffer of the user's, saved before a prompt, is saved; it is
+    /// formatted first as `:w` formats it (review M8 M-5).
+    AgentUser,
+}
+
+impl AfterWrite {
+    /// The agent queue waits for the write.
+    pub(super) fn for_agent(self) -> bool {
+        matches!(self, AfterWrite::Agent | AfterWrite::AgentUser)
+    }
 }
 
 /// A write the file service is carrying out.
@@ -176,6 +188,8 @@ pub(super) enum PromptPurpose {
         /// The answers it offered.
         actions: Vec<lsp_types::MessageActionItem>,
     },
+    /// An agent's request, or a question about an agent's work (design §16.5).
+    Agent(Box<super::agent::Question>),
 }
 
 impl Editor {
@@ -235,6 +249,7 @@ impl Editor {
             PromptPurpose::LspMessage { key, id, actions } => {
                 self.lsp_message_answered(key, id, actions, picked);
             }
+            PromptPurpose::Agent(question) => self.agent_answered(*question, picked),
         }
     }
 
@@ -310,7 +325,11 @@ impl Editor {
 
     /// How a buffer's text becomes bytes, from its options (design §5.6). Returns `None`
     /// if its 'fileencoding' names no encoding vied supports.
-    fn save_format(&self, buffer: BufferId, enc: Option<Encoding>) -> Option<SaveFormat> {
+    pub(super) fn save_format(
+        &self,
+        buffer: BufferId,
+        enc: Option<Encoding>,
+    ) -> Option<SaveFormat> {
         let buf = self.buffers.get(buffer)?;
         let context = OptionContext {
             window: (buffer == self.window.buffer()).then(|| self.window.options()),
@@ -553,6 +572,7 @@ impl Editor {
             format,
             overwrite,
             skip_listed: buf.is_skip_listed(),
+            create_dirs: then == AfterWrite::Agent,
         };
         self.effects.push(Effect::WriteFile(Box::new(request)));
         self.pending_write = Some(PendingWrite {
@@ -655,7 +675,12 @@ impl Editor {
         let written = match result {
             Ok(written) => written,
             Err(failure) => {
-                self.write_failed(&name, &failure);
+                let text = write_failure_text(&name, &failure);
+                self.set_message(MessageKind::Error, text.clone());
+                if pending.then.for_agent() {
+                    self.agent_save_done(buffer, Err(text));
+                    return;
+                }
                 // `:wa` stops at the first failure, and does not quit. A `:cdo` whose command
                 // wrote goes on, as it does after any failing command.
                 self.write_queue = None;
@@ -728,13 +753,19 @@ impl Editor {
                 self.quit(force);
             }
         }
+        if pending.then.for_agent() {
+            self.agent_save_done(buffer, Ok(()));
+        }
         if self.write_queue.is_some() {
             self.next_queued_write();
         }
     }
+}
 
-    fn write_failed(&mut self, name: &str, failure: &WriteFailure) {
-        let text = match failure {
+/// The message for a write that failed.
+fn write_failure_text(name: &str, failure: &WriteFailure) -> String {
+    {
+        match failure {
             WriteFailure::Changed => {
                 "WARNING: The file has been changed since reading it!!! (add ! to override)"
                     .to_string()
@@ -756,10 +787,11 @@ impl Editor {
             }
             WriteFailure::Busy => "vied: the file service is busy; try again".to_string(),
             WriteFailure::Other { detail } => format!("vied: could not write \"{name}\": {detail}"),
-        };
-        self.set_message(MessageKind::Error, text);
+        }
     }
+}
 
+impl Editor {
     // ---------------------------------------------------------------------------------------
     // Changes made by others.
     // ---------------------------------------------------------------------------------------
@@ -767,7 +799,7 @@ impl Editor {
     /// Returns `true` when a question about the file may be asked: in Normal mode, with no
     /// command partly typed and no keys queued. Otherwise keys typed for something else could
     /// answer it (Vim checks at the same times).
-    fn ready_for_check(&self) -> bool {
+    pub(super) fn ready_for_check(&self) -> bool {
         // `:s///c`, the pager, a running shell command, and commands that wait (`:g`,
         // `:normal`, `:cdo`, the rest of a line) all stay in Normal mode, but a prompt or a
         // reload then would answer their keys or change the text under them.

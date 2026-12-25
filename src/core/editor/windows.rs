@@ -920,9 +920,12 @@ impl Editor {
             .buffers
             .get(buffer)
             .is_some_and(|b| b.kind() == BufferKind::DiffBase);
+        // A session keeps its transcript and prompt for when the pane opens again (review M8
+        // H-1).
         if self.windows_showing(buffer) > 0
             || (leave == Leave::Hide && !scratch)
             || self.keeps_list_buffer(buffer)
+            || self.agents.session_of_buffer(buffer).is_some()
         {
             return;
         }

@@ -10,6 +10,11 @@ repository = "https://github.com/rmcnew/vied"
 rust-version = "1.97.1"
 
 [dependencies]
+# The types of the Agent Client Protocol, stable protocol version 1 (design §16, D14, plan
+# M8.0). vied's own JSON-RPC transport (`crate::acp`) carries them, with a limit on every
+# message and bounded queues (design G28), as for LSP; the SDK crate `agent-client-protocol`
+# has neither. Apache-2.0; without the default `schemars` feature.
+agent-client-protocol-schema = { version = "1.26.1", default-features = false }
 arboard = { version = "3.7.0", default-features = false }
 # Content hashes in file fingerprints (design D37) and recovery data (plan M1.12).
 blake3 = "1.8.9"

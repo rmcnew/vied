@@ -109,7 +109,8 @@ language server's settings, the server restarts with them; one no longer given t
 stops.
 
 A project's configuration cannot set the persistence skip list (`[persist]`), the log level
-(`[log]`), `[container]`, or the shell (`shell` and the other `shell` options); nor
+(`[log]`), `[container]`, the agents (`[agents]`, whose commands run with the user's
+credentials), or the shell (`shell` and the other `shell` options); nor
 `[files]`, `[git]`, `[search]`, or `[shell]`, which apply only in the user configuration. Such keys are
 reported and ignored.
 

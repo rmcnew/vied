@@ -55,6 +55,8 @@ pub enum PickerSource {
     Outline,
     /// The code actions a language server offers at the cursor (`gra`).
     CodeActions,
+    /// The agent sessions (`:Agent sessions`).
+    AgentSessions,
 }
 
 impl PickerSource {
@@ -84,6 +86,7 @@ impl PickerSource {
             Self::Symbols => "symbols",
             Self::Outline => "outline",
             Self::CodeActions => "code actions",
+            Self::AgentSessions => "agent sessions",
         }
     }
 
@@ -117,6 +120,7 @@ impl PickerSource {
             Self::Symbols => "Workspace symbols",
             Self::Outline => "Symbols",
             Self::CodeActions => "Code actions",
+            Self::AgentSessions => "Agent sessions",
         }
     }
 }
@@ -161,6 +165,8 @@ pub enum PickTarget {
     },
     /// Runs entry `index` (from 0) of the editor's list of code actions.
     CodeAction(usize),
+    /// Shows agent session `n` in the agent pane.
+    AgentSession(u64),
 }
 
 impl PickTarget {

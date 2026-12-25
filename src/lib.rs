@@ -6,7 +6,7 @@
 //! |--------|-------|----------|
 //! | [`core`] | core | Pure, synchronous editor logic: text, editing engine, ex commands, options |
 //! | [`ui`] | ui | Terminal lifecycle, input decoding, rendering |
-//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`], [`picker`], [`lsp`], [`git`] | services | Environments (the local machine, SSH hosts, containers), file loading, configuration, the system clipboard, crash recovery, the fuzzy finder's matching, language servers, the `git` program |
+//! | [`env`](mod@env), [`files`], [`config`], [`clipboard`], [`persist`], [`picker`], [`lsp`], [`git`], [`acp`] | services | Environments (the local machine, SSH hosts, containers), file loading, configuration, the system clipboard, crash recovery, the fuzzy finder's matching, language servers, the `git` program, AI agents |
 //! | [`app`] | app | Startup, the event loop, effect dispatch, the environment registry and remote service, the askpass helper, shutdown |
 //!
 //! The core performs no I/O and never waits; the UI never talks to services; services never
@@ -16,6 +16,7 @@
 //!
 //! | Crate | Purpose |
 //! |-------|---------|
+//! | `agent-client-protocol-schema` | The types of the Agent Client Protocol, which vied's own JSON-RPC transport carries to AI agents (design §16.1, D14) |
 //! | `arboard` | The system clipboard (`"+` and `"*`) |
 //! | `blake3` | Content hashes in file fingerprints (design D37), names and checksums of recovery data, and the hash of an approved project configuration (design D29) |
 //! | `bytes` | Chunks of file data in environment streams |
@@ -45,6 +46,7 @@
 //! | `unicode-segmentation`, `unicode-width` | Grapheme clusters and display widths |
 //! | `zeroize` | Clears passwords and passphrases typed for `ssh` from memory once sent (design G23) |
 
+pub mod acp;
 pub mod app;
 pub mod clipboard;
 pub mod config;

@@ -428,6 +428,26 @@ impl Editor {
                     _ => return false,
                 }
             }
+            CommandId::Agent => {
+                // The action, then an agent's name for `new`, a session for `show`, a mode
+                // for `mode`, and `diagnostics` for `add`.
+                let before = self.command_line.get(..start).unwrap_or("");
+                let mut words = before.split_whitespace().skip(1);
+                match (words.next(), words.next()) {
+                    (None, _) => fixed(&super::agent::SUBCOMMANDS),
+                    (Some("new"), None) => fixed(&self.agents.config.names()),
+                    (Some("show"), None) => self
+                        .agents
+                        .sessions
+                        .iter()
+                        .map(|s| s.id.to_string())
+                        .filter(|id| id.starts_with(word))
+                        .collect(),
+                    (Some("mode"), None) => self.agent_mode_names(word),
+                    (Some("add"), None) => fixed(&["diagnostics"]),
+                    _ => return false,
+                }
+            }
             _ if spec.takes_file_name() => return self.complete_file(start, word, false, backward),
             _ => return false,
         };

@@ -132,6 +132,16 @@ impl Text {
         Self::default()
     }
 
+    /// Removes everything from byte `at` on.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TextError`] if `at` is past the end or not at a character boundary.
+    pub(crate) fn truncate(&mut self, at: ByteIdx) -> Result<(), TextError> {
+        let end = ByteIdx::new(self.len_bytes());
+        self.replace(at..end, "")
+    }
+
     /// Adds `text` at the end.
     pub(crate) fn push_str(&mut self, text: &str) {
         let end = self.rope.len_chars();

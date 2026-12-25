@@ -4,6 +4,7 @@
 //! no I/O, never waits, and reads time only through [`clock::Clock`], so it is deterministic
 //! and testable without a terminal. `tests/layering.rs` enforces these rules.
 
+pub mod agent;
 pub mod buffer;
 pub mod clock;
 pub mod diff;

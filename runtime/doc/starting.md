@@ -84,6 +84,7 @@ level = "info"
 | `[git]` | Whether vied uses Git, shows change signs, and shows the cursor line's blame; see [config-git](#) |
 | `[remote]` | When idle connections close and how often remote files are checked; see [config-remote](#) |
 | `[container]` | The container engine and the Dev Containers CLI; see [config-container](#) |
+| `[agents.<name>]` | The AI agents `:Agent` starts; see [config-agents](#) |
 | `[log] level` | The log level |
 
 #### `:Config edit` {#:Config} {#:Config-edit}

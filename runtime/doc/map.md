@@ -105,7 +105,8 @@ as typed, before mappings apply.
 `<Leader>` in a mapping stands for the key set by `leader` in the configuration, `\` by
 default. It is replaced when the mapping is made.
 
-vied has default mappings of its own, in Normal mode, which `:map` lists with the others:
+vied has default mappings of its own, in Normal mode except where the table says, which `:map`
+lists with the others:
 
 | Keys | Does |
 |------|------|
@@ -120,6 +121,9 @@ vied has default mappings of its own, in Normal mode, which `:map` lists with th
 | `<Leader>hr` | [`:Git hunk reset`](#:Git-hunk-reset) |
 | `<Leader>hb` | [`:Git blame`](#:Git-blame) |
 | `<Leader>hd` | [`:Git diff`](#:Git-diff) |
+| `<Leader>aa` | [`:Agent toggle`](#:Agent-toggle) |
+| `<Leader>an` | [`:Agent new`](#:Agent-new) |
+| `<Leader>ac` | [`:Agent add`](#:Agent-add); in Visual mode, of the selected lines |
 
 A mapping of the same keys takes the place of a default one, and `:mapclear` removes them
 too. `:Config reload` makes them again with the new leader, except for keys another mapping
@@ -160,6 +164,12 @@ The sections are `normal`, `visual` (Visual and Select), `select`, `operator`, `
 | `git.hunk_reset` | [`:Git hunk reset`](#:Git-hunk-reset) |
 | `git.blame` | [`:Git blame`](#:Git-blame) |
 | `git.diff` | [`:Git diff`](#:Git-diff) |
+| `agent.toggle` | [`:Agent toggle`](#:Agent-toggle) |
+| `agent.new` | [`:Agent new`](#:Agent-new) |
+| `agent.add` | [`:Agent add`](#:Agent-add), of the selected lines in Visual mode |
+| `agent.send` | [`:Agent send`](#:Agent-send) |
+| `agent.cancel` | [`:Agent cancel`](#:Agent-cancel) |
+| `agent.review` | [`:Agent review`](#:Agent-review) |
 
 An action is listed as `<Action:name>`. Each entry is checked on its own; a wrong one is
 reported with its file, line, and key, and the others still apply. `:Config reload` replaces

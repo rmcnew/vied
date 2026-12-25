@@ -86,6 +86,8 @@ pub struct Decoder {
     binary: bool,
     conversion_error: bool,
     failed: Option<DecodeError>,
+    /// The line breaks decoded so far.
+    breaks: usize,
 }
 
 impl Default for Decoder {
@@ -181,7 +183,15 @@ impl Decoder {
             binary: false,
             conversion_error: false,
             failed: None,
+            breaks: 0,
         }
+    }
+
+    /// The line breaks decoded so far: a reader that wants the first lines of a file can stop
+    /// once it has them. The bytes held back to choose the encoding are not counted yet.
+    #[must_use]
+    pub fn line_breaks(&self) -> usize {
+        self.breaks
     }
 
     /// Decodes the next chunk of the file.
@@ -407,6 +417,7 @@ impl Decoder {
 
     /// Records a line break, preceded by a CR or not.
     fn line_break(&mut self, cr: bool) {
+        self.breaks += 1;
         match (self.eol, cr) {
             (Eol::Undecided, true) => {
                 self.eol = Eol::Dos;
@@ -582,6 +593,29 @@ pub(crate) mod tests {
             assert_eq!(decoded.metadata.line_ending, *eol, "{input:?}");
             assert_eq!(decoded.metadata.end_of_line, *end, "{input:?}");
         }
+    }
+
+    #[test]
+    fn line_breaks_are_counted_as_they_are_decoded() {
+        let mut d = Decoder::new();
+        // The probe holds the first bytes back.
+        d.push(b"a\nb\n");
+        assert_eq!(d.line_breaks(), 0);
+        d.push(&b"x".repeat(PROBE_SIZE));
+        assert_eq!(d.line_breaks(), 2);
+        // A switch to ISO-8859-1, or to `unix` line endings, counts nothing again.
+        d.push(b"\xff\r\nc\n");
+        assert_eq!(d.line_breaks(), 4);
+        let mut utf16 = Decoder::new();
+        let mut bytes = vec![0xff, 0xfe];
+        for c in "one\ntwo\n"
+            .encode_utf16()
+            .chain("z".repeat(PROBE_SIZE).encode_utf16())
+        {
+            bytes.extend_from_slice(&c.to_le_bytes());
+        }
+        utf16.push(&bytes);
+        assert_eq!(utf16.line_breaks(), 2);
     }
 
     #[test]

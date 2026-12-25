@@ -185,6 +185,13 @@ pub async fn write_file(
             });
         }
     }
+    if request.create_dirs
+        && let Some(parent) = request.location.path.parent()
+    {
+        super::tree::create_dirs(env, &parent)
+            .await
+            .map_err(|detail| WriteFailure::Other { detail })?;
+    }
     let stream = tokio_stream_from(rx);
     let backup_dir = if !request.location.env.is_local() {
         // The local backup directory is out of a remote environment's reach: the copy goes
@@ -250,6 +257,7 @@ mod tests {
             },
             overwrite,
             skip_listed: false,
+            create_dirs: false,
         }
     }
 
@@ -291,6 +299,28 @@ mod tests {
         assert_eq!(written.bytes, 9);
         assert!(!written.created);
         assert_eq!(written.fingerprint, fingerprint(&env, &path).await);
+    }
+
+    #[tokio::test]
+    async fn a_write_makes_missing_directories_only_when_asked() {
+        // Review M8 H-3: an agent's new file in a new directory could not be written.
+        let mem = MemoryEnv::new();
+        let env = EnvHandle::new(Arc::new(mem.clone()));
+        mem.add_file(&EnvPath::new("/d/f.txt").expect("path"), "x\n");
+        let path = EnvPath::new("/d/new/deeper/g.txt").expect("path");
+        let plain = request(&path, "g", Overwrite::IfUnchanged(None));
+        let refused = write_file(&env, &plain, &config(), &CancellationToken::new()).await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(env.stat(&path.parent().expect("a parent")).await.is_err());
+        let asked = WriteRequest {
+            create_dirs: true,
+            ..plain
+        };
+        let written = write_file(&env, &asked, &config(), &CancellationToken::new())
+            .await
+            .expect("written");
+        assert!(written.created);
+        assert_eq!(env.read_to_end(&path, 100).await.expect("read"), b"g\n");
     }
 
     #[tokio::test]

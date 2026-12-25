@@ -1,0 +1,23 @@
+---
+source: src/ui/render.rs
+expression: screen(&editor)
+---
+fn main() {}                                              |## You (1)                               
+~                                                         |fix it                                   
+~                                                         |                                         
+~                                                         |## Agent                                 
+~                                                         |Done^[]0;pwned^G <202e>txt.exe<202c> ^[[3
+~                                                         |1mred                                    
+~                                                         |                                         
+~                                                         |▸ Edit ## You (9)^[[2J  [completed]      
+~                                                         |  @ /test/main.rs                        
+~                                                         | claude #1: ● working 12,1           Bot 
+~                                                         |                                         
+~                                                         |~                                        
+~                                                         |~                                        
+~                                                         |~                                        
+~                                                         |~                                        
+~                                                         |~                                        
+ main.rs            rust  utf-8[unix]  1,1            All   Prompt (<CR> sends)  1,0-1          All 
+                                                                                                    
+cursor: 59,10

@@ -342,6 +342,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         },
         color_depth: color_depth(&env),
         remote_poll: config.remote.poll_interval,
+        agents: config.agents,
     };
     let skip = skip_list(config.skip.as_deref(), &env).await;
     let service_config = files::ServiceConfig {
@@ -680,6 +681,11 @@ async fn run_editor(
         path,
         cancel.child_token(),
     );
+    let (acp_service, acp_task) = crate::acp::AcpService::start(
+        Arc::new(registry.clone()),
+        service_tx.clone(),
+        cancel.child_token(),
+    );
     let (search_worker, search_task) = search::SearchWorker::spawn(service_tx.clone());
     let (syntax_worker, syntax_task) = syntax::SyntaxWorker::spawn(service_tx.clone());
     let (diff_worker, diff_task) = diff::DiffWorker::spawn(service_tx.clone());
@@ -735,7 +741,8 @@ async fn run_editor(
         .with_git(git_service)
         .with_jobs(jobs)
         .with_background_jobs(background_jobs)
-        .with_lsp(lsp_service);
+        .with_lsp(lsp_service)
+        .with_acp(acp_service);
     if let Some(store) = state.clone() {
         dispatcher = dispatcher.with_state(store);
     }
@@ -806,6 +813,10 @@ async fn run_editor(
     // The LSP service stops its servers (`shutdown`, `exit`, then a kill) once cancelled.
     if tokio::time::timeout(LSP_SHUTDOWN, lsp_task).await.is_err() {
         tracing::warn!("the language servers did not stop in time");
+    }
+    // The ACP service kills its agents and their commands once cancelled.
+    if tokio::time::timeout(LSP_SHUTDOWN, acp_task).await.is_err() {
+        tracing::warn!("the agents did not stop in time");
     }
     stop_task("file service", file_service).await;
     stop_task("signals", signals).await;

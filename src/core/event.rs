@@ -159,6 +159,9 @@ pub struct WriteRequest {
     /// The file is on the persistence skip list, so a backup made for an in-place write goes
     /// to the runtime directory (G26).
     pub skip_listed: bool,
+    /// Make the directories the file is in that do not exist yet, as an agent's write of a
+    /// new file expects (review M8 H-3); `:w` leaves them to the user, as Vim does.
+    pub create_dirs: bool,
 }
 
 /// A file that was written.
@@ -437,6 +440,9 @@ pub enum ServiceMessage {
     Lsp(Box<crate::core::lsp::protocol::LspEvent>),
     /// News from the environment registry: connections, prompts, and containers (plan M7).
     Remote(Box<crate::core::remote::RemoteEvent>),
+    /// News from the ACP service: an agent started or stopped, a session update, a request,
+    /// or the end of a turn (design §16).
+    Agent(Box<crate::core::agent::protocol::AgentEvent>),
     /// The answer to [`Effect::FindProjectConfig`]: the project configuration found, if any.
     ProjectConfigFound(Option<Box<crate::core::trust::ProjectConfigFile>>),
     /// The answer to [`Effect::ReadApprovedConfig`]: the copy's text, or why it could not be
@@ -460,8 +466,9 @@ pub enum ServiceMessage {
 
 /// A shell command for the app to run (plan M2.10, design §7.6): `{shell} -c {command}`, or
 /// the shell alone. It is the one place where vied runs text through a shell, because the
-/// user wrote that text as shell code.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// user wrote that text as shell code. Its [`Debug`] output leaves out the values of
+/// `environment`, which may hold keys.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ShellJob {
     /// The job's id, which the answer repeats.
     pub id: u64,
@@ -475,6 +482,24 @@ pub struct ShellJob {
     pub command: Option<String>,
     /// How it is connected.
     pub mode: ShellMode,
+    /// Variables set for the command, in addition to vied's own environment: an agent's
+    /// `environment` while the user signs in to it (design §16.2).
+    pub environment: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for ShellJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.environment.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("ShellJob")
+            .field("id", &self.id)
+            .field("env", &self.env)
+            .field("cwd", &self.cwd)
+            .field("shell", &self.shell)
+            .field("command", &self.command)
+            .field("mode", &self.mode)
+            .field("environment", &names)
+            .finish()
+    }
 }
 
 /// How a shell command is connected.
@@ -753,6 +778,8 @@ pub struct ConfigUpdate {
     pub quickfix: crate::core::quickfix::format::QuickfixConfig,
     /// The language servers.
     pub lsp: crate::core::lsp::config::LspConfig,
+    /// The agents, for sessions started from now on (review M8 L-2).
+    pub agents: crate::core::agent::config::AgentsConfig,
     /// The errors found, as messages.
     pub errors: Vec<String>,
 }
@@ -994,6 +1021,8 @@ pub enum Effect {
     Lsp(Box<crate::core::lsp::protocol::LspCommand>),
     /// A command for the environment registry (plan M7).
     Remote(Box<crate::core::remote::RemoteCommand>),
+    /// A command for the ACP service (design §16).
+    Agent(Box<crate::core::agent::protocol::AgentCommand>),
     /// Shut down and exit.
     Exit(ExitStatus),
 }

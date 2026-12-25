@@ -78,8 +78,9 @@ on purpose, and the Vim features it does not have.
 - ['maxmapdepth'](#) may be 0, which stops every mapping that would be expanded.
 - vied has default mappings of its own, `<Leader>e` and `<Leader>E` for the file tree,
   `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker, and
-  `<Leader>hp`, `<Leader>hr`, `<Leader>hb`, and `<Leader>hd` for Git ([<Leader>](#)); Vim has
-  none with `<Leader>`.
+  `<Leader>hp`, `<Leader>hr`, `<Leader>hb`, and `<Leader>hd` for Git, and `<Leader>aa`,
+  `<Leader>an`, and `<Leader>ac` for the agent pane ([<Leader>](#)); Vim has none with
+  `<Leader>`.
 
 ## Windows {#diff-windows}
 

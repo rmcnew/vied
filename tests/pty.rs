@@ -202,6 +202,22 @@ impl Vied {
         .into())
     }
 
+    /// Waits until no row of the screen contains `needle`.
+    fn wait_for_gone(&self, needle: &str) -> Result<(), Box<dyn Error>> {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            if !self.screen().iter().any(|row| row.contains(needle)) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(format!(
+            "timed out waiting for {needle:?} to go; screen:\n{}",
+            self.screen().join("\n")
+        )
+        .into())
+    }
+
     fn type_keys(&mut self, keys: &str) -> Result<(), Box<dyn Error>> {
         self.writer.write_all(keys.as_bytes())?;
         self.writer.flush()?;
@@ -786,6 +802,122 @@ fn an_ssh_password_is_asked_on_the_command_line_and_reaches_ssh() -> Result<(), 
     assert!(!vied.output().contains("s3cret"));
     vied.type_keys(":qa!\r")?;
     assert_eq!(vied.wait_exit()?, 0);
+    Ok(())
+}
+
+/// A fake ACP agent in POSIX `sh` (plan M8.5). It answers `initialize` and `session/new`;
+/// given a prompt, it says so and asks to write `f.txt` in the session's directory; once vied
+/// answers, it runs a command that writes `g.txt` there, waits for it to exit, releases its
+/// terminal, and ends the turn. A message's own id is the first `"id"` before any nested
+/// object; the agent's requests count from 900.
+const FAKE_AGENT: &str = r#"#!/bin/sh
+prompt=
+root=
+term=
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/^{[^{]*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      root=$(printf '%s\n' "$line" | sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Rewriting f.txt"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":900,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"%s/f.txt","content":"changed by the agent\\n"}}\n' "$root" ;;
+    *'"result"'*)
+      case "$id" in
+        900)
+          printf '{"jsonrpc":"2.0","id":901,"method":"terminal/create","params":{"sessionId":"s1","command":"sh","args":["-c","echo made by a command > g.txt"],"cwd":"%s"}}\n' "$root" ;;
+        901)
+          term=$(printf '%s\n' "$line" | sed -n 's/.*"terminalId":"\([^"]*\)".*/\1/p')
+          printf '{"jsonrpc":"2.0","id":902,"method":"terminal/wait_for_exit","params":{"sessionId":"s1","terminalId":"%s"}}\n' "$term" ;;
+        902)
+          printf '{"jsonrpc":"2.0","id":903,"method":"terminal/release","params":{"sessionId":"s1","terminalId":"%s"}}\n' "$term" ;;
+        903)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt" ;;
+      esac ;;
+  esac
+done
+"#;
+
+/// Starts vied on `f.txt` with [`FAKE_AGENT`] as agent `fake`, sends a prompt, allows the
+/// agent's write and its command, and waits for the question at the end of the turn. Returns
+/// vied and the paths of `f.txt` and `g.txt`.
+fn run_agent_turn() -> Result<(Vied, std::path::PathBuf, std::path::PathBuf), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home_with_file("f.txt", "original\n")?;
+    let agent = home.path().join("fake-agent");
+    std::fs::write(&agent, FAKE_AGENT)?;
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755))?;
+    let config_dir = home.path().join("config/vied");
+    std::fs::create_dir_all(&config_dir)?;
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!(
+            "[agents.fake]\ncommand = {:?}\n",
+            agent.display().to_string()
+        ),
+    )?;
+    let file = home.path().join("f.txt");
+    let other = home.path().join("g.txt");
+    let mut vied = Vied::start(home, &["f.txt"], false)?;
+    vied.wait_for("original")?;
+    vied.type_keys(":Agent new fake\r")?;
+    vied.wait_for("fake #1: ready")?;
+    vied.type_keys("irewrite f.txt")?;
+    vied.wait_for("rewrite f.txt")?;
+    vied.type_keys("\x1b")?;
+    vied.wait_for_gone("-- INSERT --")?;
+    vied.type_keys("\r")?;
+    vied.wait_for("wants to write")?;
+    vied.wait_for("Rewriting f.txt")?;
+    // Nothing is written before the user allows it.
+    assert_eq!(std::fs::read_to_string(&file)?, "original\n");
+    vied.type_keys("a")?;
+    vied.wait_for("wants to run: sh -c")?;
+    assert_eq!(std::fs::read_to_string(&file)?, "changed by the agent\n");
+    assert!(!other.exists(), "the command waits for the user");
+    vied.type_keys("a")?;
+    vied.wait_for("changed 1 file(s) in turn 1")?;
+    assert_eq!(std::fs::read_to_string(&other)?, "made by a command\n");
+    Ok((vied, file, other))
+}
+
+#[test]
+fn an_agent_writes_a_file_once_allowed_and_the_change_is_accepted() -> Result<(), Box<dyn Error>> {
+    // The M8 exit criterion, end to end with a real agent process: a prompt is sent from the
+    // pane, the agent's write and command wait for the user's answers, the write reaches the
+    // file on disk, and the turn's changes are offered for review.
+    let (mut vied, file, other) = run_agent_turn()?;
+    vied.type_keys("a")?;
+    vied.wait_for("accepted turn 1")?;
+    vied.type_keys(":qa!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    assert_eq!(std::fs::read_to_string(&file)?, "changed by the agent\n");
+    assert_eq!(std::fs::read_to_string(&other)?, "made by a command\n");
+    Ok(())
+}
+
+#[test]
+fn rejecting_a_turn_restores_the_agents_write_and_keeps_its_commands_change()
+-> Result<(), Box<dyn Error>> {
+    // Design §16.5's limits: rejecting covers the writes made through ACP; the file the
+    // agent's command wrote keeps its change.
+    let (mut vied, file, other) = run_agent_turn()?;
+    vied.type_keys("r")?;
+    vied.wait_for("restored")?;
+    vied.wait_for("original")?;
+    assert_eq!(std::fs::read_to_string(&file)?, "original\n");
+    assert_eq!(std::fs::read_to_string(&other)?, "made by a command\n");
+    // The restore is one undo step in the file's buffer.
+    vied.type_keys(":wincmd h\r")?;
+    vied.type_keys("u")?;
+    vied.wait_for("changed by the agent")?;
+    vied.type_keys(":qa!\r")?;
+    assert_eq!(vied.wait_exit()?, 0);
+    assert_eq!(std::fs::read_to_string(&file)?, "original\n");
     Ok(())
 }
 

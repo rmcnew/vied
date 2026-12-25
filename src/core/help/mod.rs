@@ -56,6 +56,7 @@ const PAGES: &[(&str, &str)] = &[
     ("diff.md", include_str!("../../../runtime/doc/diff.md")),
     ("git.md", include_str!("../../../runtime/doc/git.md")),
     ("remote.md", include_str!("../../../runtime/doc/remote.md")),
+    ("agent.md", include_str!("../../../runtime/doc/agent.md")),
     (
         "options.md",
         include_str!("../../../runtime/doc/options.md"),

@@ -5,7 +5,7 @@
 //! header and body (design G28), so that no server can make vied allocate or keep more than
 //! the limit.
 
-mod confine;
+pub(crate) mod confine;
 pub mod jsonrpc;
 mod roots;
 mod service;
