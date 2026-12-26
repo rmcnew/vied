@@ -19,7 +19,7 @@ exclude = [
     "plans/",
     "proptest-regressions/",
 ]
-#documentation = "https://docs.rs/guru"  # uncomment after initial publishing to crates.io
+documentation = "https://docs.rs/guru"  # uncomment after initial publishing to crates.io
 rust-version = "1.97.1"
 
 [dependencies]
