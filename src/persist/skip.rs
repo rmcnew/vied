@@ -32,7 +32,7 @@ const TMPDIR: &str = "$TMPDIR";
 /// # Examples
 ///
 /// ```
-/// use vied::persist::SkipList;
+/// use guru::persist::SkipList;
 ///
 /// let skip = SkipList::new(&["/tmp/*", "$TMPDIR/*"], &[b"/var/folders/x/T/".as_slice()]);
 /// assert!(skip.is_skipped(b"/tmp/pass.abc/secret.txt"));

@@ -527,7 +527,7 @@ impl Editor {
             CommandId::Global | CommandId::Vglobal => self.ex_global(&call),
             CommandId::Normal => self.ex_normal(&call),
             CommandId::Help => self.ex_help(&call),
-            CommandId::Append => self.error("vied: :append is not supported"),
+            CommandId::Append => self.error("guru: :append is not supported"),
             CommandId::Bang => self.ex_bang(&call),
             CommandId::Shell => self.ex_shell(),
             CommandId::Suspend => self.suspend(),
@@ -722,7 +722,7 @@ impl Editor {
                 match shlex::try_quote(&file) {
                     Ok(quoted) => out.push_str(&quoted.replace('!', "\\!")),
                     Err(e) => {
-                        self.error(format!("vied: cannot quote \"{file}\" for the shell: {e}"));
+                        self.error(format!("guru: cannot quote \"{file}\" for the shell: {e}"));
                         return Err(());
                     }
                 }

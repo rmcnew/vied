@@ -1,4 +1,4 @@
-//! vied's directories (design §18).
+//! guru's directories (design §18).
 //!
 //! The XDG base directories are resolved from an injected environment lookup, not from the
 //! process environment directly, so that tests never need `std::env::set_var` (which is
@@ -33,12 +33,12 @@ where
     }
 }
 
-/// An error in finding vied's directories.
+/// An error in finding guru's directories.
 #[derive(Debug, thiserror::Error)]
 pub enum PathsError {
     /// `HOME` is not set to an absolute path.
     #[error(
-        "HOME is not set to an absolute path, so vied cannot find its configuration and state directories"
+        "HOME is not set to an absolute path, so guru cannot find its configuration and state directories"
     )]
     NoHome,
     /// A directory could not be created or made private.
@@ -52,16 +52,16 @@ pub enum PathsError {
     },
 }
 
-/// vied's directories.
+/// guru's directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dirs {
-    /// `$XDG_CONFIG_HOME/vied`.
+    /// `$XDG_CONFIG_HOME/guru`.
     pub config: PathBuf,
-    /// `$XDG_STATE_HOME/vied`.
+    /// `$XDG_STATE_HOME/guru`.
     pub state: PathBuf,
-    /// `$XDG_CACHE_HOME/vied`.
+    /// `$XDG_CACHE_HOME/guru`.
     pub cache: PathBuf,
-    /// `$XDG_RUNTIME_DIR/vied`, if the system has a runtime directory (macOS does not).
+    /// `$XDG_RUNTIME_DIR/guru`, if the system has a runtime directory (macOS does not).
     pub runtime: Option<PathBuf>,
 }
 
@@ -102,6 +102,12 @@ impl Dirs {
         self.state.join("recovery")
     }
 
+    /// Where undo files go (plan M9.1).
+    #[must_use]
+    pub fn undo_dir(&self) -> PathBuf {
+        self.state.join("undo")
+    }
+
     /// Where recovery data for skip-list paths goes (D38), if there is a runtime directory.
     #[must_use]
     pub fn runtime_recovery_dir(&self) -> Option<PathBuf> {
@@ -116,7 +122,7 @@ fn absolute_var(env: &dyn EnvLookup, name: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-/// Resolves vied's directories.
+/// Resolves guru's directories.
 ///
 /// # Errors
 ///
@@ -127,11 +133,11 @@ fn absolute_var(env: &dyn EnvLookup, name: &str) -> Option<PathBuf> {
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::ffi::OsString;
-/// use vied::app::paths::resolve;
+/// use guru::app::paths::resolve;
 ///
 /// let env = |name: &str| (name == "HOME").then(|| OsString::from("/home/alice"));
 /// let dirs = resolve(&env)?;
-/// assert_eq!(dirs.state.to_str(), Some("/home/alice/.local/state/vied"));
+/// assert_eq!(dirs.state.to_str(), Some("/home/alice/.local/state/guru"));
 /// assert_eq!(dirs.runtime, None);
 /// # Ok(())
 /// # }
@@ -141,14 +147,14 @@ pub fn resolve(env: &dyn EnvLookup) -> Result<Dirs, PathsError> {
     let base =
         |var: &str, default: &str| absolute_var(env, var).unwrap_or_else(|| home.join(default));
     Ok(Dirs {
-        config: base("XDG_CONFIG_HOME", ".config").join("vied"),
-        state: base("XDG_STATE_HOME", ".local/state").join("vied"),
-        cache: base("XDG_CACHE_HOME", ".cache").join("vied"),
-        runtime: absolute_var(env, "XDG_RUNTIME_DIR").map(|d| d.join("vied")),
+        config: base("XDG_CONFIG_HOME", ".config").join("guru"),
+        state: base("XDG_STATE_HOME", ".local/state").join("guru"),
+        cache: base("XDG_CACHE_HOME", ".cache").join("guru"),
+        runtime: absolute_var(env, "XDG_RUNTIME_DIR").map(|d| d.join("guru")),
     })
 }
 
-/// Why vied refuses to use a path for its private files.
+/// Why guru refuses to use a path for its private files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum UnsafePath {
     /// The path is a symbolic link, which could lead anywhere.
@@ -283,11 +289,11 @@ mod tests {
             _ => None,
         };
         let dirs = resolve(&env)?;
-        assert_eq!(dirs.config, PathBuf::from("/cfg/vied"));
-        assert_eq!(dirs.state, PathBuf::from("/h/.local/state/vied"));
-        assert_eq!(dirs.cache, PathBuf::from("/h/.cache/vied"));
-        assert_eq!(dirs.runtime, Some(PathBuf::from("/run/user/1000/vied")));
-        assert_eq!(dirs.config_file(), PathBuf::from("/cfg/vied/config.toml"));
+        assert_eq!(dirs.config, PathBuf::from("/cfg/guru"));
+        assert_eq!(dirs.state, PathBuf::from("/h/.local/state/guru"));
+        assert_eq!(dirs.cache, PathBuf::from("/h/.cache/guru"));
+        assert_eq!(dirs.runtime, Some(PathBuf::from("/run/user/1000/guru")));
+        assert_eq!(dirs.config_file(), PathBuf::from("/cfg/guru/config.toml"));
         Ok(())
     }
 
@@ -354,7 +360,7 @@ mod tests {
     fn private_files_are_0600_and_refuse_symbolic_links() -> io::Result<()> {
         use std::io::Write;
         let tmp = tempfile::tempdir()?;
-        let log = tmp.path().join("vied.log");
+        let log = tmp.path().join("guru.log");
         open_private_file(&log)?.write_all(b"one\n")?;
         assert_eq!(mode(&log)?, 0o600);
         open_private_file(&log)?.write_all(b"two\n")?;

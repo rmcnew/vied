@@ -1,0 +1,56 @@
+name: Fuzz
+
+# The fuzz targets (tests/fuzz.rs, plan M9.5) run with proptest's 256 cases in every build; this
+# job runs them with many more, and the editor-level targets that feed damaged undo and state
+# files through the whole editor. It needs no nightly toolchain or extra dependency (see
+# designs/security_review_2026-12-25.md §4).
+
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      # The parsers: release mode for speed. Failures are shrunk and printed; their seeds are
+      # written to proptest-regressions/, uploaded below.
+      - name: Fuzz the parsers
+        env:
+          PROPTEST_CASES: "50000"
+        run: cargo test --release --locked --all-features --test fuzz
+
+      # The editor with damaged undo and state files: debug mode, so that overflows and
+      # contract violations panic.
+      - name: Fuzz undo and state files through the editor
+        env:
+          PROPTEST_CASES: "5000"
+        run: >
+          cargo test --locked --all-features --lib --
+          a_tampered_undo_file_never_breaks_undo a_hostile_state_file_never_breaks_the_editor
+
+      - name: Keep the failing cases
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: proptest-regressions
+          path: |
+            proptest-regressions/
+            tests/*.txt
+          if-no-files-found: ignore

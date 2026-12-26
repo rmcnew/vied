@@ -43,8 +43,8 @@ pub enum FormatError {
     /// The snapshot's header is not valid.
     #[error("the snapshot's header is damaged")]
     Header,
-    /// A newer vied wrote the data.
-    #[error("it was written in format {0}, which this version of vied cannot read")]
+    /// A newer guru wrote the data.
+    #[error("it was written in format {0}, which this version of guru cannot read")]
     Version(u32),
     /// The snapshot is shorter or longer than its header says.
     #[error("the snapshot is incomplete")]
@@ -155,8 +155,8 @@ pub struct SnapshotInfo {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::{EnvPath, Location};
-/// use vied::persist::format::location_key;
+/// use guru::core::location::{EnvPath, Location};
+/// use guru::persist::format::location_key;
 ///
 /// let key = location_key(&Location::local(EnvPath::new("/home/a/notes.txt")?));
 /// assert_eq!(key.len(), 64);
@@ -212,7 +212,7 @@ pub fn write_snapshot(
 /// # Errors
 ///
 /// Returns [`FormatError::Header`] if the line is not a header, and [`FormatError::Version`]
-/// if a newer vied wrote it.
+/// if a newer guru wrote it.
 pub fn read_header(bytes: &[u8]) -> Result<SnapshotHeader, FormatError> {
     let end = bytes
         .iter()

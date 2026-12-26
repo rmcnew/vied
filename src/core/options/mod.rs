@@ -412,7 +412,7 @@ options! {
         description: "Copy indent from the current line when starting a new line." },
     AutoRead { name: "autoread", short: Some("ar"), kind: Bool, scope: GlobalBuffer,
         default: DefaultValue::Bool(true), rule: Rule::Any,
-        description: "Reload a file changed outside vied when the buffer is unmodified." },
+        description: "Reload a file changed outside guru when the buffer is unmodified." },
     Backspace { name: "backspace", short: Some("bs"), kind: StringList, scope: Global,
         default: DefaultValue::Str("indent,eol,start"),
         rule: Rule::Items(&["indent", "eol", "start", "nostop"]),
@@ -673,7 +673,7 @@ impl OptionId {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::options::OptionId;
+    /// use guru::core::options::OptionId;
     ///
     /// assert_eq!(OptionId::from_name("ts"), Some(OptionId::TabStop));
     /// assert_eq!(OptionId::from_name("tabstop"), Some(OptionId::TabStop));
@@ -741,7 +741,7 @@ pub struct OptionChange {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::options::{OptionContext, OptionId, OptionStore, OptionValue};
+/// use guru::core::options::{OptionContext, OptionId, OptionStore, OptionValue};
 ///
 /// let mut store = OptionStore::default();
 /// assert_eq!(store.number(OptionId::TabStop, OptionContext::default()), 8);

@@ -257,10 +257,10 @@ impl<'a> Walker<'a> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::edit::motion::{MotionContext, WhichWrap, apply};
-/// use vied::core::edit::word::Keywords;
-/// use vied::core::edit::Motion;
-/// use vied::core::text::{ByteCol, LineIdx, Position, Text};
+/// use guru::core::edit::motion::{MotionContext, WhichWrap, apply};
+/// use guru::core::edit::word::Keywords;
+/// use guru::core::edit::Motion;
+/// use guru::core::text::{ByteCol, LineIdx, Position, Text};
 ///
 /// let text = Text::from("one two");
 /// let keywords = Keywords::default();

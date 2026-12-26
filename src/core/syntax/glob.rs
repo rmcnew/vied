@@ -11,7 +11,7 @@
 /// # Examples
 ///
 /// ```
-/// use vied::core::syntax::glob_matches;
+/// use guru::core::syntax::glob_matches;
 ///
 /// assert!(glob_matches("Dockerfile.*", "/src/app/Dockerfile.dev"));
 /// assert!(glob_matches("*/.git/config", "/home/me/project/.git/config"));

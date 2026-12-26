@@ -1,4 +1,4 @@
-//! What vied sets in the terminal besides the cells of the screen (design §8.5, G25): the
+//! What guru sets in the terminal besides the cells of the screen (design §8.5, G25): the
 //! window title ('title'), the cursor's shape in each mode, mouse reporting ('mouse'), and the
 //! keyboard protocol that tells `<C-i>` from `<Tab>`.
 //!
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::core::editor::{CursorShape, Editor};
 
 /// Set while the keyboard flags are pushed, so that the panic hook pops them only then: a
-/// pop with nothing pushed would reset flags that the program which started vied set.
+/// pop with nothing pushed would reset flags that the program which started guru set.
 static KEYBOARD_PUSHED: AtomicBool = AtomicBool::new(false);
 
 /// Pushes the window title onto the terminal's title stack (xterm's `XTWINOPS` 22).
@@ -32,10 +32,10 @@ const KEYBOARD_OFF: &str = "\x1b[<1u";
 /// Gives the cursor the terminal's default shape (`DECSCUSR` 0).
 const DEFAULT_CURSOR: &str = "\x1b[0 q";
 
-/// What vied has set in the terminal.
+/// What guru has set in the terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Chrome {
-    /// The title written last; `None` when vied has set none.
+    /// The title written last; `None` when guru has set none.
     title: Option<String>,
     /// The terminal's own title was pushed onto its stack.
     title_pushed: bool,
@@ -55,9 +55,9 @@ impl Chrome {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
-    /// use vied::ui::chrome::Chrome;
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
+    /// use guru::ui::chrome::Chrome;
     ///
     /// let editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// let mut chrome = Chrome::default();
@@ -110,13 +110,13 @@ impl Chrome {
         out
     }
 
-    /// The sequences that give the terminal back as vied found it, before another program
-    /// uses it or vied exits; the next [`Chrome::update`] sets everything again.
+    /// The sequences that give the terminal back as guru found it, before another program
+    /// uses it or guru exits; the next [`Chrome::update`] sets everything again.
     ///
     /// # Examples
     ///
     /// ```
-    /// use vied::ui::chrome::Chrome;
+    /// use guru::ui::chrome::Chrome;
     ///
     /// // Nothing was set, so nothing is undone.
     /// assert_eq!(Chrome::default().release(), "");
@@ -204,7 +204,7 @@ mod tests {
         keys(&mut editor, ":set title<CR>");
         assert_eq!(
             chrome.update(&editor),
-            format!("{PUSH_TITLE}\x1b]2;[No Name] - vied\x07")
+            format!("{PUSH_TITLE}\x1b]2;[No Name] - guru\x07")
         );
         keys(&mut editor, ":set notitle<CR>");
         assert_eq!(chrome.update(&editor), POP_TITLE);

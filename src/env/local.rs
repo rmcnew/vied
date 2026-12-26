@@ -18,7 +18,7 @@ use super::{
 /// Size of the chunks a local file is read in.
 const READ_CHUNK: usize = 64 * 1024;
 
-/// The machine vied runs on: files through `tokio::fs`, processes through
+/// The machine guru runs on: files through `tokio::fs`, processes through
 /// `tokio::process::Command`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalEnv;
@@ -336,8 +336,8 @@ mod tests {
         use tokio::io::AsyncReadExt as _;
         let spec = CommandSpec::new("/usr/bin/env")
             .env_remove("PATH")
-            .env_remove("VIED_TEST_ADDED")
-            .env("VIED_TEST_ADDED", "yes")
+            .env_remove("GURU_TEST_ADDED")
+            .env("GURU_TEST_ADDED", "yes")
             .stdout(StdioSpec::Piped);
         let mut child = LocalEnv::new().spawn(&spec).await.expect("env runs");
         let mut out = Vec::new();
@@ -350,6 +350,6 @@ mod tests {
         assert!(child.wait().await.expect("exits").success());
         let out = String::from_utf8_lossy(&out);
         assert!(!out.lines().any(|l| l.starts_with("PATH=")), "{out}");
-        assert!(out.lines().any(|l| l == "VIED_TEST_ADDED=yes"), "{out}");
+        assert!(out.lines().any(|l| l == "GURU_TEST_ADDED=yes"), "{out}");
     }
 }

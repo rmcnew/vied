@@ -5,7 +5,7 @@
 //! of agents' terminals, reads files that no buffer holds, and resolves every path an agent
 //! sends to say where it lies (design G20). The core decides everything the user sees or
 //! allows: it keeps the transcript, asks for permission, serves buffer text, applies and
-//! saves writes, and reviews turns. These types are vied's own, so that the protocol's types
+//! saves writes, and reviews turns. These types are guru's own, so that the protocol's types
 //! stay in the service (design §26).
 //!
 //! Messages carry conversation text and file contents, which are never logged (design §21):
@@ -21,7 +21,7 @@ use crate::core::location::{EnvId, EnvPath};
 
 pub use crate::core::lsp::protocol::RequestId;
 
-/// One agent session of vied's: one agent process and the ACP session in it. Numbered from 1,
+/// One agent session of guru's: one agent process and the ACP session in it. Numbered from 1,
 /// as `:Agent sessions` shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionId(pub u64);
@@ -165,7 +165,7 @@ fn shown_word(word: &str) -> String {
 /// # Examples
 ///
 /// ```
-/// use vied::core::agent::protocol::select_lines;
+/// use guru::core::agent::protocol::select_lines;
 ///
 /// assert_eq!(select_lines("a\nb\nc\n", Some(2), Some(1)), "b\n");
 /// assert_eq!(select_lines("a\nb", Some(2), None), "b");
@@ -621,7 +621,7 @@ pub enum Place {
     Inside,
     /// Outside the project root; no permission covers it.
     Outside,
-    /// In `.git/`, `.vied/`, or `.devcontainer/` of the project, whose files can run code;
+    /// In `.git/`, `.guru/`, or `.devcontainer/` of the project, whose files can run code;
     /// no permission covers it.
     Protected(String),
 }

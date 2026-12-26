@@ -65,7 +65,7 @@ const WRITE_QUEUE: usize = 512;
 /// in a browser.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// How long agents and commands have to exit when vied stops.
+/// How long agents and commands have to exit when guru stops.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How much of a process's output one read takes.
@@ -77,7 +77,7 @@ const STDERR_SHOWN: usize = 2048;
 /// The JSON-RPC error code of ACP for "authentication required".
 const AUTH_REQUIRED: i64 = -32000;
 
-/// The JSON-RPC error code of an internal error, for requests vied could not carry out.
+/// The JSON-RPC error code of an internal error, for requests guru could not carry out.
 const INTERNAL_ERROR: i64 = -32603;
 
 /// The handle the dispatcher sends commands through.
@@ -943,7 +943,7 @@ impl Manager {
                 let request = acp::InitializeRequest::new(ProtocolVersion::V1)
                     .client_capabilities(capabilities)
                     .client_info(
-                        acp::Implementation::new("vied", env!("CARGO_PKG_VERSION")).title("vied"),
+                        acp::Implementation::new("guru", env!("CARGO_PKG_VERSION")).title("guru"),
                     );
                 match self.request(session, "initialize", to_value(&request), timeout) {
                     Some(id) => {
@@ -1289,7 +1289,7 @@ impl Manager {
                 };
                 if response.protocol_version != ProtocolVersion::V1 {
                     let error = format!(
-                        "the agent speaks ACP version {}; vied speaks version 1",
+                        "the agent speaks ACP version {}; guru speaks version 1",
                         response.protocol_version.as_u16()
                     );
                     self.fail_start(session, &error).await;
@@ -1633,7 +1633,7 @@ impl Manager {
             _ => {
                 return Err(error(
                     METHOD_NOT_FOUND,
-                    format!("vied does not support {method}"),
+                    format!("guru does not support {method}"),
                 ));
             }
         }

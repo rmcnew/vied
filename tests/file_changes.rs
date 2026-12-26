@@ -10,21 +10,21 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
+use guru::app::registry::EnvRegistry;
+use guru::core::buffer::Buffer;
+use guru::core::clock::ManualClock;
+use guru::core::editor::{Editor, EditorConfig};
+use guru::core::event::{Effect, Event, ServiceMessage, TerminalEvent};
+use guru::core::keymap::{NotationContext, parse_keys};
+use guru::core::location::{EnvPath, Location};
+use guru::core::options::{OptionId, OptionStore, OptionValue};
+use guru::env::{EnvHandle, RemoveKind};
+use guru::files::{FileRequest, ServiceConfig, check_file, run_service};
+use guru::persist::SkipList;
+use guru::picker::{PickerOptions, PickerRequest};
+use guru::testing::{MemoryEnv, ScriptedProcess};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vied::app::registry::EnvRegistry;
-use vied::core::buffer::Buffer;
-use vied::core::clock::ManualClock;
-use vied::core::editor::{Editor, EditorConfig};
-use vied::core::event::{Effect, Event, ServiceMessage, TerminalEvent};
-use vied::core::keymap::{NotationContext, parse_keys};
-use vied::core::location::{EnvPath, Location};
-use vied::core::options::{OptionId, OptionStore, OptionValue};
-use vied::env::{EnvHandle, RemoveKind};
-use vied::files::{FileRequest, ServiceConfig, check_file, run_service};
-use vied::persist::SkipList;
-use vied::picker::{PickerOptions, PickerRequest};
-use vied::testing::{MemoryEnv, ScriptedProcess};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -69,7 +69,7 @@ impl Harness {
             walk_local: false,
             threads: 1,
         };
-        let (picker, _thread) = vied::picker::spawn(
+        let (picker, _thread) = guru::picker::spawn(
             Arc::new(EnvRegistry::new(env.clone())),
             tokio::runtime::Handle::current(),
             picker_tx,
@@ -556,8 +556,8 @@ async fn a_buffer_renamed_with_file_is_classified_and_journaled() -> TestResult 
 #[derive(Debug)]
 struct NoEnvironments;
 
-impl vied::env::EnvResolver for NoEnvironments {
-    fn resolve(&self, _id: vied::core::location::EnvId) -> Option<EnvHandle> {
+impl guru::env::EnvResolver for NoEnvironments {
+    fn resolve(&self, _id: guru::core::location::EnvId) -> Option<EnvHandle> {
         None
     }
 }
@@ -852,7 +852,7 @@ async fn live_grep_goes_to_the_line_picked() -> TestResult {
         &EnvPath::new("/project/src/lib.rs")?,
         "one\ntwo\nlet needle = 1;\n",
     );
-    let [(rg, _), _] = vied::picker::grep_commands("needle");
+    let [(rg, _), _] = guru::picker::grep_commands("needle");
     let args: Vec<String> = rg
         .arguments()
         .iter()

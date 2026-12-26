@@ -568,7 +568,15 @@ impl Editor {
     fn leave_window(&mut self) {
         self.settle_window();
         let cursor = self.window.cursor();
-        if let Some(buf) = self.buffers.get_mut(self.window.buffer()) {
+        // A cursor in a file not read yet says nothing about where to go back to; kept, it
+        // would stop the file's last position from being restored (`-p` leaves each tab
+        // page's window before its file is read, review M9 M-4).
+        if let Some(buf) = self.buffers.get_mut(self.window.buffer())
+            && !matches!(
+                buf.load_state(),
+                LoadState::Loading { .. } | LoadState::NotLoaded
+            )
+        {
             buf.set_last_cursor(cursor);
         }
     }

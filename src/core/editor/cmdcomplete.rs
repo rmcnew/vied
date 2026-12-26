@@ -137,7 +137,7 @@ pub(super) struct ListingWait {
     target: ListingTarget,
 }
 
-/// The characters escaped in a file name put on the command line: those that vied's
+/// The characters escaped in a file name put on the command line: those that guru's
 /// commands give a meaning (Vim's `vim_strsave_fnameescape()`).
 const FILE_ESCAPED: &[char] = &[' ', '\t', '\\', '%', '#', '|', '"'];
 
@@ -172,7 +172,7 @@ fn theme_names(word: &str, files: &[ListedEntry]) -> Vec<String> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::editor::fnameescape;
+/// use guru::core::editor::fnameescape;
 ///
 /// assert_eq!(fnameescape("ssh://h/~/a b%"), "ssh://h/~/a\\ b\\%");
 /// ```
@@ -208,6 +208,33 @@ fn unescape_file_name(word: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// The subcommands of guru's own commands, as completion offers them and the help documents
+/// them: each has the tag `:{Command}-{subcommand}` (`:help :Lsp-info`), and `:Git hunk`'s
+/// have `:Git-hunk-{subcommand}`. `:Pick`'s are the picker's sources.
+pub(super) const SUBCOMMANDS: &[(&str, &[&str])] = &[
+    ("Agent", &super::agent::SUBCOMMANDS),
+    ("Config", &["edit", "reload"]),
+    ("Container", &["attach", "up"]),
+    ("Git", &["hunk", "blame", "diff"]),
+    ("Git hunk", &["preview", "reset"]),
+    ("Job", &["list", "stop", "view"]),
+    (
+        "Lsp",
+        &["info", "restart", "stop", "log", "diagnostics", "format"],
+    ),
+    ("Remote", &["list", "ssh", "reconnect", "disconnect"]),
+    ("Tree", &["toggle", "reveal"]),
+    ("Trust", &["show", "revoke"]),
+];
+
+/// The subcommands of `command` in [`SUBCOMMANDS`].
+fn subcommands(command: &str) -> &'static [&'static str] {
+    SUBCOMMANDS
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map_or(&[], |(_, subs)| subs)
 }
 
 impl Editor {
@@ -330,14 +357,14 @@ impl Editor {
             | CommandId::Bwipeout
             | CommandId::DiffGet
             | CommandId::DiffPut => self.buffer_names(word),
-            CommandId::Config => fixed(&["edit", "reload"]),
-            CommandId::Tree => fixed(&["toggle", "reveal"]),
+            CommandId::Config => fixed(subcommands("Config")),
+            CommandId::Tree => fixed(subcommands("Tree")),
             CommandId::Lsp => {
                 // The action, then for `restart`, `stop`, and `log` the servers' names.
                 let before = self.command_line.get(..start).unwrap_or("");
                 let mut words = before.split_whitespace().skip(1);
                 match words.next() {
-                    None => fixed(&["info", "restart", "stop", "log", "diagnostics", "format"]),
+                    None => fixed(subcommands("Lsp")),
                     Some("restart" | "stop" | "log") => {
                         let mut names: Vec<String> = self
                             .lsp
@@ -357,8 +384,8 @@ impl Editor {
                 let before = self.command_line.get(..start).unwrap_or("");
                 let mut words = before.split_whitespace().skip(1);
                 match words.next() {
-                    None => fixed(&["hunk", "blame", "diff"]),
-                    Some("hunk") if words.next().is_none() => fixed(&["preview", "reset"]),
+                    None => fixed(subcommands("Git")),
+                    Some("hunk") if words.next().is_none() => fixed(subcommands("Git hunk")),
                     Some(_) => return false,
                 }
             }
@@ -367,14 +394,14 @@ impl Editor {
                 if before.split_whitespace().count() > 1 {
                     return self.complete_file(start, word, true, backward);
                 }
-                fixed(&["show", "revoke"])
+                fixed(subcommands("Trust"))
             }
             CommandId::Job => {
                 // The action, then for `stop` the running jobs and for `view` every job.
                 let before = self.command_line.get(..start).unwrap_or("");
                 let mut words = before.split_whitespace().skip(1);
                 match (words.next(), words.next()) {
-                    (None, _) => fixed(&["list", "stop", "view"]),
+                    (None, _) => fixed(subcommands("Job")),
                     (Some(action @ ("stop" | "view")), None) => self
                         .jobs
                         .iter()
@@ -405,7 +432,7 @@ impl Editor {
                 let before = self.command_line.get(..start).unwrap_or("");
                 let mut words = before.split_whitespace().skip(1);
                 match (words.next(), words.next()) {
-                    (None, _) => fixed(&["list", "ssh", "reconnect", "disconnect"]),
+                    (None, _) => fixed(subcommands("Remote")),
                     (Some("ssh"), None) => {
                         let hosts: Vec<&str> =
                             self.remote.hosts().iter().map(String::as_str).collect();
@@ -423,7 +450,7 @@ impl Editor {
                 let before = self.command_line.get(..start).unwrap_or("");
                 let mut words = before.split_whitespace().skip(1);
                 match (words.next(), words.next()) {
-                    (None, _) => fixed(&["attach", "up"]),
+                    (None, _) => fixed(subcommands("Container")),
                     (Some("up"), None) => return self.complete_file(start, word, false, backward),
                     _ => return false,
                 }
@@ -434,7 +461,7 @@ impl Editor {
                 let before = self.command_line.get(..start).unwrap_or("");
                 let mut words = before.split_whitespace().skip(1);
                 match (words.next(), words.next()) {
-                    (None, _) => fixed(&super::agent::SUBCOMMANDS),
+                    (None, _) => fixed(subcommands("Agent")),
                     (Some("new"), None) => fixed(&self.agents.config.names()),
                     (Some("show"), None) => self
                         .agents
@@ -782,6 +809,34 @@ mod tests {
 
     fn keys(editor: &mut Editor, notation: &str) -> Vec<Effect> {
         crate::core::editor::tests::keys(editor, notation)
+    }
+
+    #[test]
+    fn every_guru_subcommand_has_a_help_tag() {
+        // Plan M9.3: the help coverage test extended to guru's commands.
+        let help = crate::core::help::HelpIndex::new();
+        let mut tags: Vec<String> = SUBCOMMANDS
+            .iter()
+            .flat_map(|(command, subs)| {
+                let prefix = command.replace(' ', "-");
+                subs.iter()
+                    // `:Git hunk` is documented by its own subcommands.
+                    .filter(move |sub| !(*command == "Git" && **sub == "hunk"))
+                    .map(move |sub| format!(":{prefix}-{sub}"))
+            })
+            .collect();
+        tags.extend(
+            PickerSource::ALL
+                .iter()
+                .map(|source| format!(":Pick-{}", source.name())),
+        );
+        let missing: Vec<&String> = tags.iter().filter(|t| help.tag(t).is_none()).collect();
+        assert!(missing.is_empty(), "subcommands without help: {missing:?}");
+        // Each command of the table is one of guru's commands.
+        for (command, _) in SUBCOMMANDS {
+            let name = command.split(' ').next().unwrap_or_default();
+            assert!(help.tag(&format!(":{name}")).is_some(), ":{name}");
+        }
     }
 
     fn menu(editor: &Editor) -> Option<(Vec<String>, Option<usize>)> {

@@ -4,14 +4,14 @@
 //! corrupt data after a violated precondition repeats the check, calls [`report`], and returns
 //! an error or clamps. In debug and test builds the contract panics before the check is reached.
 
-/// Logs a violated precondition at error level, under the `vied::contract` target.
+/// Logs a violated precondition at error level, under the `guru::contract` target.
 ///
 /// `function` names the function and `condition` is the contract's message.
 ///
 /// # Examples
 ///
 /// ```
-/// use vied::core::violation;
+/// use guru::core::violation;
 ///
 /// fn halve(count: usize) -> usize {
 ///     // A contract says `count > 0`; in a release build the body checks again.
@@ -24,5 +24,5 @@
 /// assert_eq!(halve(0), 0);
 /// ```
 pub fn report(function: &'static str, condition: &'static str) {
-    tracing::error!(target: "vied::contract", function, condition, "contract violation");
+    tracing::error!(target: "guru::contract", function, condition, "contract violation");
 }

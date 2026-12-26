@@ -40,9 +40,9 @@ pub struct ProcessIo {
     pub args: Vec<String>,
     /// Its working directory.
     pub cwd: Option<EnvPath>,
-    /// What vied writes to it.
+    /// What guru writes to it.
     pub stdin: tokio::io::DuplexStream,
-    /// What it writes to vied.
+    /// What it writes to guru.
     pub stdout: tokio::io::DuplexStream,
     /// Its standard error.
     pub stderr: tokio::io::DuplexStream,
@@ -592,7 +592,7 @@ impl MemoryEnv {
                     sep,
                     b".",
                     &name,
-                    format!(".vied-{n}.tmp").as_bytes(),
+                    format!(".guru-{n}.tmp").as_bytes(),
                 ]
                 .concat()
             };
@@ -774,7 +774,7 @@ impl Environment for MemoryEnv {
                 Some(Node::Symlink(_)) | None => return Err(not_found(EnvOp::Read, path)),
             };
             *state.reads.entry(key.clone()).or_insert(0) += 1;
-            // Simulate a writer that changes the file while vied reads it.
+            // Simulate a writer that changes the file while guru reads it.
             let change = match state.change_on_read.get_mut(&key) {
                 Some(remaining) if *remaining > 0 => {
                     *remaining -= 1;

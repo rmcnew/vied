@@ -51,8 +51,8 @@ impl Gutter {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::editor::Gutter;
-    /// use vied::core::text::LineIdx;
+    /// use guru::core::editor::Gutter;
+    /// use guru::core::text::LineIdx;
     ///
     /// let gutter = Gutter { numbers: 4, absolute: true, relative: true, ..Gutter::default() };
     /// assert_eq!(gutter.label(LineIdx::new(9), LineIdx::new(9)).as_deref(), Some("10  "));
@@ -106,7 +106,7 @@ impl ListChars {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::editor::ListChars;
+    /// use guru::core::editor::ListChars;
     ///
     /// let chars = ListChars::parse(&["tab:>-".to_string(), "trail:~".to_string()]);
     /// assert_eq!(chars.tab, Some(('>', '-', None)));
@@ -232,7 +232,12 @@ impl Editor {
             return false;
         };
         ('a'..='z').any(|letter| buf.marks().get(letter).is_some())
-            || self.file_marks.iter().flatten().any(|(b, _)| *b == buffer)
+            || self
+                .file_marks
+                .iter()
+                .take(26)
+                .flatten()
+                .any(|(b, _)| *b == buffer)
             || self.diagnostics(buffer).is_some()
             || self.has_git_signs(buffer)
     }
@@ -441,11 +446,11 @@ impl Editor {
                 };
                 let dir = self.shorten_home(&dir);
                 let modified = if buffer.is_modified() { " +" } else { "" };
-                format!("{name}{modified} ({dir}) - vied")
+                format!("{name}{modified} ({dir}) - guru")
             }
             None => {
                 let modified = if buffer.is_modified() { " +" } else { "" };
-                format!("{}{modified} - vied", buffer.display_name())
+                format!("{}{modified} - guru", buffer.display_name())
             }
         };
         // Control characters (C0, DEL, C1) would let a file name write escape sequences to
@@ -927,14 +932,14 @@ mod tests {
         let (mut editor, _) = editor_with_config("text", config);
         assert_eq!(editor.title(), None);
         keys(&mut editor, ":set title<CR>");
-        assert_eq!(editor.title().as_deref(), Some("file.txt (~) - vied"));
+        assert_eq!(editor.title().as_deref(), Some("file.txt (~) - guru"));
         keys(&mut editor, "x");
-        assert_eq!(editor.title().as_deref(), Some("file.txt + (~) - vied"));
+        assert_eq!(editor.title().as_deref(), Some("file.txt + (~) - guru"));
         // Cut in the middle to 'titlelen' percent of the columns.
         keys(&mut editor, ":set titlelen=20<CR>");
-        assert_eq!(editor.title().as_deref(), Some("file.t... - vied"));
+        assert_eq!(editor.title().as_deref(), Some("file.t... - guru"));
         keys(&mut editor, ":set titlelen=0<CR>");
-        assert_eq!(editor.title().as_deref(), Some("file.txt + (~) - vied"));
+        assert_eq!(editor.title().as_deref(), Some("file.txt + (~) - guru"));
     }
 
     #[test]
@@ -974,7 +979,7 @@ mod tests {
         let path = EnvPath::new(name).expect("absolute path");
         let _ = editor.open(vec![Location::local(path)]);
         let title = editor.title().expect("'title' is on");
-        assert_eq!(title, "invoicetxt.sh (/tmp) - vied");
+        assert_eq!(title, "invoicetxt.sh (/tmp) - guru");
     }
 
     #[test]

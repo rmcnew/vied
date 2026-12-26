@@ -1,13 +1,13 @@
 # Syntax highlighting and themes {#syntax} {#syntax.md} {#syntax.txt}
 
-vied highlights the text of a buffer with a tree-sitter grammar chosen by the buffer's file
+guru highlights the text of a buffer with a tree-sitter grammar chosen by the buffer's file
 type, and draws everything on the screen in the colors of a theme. Highlighting never makes
 typing wait: files are parsed in the background, and while a parse or a highlight is not
 ready, the lines show as they were before the last change, or as plain text.
 
 ## File types {#filetype} {#filetypes} {#filetype-detect}
 
-When a file is read, or a buffer gets a file name by `:w {file}` or `:saveas`, vied sets
+When a file is read, or a buffer gets a file name by `:w {file}` or `:saveas`, guru sets
 ['filetype'](#) from the first rule that matches, from the strongest:
 
 1. a value set with `:set filetype=` (or `:setlocal`), which is never replaced;
@@ -60,12 +60,12 @@ The built-in languages, by the 'filetype' name, with the other names they are kn
 | `typescriptreact` | `tsx` | `*.tsx` |
 | `yaml` | `yml` | `*.yaml`, `*.yml`, `.clang-format` |
 
-`:set filetype=` takes any of these names. A name vied has no grammar for is kept, and the
+`:set filetype=` takes any of these names. A name guru has no grammar for is kept, and the
 buffer shows as plain text.
 
 ### Languages in the configuration {#config-languages} {#languages}
 
-A `[languages.<name>]` table of the [configuration file](#vied-config) adds a language, or
+A `[languages.<name>]` table of the [configuration file](#guru-config) adds a language, or
 changes a built-in one when `<name>` is one of its names. Every field may be left out.
 
 ```toml
@@ -84,15 +84,17 @@ patterns = ["*/scripts/*"]
 
 | Field | Contents |
 |-------|----------|
-| `grammar` | The grammar that parses it: `bash`, `c`, `containerfile`, `cpp`, `css`, `diff`, `gitcommit`, `go`, `html`, `java`, `javascript`, `json`, `lua`, `make`, `markdown`, `python`, `rust`, `toml`, `tsx`, `typescript`, or `yaml` |
-| `file_names` | File names that have the language |
-| `patterns` | Patterns, as above, of paths or names that have it |
-| `extensions` | Extensions without the dot |
-| `shebangs` | Programs that, on a `#!` first line, mean the language |
-| `line_comment` | The line comment, which makes 'commentstring' `{line_comment} %s` |
-| `block_comment` | The start and end of a block comment, used for 'commentstring' when there is no line comment |
-| `shiftwidth`, `tabstop`, `softtabstop`, `expandtab`, `textwidth` | Values the options get in the language's buffers |
-| `injections` | Which languages the grammar's injections may start: `true` for any, `false` for none, or a list of names |
+| `grammar` {#config-languages.grammar} | The grammar that parses it: `bash`, `c`, `containerfile`, `cpp`, `css`, `diff`, `gitcommit`, `go`, `html`, `java`, `javascript`, `json`, `lua`, `make`, `markdown`, `python`, `rust`, `toml`, `tsx`, `typescript`, or `yaml` |
+| `file_names` {#config-languages.file_names} | File names that have the language |
+| `patterns` {#config-languages.patterns} | Patterns, as above, of paths or names that have it |
+| `extensions` {#config-languages.extensions} | Extensions without the dot |
+| `shebangs` {#config-languages.shebangs} | Programs that, on a `#!` first line, mean the language |
+| `line_comment` {#config-languages.line_comment} | The line comment, which makes 'commentstring' `{line_comment} %s` |
+| `block_comment` {#config-languages.block_comment} | The start and end of a block comment, used for 'commentstring' when there is no line comment |
+| `shiftwidth`, `tabstop`, `softtabstop`, `expandtab`, `textwidth` {#config-languages.shiftwidth} {#config-languages.tabstop} {#config-languages.softtabstop} {#config-languages.expandtab} {#config-languages.textwidth} | Values the options get in the language's buffers |
+| `injections` {#config-languages.injections} | Which languages the grammar's injections may start: `true` for any, `false` for none, or a list of names |
+| `language_servers` {#config-languages.language_servers} | The language servers of its buffers, in order; see [lsp-servers](#) |
+| `format_on_save` {#config-languages.format_on_save} | Format a buffer with its language server before `:w` writes it (default `false`); see [lsp-format](#) |
 
 ### Languages inside others {#syntax-injections}
 
@@ -108,9 +110,9 @@ large, when a line is too long, or when parsing takes too long. These limits com
 
 | Key | Contents |
 |-----|----------|
-| `max_file_size_mib` | Files larger than this many MiB show as plain text (default 10) |
-| `max_line_length` | Files with a line longer than this many bytes show as plain text (default 20000) |
-| `parse_timeout_ms` | A parse that takes longer stops, and the file shows as plain text (default 10000) |
+| `max_file_size_mib` {#config-syntax.max_file_size_mib} | Files larger than this many MiB show as plain text (default 10) |
+| `max_line_length` {#config-syntax.max_line_length} | Files with a line longer than this many bytes show as plain text (default 20000) |
+| `parse_timeout_ms` {#config-syntax.parse_timeout_ms} | A parse that takes longer stops, and the file shows as plain text (default 10000) |
 
 The limits are checked again as the text changes. Each line is highlighted up to
 ['synmaxcol'](#) bytes. Setting 'filetype' again tries highlighting again.
@@ -124,18 +126,18 @@ Shows the name of the theme.
 #### `:colo[rscheme] {name}` {#:colorscheme-name} {#E185}
 
 Switches to the theme `{name}`: the file `{name}.toml` in the `themes` directory beside the
-configuration file (`~/.config/vied/themes/`) when there is one, else the built-in theme of
+configuration file (`~/.config/guru/themes/`) when there is one, else the built-in theme of
 that name. Without either: "E185: Cannot find color scheme '{name}'". A theme file with an
 error is reported with its line and column, and the theme stays as it was. `<Tab>` completes
 `{name}` from the built-in themes and the theme files.
 
-vied has three built-in themes: `dark`, `light`, and `ansi`, which uses only the 16 colors of
+guru has three built-in themes: `dark`, `light`, and `ansi`, which uses only the 16 colors of
 the terminal's own palette, so that it follows the terminal's colors. `dark` is the default on
 terminals with 256 colors or more, `ansi` on the others.
 
 ### Color depth {#color-depth} {#COLORTERM}
 
-vied uses 24-bit color when `COLORTERM` is `truecolor` or `24bit`, 256 colors when `TERM`
+guru uses 24-bit color when `COLORTERM` is `truecolor` or `24bit`, 256 colors when `TERM`
 contains `256color`, and the 16 ANSI colors otherwise. A theme's colors are changed to the
 nearest ones the terminal has.
 
@@ -150,8 +152,9 @@ Comment = { fg = "#808080", italic = true }
 "@keyword" = { link = "Statement" }
 ```
 
-`name` is the theme used at startup, found as `:colorscheme` finds it. The styles of
-`[theme.overrides]` replace those of every theme, including one chosen with `:colorscheme`.
+`name` {#config-theme.name} is the theme used at startup, found as `:colorscheme` finds it.
+The styles of `[theme.overrides]` {#config-theme.overrides} replace those of every theme,
+including one chosen with `:colorscheme`.
 
 ### Theme files {#theme-files}
 

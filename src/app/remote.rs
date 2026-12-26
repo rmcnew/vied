@@ -33,7 +33,7 @@ const COMMAND_QUEUE: usize = 64;
 /// How often idle connections are looked for.
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
-/// How long closing the connections may take when vied exits.
+/// How long closing the connections may take when guru exits.
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The largest `~/.ssh/config` read for host names.
@@ -173,7 +173,7 @@ struct Service {
     askpass: Option<AskpassServer>,
     statuses: mpsc::UnboundedSender<StatusReport>,
     events: mpsc::Sender<ServiceMessage>,
-    /// Connections, listings, and `devcontainer up`, stopped when vied exits.
+    /// Connections, listings, and `devcontainer up`, stopped when guru exits.
     work: JoinSet<()>,
 }
 

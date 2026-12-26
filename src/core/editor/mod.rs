@@ -39,6 +39,7 @@ mod mouse;
 mod normal;
 mod operator;
 mod output;
+mod persisted;
 mod picker;
 mod quickfix;
 mod recovery;
@@ -54,6 +55,7 @@ mod substitute;
 mod syntax;
 mod tree;
 mod trust;
+mod undofile;
 mod view;
 mod visual;
 mod wincmd;
@@ -125,7 +127,7 @@ use visual::VisualState;
 pub const MAX_COMMAND_LINE: usize = 64 * 1024;
 
 /// The most text one command may make by repeating text a count of times (`999999999p`).
-/// More fails with Vim's E1240 instead: running out of memory would end vied at once, without
+/// More fails with Vim's E1240 instead: running out of memory would end guru at once, without
 /// restoring the terminal or journaling the last edits.
 pub const MAX_REPEATED_BYTES: usize = 256 * 1024 * 1024;
 
@@ -235,11 +237,11 @@ pub struct EditorConfig {
     pub cwd: Option<EnvPath>,
     /// The home directory, which `~/` in file names stands for.
     pub home: Option<EnvPath>,
-    /// Set 'readonly' for every file edited (`vied -R`).
+    /// Set 'readonly' for every file edited (`guru -R`).
     pub read_only: bool,
-    /// Set 'binary' for every file edited (`vied -b`).
+    /// Set 'binary' for every file edited (`guru -b`).
     pub binary: bool,
-    /// Recover the first file opened (`vied -r {file}`).
+    /// Recover the first file opened (`guru -r {file}`).
     pub recover: bool,
     /// The configuration file, for `:Config edit`.
     pub config_file: Option<EnvPath>,
@@ -269,6 +271,20 @@ pub struct EditorConfig {
     pub remote_poll: std::time::Duration,
     /// The agents `:Agent new` starts (`[agents.<name>]`, design §16.2).
     pub agents: crate::core::agent::config::AgentsConfig,
+    /// Registers are kept between sessions (`[persist] registers`, design §18).
+    pub persist_registers: bool,
+    /// What `:version` shows about this build and its directories.
+    pub about: About,
+}
+
+/// What `:version` shows besides the version itself (`:help :version`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct About {
+    /// The operating system and processor the binary was built for, such as `linux x86_64`.
+    pub platform: String,
+    /// The directory of the state file, undo files, and recovery data; `None` with
+    /// `--clean`, which keeps no state.
+    pub state_dir: Option<EnvPath>,
 }
 
 impl Default for EditorConfig {
@@ -299,6 +315,8 @@ impl Default for EditorConfig {
             git: crate::core::git::GitSettings::default(),
             remote_poll: remote::DEFAULT_REMOTE_POLL,
             agents: crate::core::agent::config::AgentsConfig::default(),
+            persist_registers: true,
+            about: About::default(),
         }
     }
 }
@@ -381,8 +399,13 @@ pub struct Editor {
     line_undo: Option<LineUndo>,
     /// The previous context mark (`''`, `:help ''`).
     pcmark: Option<Position>,
-    /// The uppercase marks, with their buffers (`:help file-marks`).
-    file_marks: [Option<(BufferId, Position)>; 26],
+    /// The uppercase marks and the numbered marks `'0`–`'9` that earlier sessions left, with
+    /// their buffers (`:help file-marks`); see [`persisted::file_mark_index`].
+    file_marks: [Option<(BufferId, Position)>; persisted::FILE_MARKS],
+    /// What the state of earlier sessions held, for comparing at exit (design §18).
+    restored: persisted::Restored,
+    /// Registers are kept between sessions (`[persist] registers`).
+    persist_registers: bool,
     /// The line a new Insert session starts with only autoindent on it.
     pending_auto_indent: Option<LineIdx>,
     /// The directory that file names in commands are relative to; it may be in a remote
@@ -410,7 +433,7 @@ pub struct Editor {
     diff_bind: Option<diff::BindState>,
     /// A check for changes made by others waits for Normal mode.
     check_wanted: bool,
-    /// Recover the first file opened (`vied -r {file}`).
+    /// Recover the first file opened (`guru -r {file}`).
     recover_first: bool,
     /// The buffer to recover once its file has been read (`:recover`).
     recover_on_load: Option<BufferId>,
@@ -445,6 +468,8 @@ pub struct Editor {
     pending_reads: Vec<filecmd::PendingRead>,
     /// The configuration file, for `:Config edit`.
     config_file: Option<EnvPath>,
+    /// What `:version` shows about the build and its directories.
+    about: About,
     /// The last search, the `/` prompt, and the search caches.
     search: search::SearchState,
     /// The current tab page; [`Editor::window`] is its current window.
@@ -629,7 +654,9 @@ impl Editor {
             failed: false,
             line_undo: None,
             pcmark: None,
-            file_marks: [None; 26],
+            file_marks: [None; persisted::FILE_MARKS],
+            restored: persisted::Restored::default(),
+            persist_registers: config.persist_registers,
             pending_auto_indent: None,
             cwd: config.cwd.map(Location::local),
             home: config.home,
@@ -659,6 +686,7 @@ impl Editor {
             write_queue: None,
             pending_reads: Vec::new(),
             config_file: config.config_file,
+            about: config.about,
             search: search::SearchState::new(config.search_cache_limit, config.search_lookahead),
             tab: windows::TabPage::new(windows::FIRST_WINDOW, 1, 1),
             other_tabs: Vec::new(),
@@ -790,11 +818,11 @@ impl Editor {
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
-    /// use vied::core::event::{Effect, Event, LoadedFile, ServiceMessage};
-    /// use vied::core::location::{EnvPath, Location};
-    /// use vied::core::text::{LineIdx, Text};
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
+    /// use guru::core::event::{Effect, Event, LoadedFile, ServiceMessage};
+    /// use guru::core::location::{EnvPath, Location};
+    /// use guru::core::text::{LineIdx, Text};
     ///
     /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// let effects = editor.open(vec![Location::local(EnvPath::new("/notes.txt")?)]);
@@ -835,6 +863,9 @@ impl Editor {
             }
             self.failed = false;
             let waiting = self.pending_connections();
+            // A `+{command}` decides where the cursor goes, as in Vim, where it runs after the
+            // cursor is put back at the last position: the state arriving later leaves it.
+            self.cursor_placed();
             self.run_ex(&command);
             if self.failed || self.exit.is_some() || self.prompt.is_some() {
                 return;
@@ -1123,11 +1154,11 @@ impl Editor {
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
-    /// use vied::core::event::{Effect, Event, LoadedFile, ServiceMessage};
-    /// use vied::core::location::{EnvPath, Location};
-    /// use vied::core::text::{ByteCol, LineIdx, Position, Text};
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
+    /// use guru::core::event::{Effect, Event, LoadedFile, ServiceMessage};
+    /// use guru::core::location::{EnvPath, Location};
+    /// use guru::core::text::{ByteCol, LineIdx, Position, Text};
     ///
     /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// let effects = editor.open(vec![Location::local(EnvPath::new("/notes.txt")?)]);
@@ -1405,9 +1436,9 @@ impl Editor {
         } else if self.reloading.contains(&id)
             || matches!(buf.load_state(), LoadState::Loading { .. })
         {
-            format!("vied: \"{name}\" is still being read")
+            format!("guru: \"{name}\" is still being read")
         } else if buf.load_state() == LoadState::NotLoaded {
-            format!("vied: \"{name}\" has not been read; use :e to read it")
+            format!("guru: \"{name}\" has not been read; use :e to read it")
         } else {
             return true;
         };
@@ -1536,6 +1567,7 @@ impl Editor {
             | ServiceMessage::FileChanged { .. }
             | ServiceMessage::FileTouched { .. }
             | ServiceMessage::RecoveryFound { .. }
+            | ServiceMessage::UndoRead { .. }
             | ServiceMessage::TreeOperationDone { .. }
             | ServiceMessage::Agent(_)
                 if self.clipboard_wait.is_some() =>
@@ -1601,6 +1633,11 @@ impl Editor {
             ServiceMessage::RecoveryStatus { buffer, problem } => {
                 self.recovery_status(buffer, problem);
             }
+            ServiceMessage::UndoRead {
+                buffer,
+                revision,
+                result,
+            } => self.undo_read(buffer, revision, result),
             ServiceMessage::SearchDone { id, outcome } => self.search_done(id, outcome),
             ServiceMessage::DirectoryChecked { location, check } => {
                 self.directory_checked(&location, check);
@@ -1666,7 +1703,7 @@ impl Editor {
             ServiceMessage::Busy { service } => {
                 self.set_message(
                     MessageKind::Error,
-                    format!("vied: the {service} is busy; try again"),
+                    format!("guru: the {service} is busy; try again"),
                 );
             }
             ServiceMessage::ClipboardText {
@@ -1698,6 +1735,8 @@ impl Editor {
         }
         let metadata = file.metadata;
         let bytes = file.bytes;
+        // A mark, a jump, or an earlier visit says where the cursor goes.
+        let placed = buf.last_cursor().is_some();
         // Vim counts the lines read: an empty file has none.
         let lines = if bytes == 0 { 0 } else { file.text.len_lines() };
         if reload {
@@ -1707,7 +1746,7 @@ impl Editor {
             self.remove_recovery(buffer);
             self.restart_syntax(buffer);
         } else {
-            let now = self.clock.now();
+            let now = self.undo_clock();
             if let Some(buf) = self.buffers.get_mut(buffer) {
                 buf.set_loaded(file.text, metadata, now);
             }
@@ -1779,6 +1818,11 @@ impl Editor {
             // After the file's message, as Vim's FileType autocommands run after it, so that
             // a warning that highlighting is off shows.
             self.detect_filetype(buffer);
+            self.restore_file_state(buffer, placed);
+            // The undo file before the recovery data: the persist service answers in order,
+            // so the history is in place when recovering without asking (`guru -r`) adds the
+            // recovered text as one more undo step (review M9 M-4).
+            self.load_undo_file(buffer);
             self.find_recovery(buffer);
             self.remember_recent(buffer);
             self.go_to_picked_position(buffer);
@@ -1800,7 +1844,7 @@ impl Editor {
                     LoadFailureKind::NotFound => {
                         format!("E211: File \"{name}\" no longer available")
                     }
-                    _ => format!("vied: could not read \"{name}\" again: {}", failure.detail),
+                    _ => format!("guru: could not read \"{name}\" again: {}", failure.detail),
                 };
                 self.error(text);
             }
@@ -1829,23 +1873,23 @@ impl Editor {
             LoadFailureKind::KeptChanging => (
                 LoadState::Failed,
                 MessageKind::Error,
-                format!("vied: could not read \"{name}\": it kept changing while being read"),
+                format!("guru: could not read \"{name}\": it kept changing while being read"),
             ),
             LoadFailureKind::TooLarge => (
                 LoadState::Failed,
                 MessageKind::Error,
-                format!("vied: could not read \"{name}\": {}", failure.detail),
+                format!("guru: could not read \"{name}\": {}", failure.detail),
             ),
             // Nothing was read, so the buffer can be read again later.
             LoadFailureKind::Busy => (
                 LoadState::NotLoaded,
                 MessageKind::Error,
-                format!("vied: \"{name}\" was not read: {}", failure.detail),
+                format!("guru: \"{name}\" was not read: {}", failure.detail),
             ),
             LoadFailureKind::Other => (
                 LoadState::Failed,
                 MessageKind::Error,
-                format!("vied: could not read \"{name}\": {}", failure.detail),
+                format!("guru: could not read \"{name}\": {}", failure.detail),
             ),
         };
         buf.set_load_state(state);
@@ -1966,7 +2010,7 @@ impl Editor {
         let terminal = self.clipboard_access == ClipboardAccess::WriteOnly;
         if terminal && osc52_encoded_len(text.as_str().len()) > OSC52_PAYLOAD_LIMIT {
             self.info(format!(
-                "vied: the text is too large for the terminal's clipboard ({} bytes)",
+                "guru: the text is too large for the terminal's clipboard ({} bytes)",
                 text.as_str().len()
             ));
             return;
@@ -2040,7 +2084,7 @@ impl Editor {
                 let value = register_value_from_clipboard(text.as_str());
                 self.registers.set_clipboard(register, value);
             }
-            None => self.info("vied: could not read the clipboard; using the last text yanked"),
+            None => self.info("guru: could not read the clipboard; using the last text yanked"),
         }
         self.resume_after_clipboard(selection, wait.resume);
     }
@@ -2049,7 +2093,7 @@ impl Editor {
         let Some(wait) = self.clipboard_wait.take() else {
             return;
         };
-        self.info("vied: the clipboard did not answer; using the last text yanked");
+        self.info("guru: the clipboard did not answer; using the last text yanked");
         self.resume_after_clipboard(wait.selection, wait.resume);
     }
 
@@ -2127,11 +2171,11 @@ impl Editor {
         let buf = self.buffers.get_mut(id)?;
         if let Err(fault) = transaction.validate(buf.text()) {
             crate::core::violation::report("Editor::apply_edits", WELL_FORMED);
-            self.error(format!("vied: internal error: {fault}"));
+            self.error(format!("guru: internal error: {fault}"));
             return None;
         }
         self.note_line_undo(&transaction);
-        let now = self.clock.now();
+        let now = self.undo_clock();
         let buf = self.buffers.get_mut(id)?;
         match buf.apply(&transaction) {
             Ok(change) => {
@@ -2140,7 +2184,7 @@ impl Editor {
                 Some(change)
             }
             Err(error) => {
-                self.error(format!("vied: internal error: {error}"));
+                self.error(format!("guru: internal error: {error}"));
                 None
             }
         }

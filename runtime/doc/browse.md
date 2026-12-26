@@ -2,7 +2,7 @@
 
 The file tree shows the files of the working directory in a window at the left of the
 screen. The picker finds files, buffers, lines, commands, and help tags by a fuzzy query.
-Both are vied's own: Vim has neither (its netrw plugin is different).
+Both are guru's own: Vim has neither (its netrw plugin is different).
 
 # The file tree {#file-tree}
 
@@ -20,7 +20,7 @@ the root. When windows are made the same size ('equalalways', `CTRL-W =`), the
 tree's window keeps its width, as a window with Vim's 'winfixwidth' does; `CTRL-W <`,
 `CTRL-W >`, and the mouse still change it.
 
-`:q` in the last window beside the tree closes the tab page, or quits vied if it is the
+`:q` in the last window beside the tree closes the tab page, or quits guru if it is the
 only one, as if the tree were not there.
 
 #### `:Tree reveal` {#:Tree-reveal}
@@ -39,7 +39,7 @@ symbolic link to a directory is shown as a directory.
 
 Directories are listed when they are first expanded, in the background, and show
 `(listing...)` until then. A directory that cannot be listed shows why, after a `!`. A
-directory shows at most 50,000 entries. While a local directory is shown expanded, vied
+directory shows at most 50,000 entries. While a local directory is shown expanded, guru
 watches it, and the tree follows changes made by other programs; `R` lists the expanded
 directories again, for files elsewhere (remote environments are not watched).
 
@@ -113,7 +113,7 @@ goes to a created, renamed, or copied entry.
 
 ## Mappings {#tree-mappings}
 
-`<Leader>e` and `<Leader>E` are vied's default mappings for `:Tree toggle` and
+`<Leader>e` and `<Leader>E` are guru's default mappings for `:Tree toggle` and
 `:Tree reveal`, as the named actions `tree.toggle` and `tree.reveal` (see
 [config-mappings](#)). A mapping of the same keys, made with `:map` or in the configuration,
 takes their place, and `:Config reload` makes them again with the new leader.
@@ -136,7 +136,7 @@ background, so the picker stays responsive while a large tree is listed.
 | `buffers` {#:Pick-buffers} | The buffer list | `<Leader>b` |
 | `recent` {#:Pick-recent} | The files opened recently, the newest first | `<Leader>r` |
 | `grep` {#:Pick-grep} | The lines that contain the query, in the files below the working directory | `<Leader>/` |
-| `commands` {#:Pick-commands} | Ex commands and vied's named actions | `<Leader>:` |
+| `commands` {#:Pick-commands} | Ex commands and guru's named actions | `<Leader>:` |
 | `help` {#:Pick-help} | Help tags | |
 | `quickfix` {#:Pick-quickfix} | The valid entries of the [quickfix list](#quickfix) | |
 
@@ -212,7 +212,7 @@ Commands and help tags are not places in files, so `CTRL-Q` leaves them in the p
 On the local machine the files are listed by walking the working directory in parallel.
 Hidden files and directories (names starting with `.`) are skipped, and so is what the
 `.gitignore` files of the working directory and the directories below it ignore, as with
-`rg --files`; symbolic links are not followed. In another environment, vied lists them with
+`rg --files`; symbolic links are not followed. In another environment, guru lists them with
 `git ls-files` in a trusted project ([project-trust](#)), else with `rg --files`, or with
 `find` where neither works. The list stops at 300,000 files.
 
@@ -228,7 +228,7 @@ history; `--clean` neither reads nor writes them.
 `grep` searches the files below the working directory each time the query changes, and
 stops the search before. The query is searched for as text, not as a pattern, ignoring case
 unless it has an uppercase letter. Each result is `{file}:{line}: {text}`, with the query
-highlighted in the text. vied runs `rg` (ripgrep), which skips hidden files, binary files,
+highlighted in the text. guru runs `rg` (ripgrep), which skips hidden files, binary files,
 and what `.gitignore` files ignore, or `grep -r` where `rg` is not installed, which skips
 binary files, `.git` directories, and devices, FIFOs, and sockets only. The query is passed to them as one argument, never
 through a shell, so no query is read as an option or a command. The results stop at 10,000
@@ -237,7 +237,7 @@ lines.
 #### Buffers, commands, help, and quickfix entries {#picker-items}
 
 `buffers` lists the buffer list in number order, by the names `:ls` shows. `commands` lists
-every ex command, then vied's named actions. `help` lists every help tag. `quickfix` lists
+every ex command, then guru's named actions. `help` lists every help tag. `quickfix` lists
 the valid entries of the current quickfix list, as the quickfix window shows them; with no
 entries it is "E42: No Errors".
 

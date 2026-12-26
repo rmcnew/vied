@@ -87,7 +87,7 @@ pub enum TextError {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::text::{ByteIdx, LineIdx, Text};
+/// use guru::core::text::{ByteIdx, LineIdx, Text};
 ///
 /// let text = Text::from("héllo\nworld");
 /// assert_eq!(text.len_lines(), 2);
@@ -193,7 +193,7 @@ impl Text {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::text::Text;
+    /// use guru::core::text::Text;
     ///
     /// let text = Text::from("hello");
     /// assert_eq!(text.bytes_from(1), b"ello");
@@ -352,7 +352,7 @@ impl Text {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::text::{LineIdx, Text};
+    /// use guru::core::text::{LineIdx, Text};
     ///
     /// let text = Text::from("one\ntwo\n");
     /// let lines: Vec<String> = text.lines_from(LineIdx::new(1)).map(|l| l.to_string()).collect();

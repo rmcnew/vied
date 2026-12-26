@@ -141,10 +141,13 @@ with white space or delimiters. `[count]` selects that many, or for brackets and
 | {#'<} `'<` `` `< `` `'>` `` `> `` | to the start or end of the last Visual selection |
 | {#'.} `'.` `` `. `` | to where the last change was made |
 | {#'^} `'^` `` `^ `` | to where Insert mode was last left |
-| {#'quote} `'"` `` `" `` | to where the cursor was when the buffer was last left |
+| {#'quote} `'"` `` `" `` | to where the cursor was when the file was last left in an earlier session |
+| {#'0} `'0` to `'9` `` `0 `` | to where guru last exited (`'0`), the time before (`'1`), up to `'9`: global marks that earlier sessions left ([state-file](#)) |
 
 Marks move with the text as it is edited; a lowercase mark on a deleted line is removed.
-`'{A-Z}` and `` `{A-Z} `` go to the mark's buffer when it is another one, as `CTRL-^` would:
+Lowercase and uppercase marks, `'"`, and `'0` to `'9` are kept between sessions
+([state-file](#)).
+`'{A-Z0-9}` and `` `{A-Z0-9} `` go to the mark's buffer when it is another one, as `CTRL-^` would:
 the buffer left must be hidden or have no changes ([E37](#)). With an operator, in Visual
 mode, or in a range, a mark in another buffer gives "E20: Mark not set".
 
@@ -156,7 +159,8 @@ The commands [:marks](#), [:delmarks](#), [:mark](#), and [:k](#) are on the
 A jump is a command that can move the cursor far: `G`, `gg`, `{count}%`, `%`, `(`, `)`, `{`,
 `}`, `[[`, `]]`, `[]`, `][`, `H`, `M`, `L`, searches, `gd`, `gD`, mark motions, `:{N}`,
 `:help`, and `CTRL-]`. Each window keeps a list of
-the places jumps left, 100 at most.
+the places jumps left, 100 at most. The jump list of the window that is current when guru
+exits, and each file's change list, are kept between sessions ([state-file](#)).
 
 | Key | Meaning |
 |-----|---------|

@@ -68,9 +68,9 @@ pub enum SearchOutcome {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use vied::core::buffer::{BufferId, Revision, Snapshot};
-/// use vied::core::search::{CaseRule, Pattern, SearchJob, SearchJobKind, SearchOutcome, run_job};
-/// use vied::core::text::Text;
+/// use guru::core::buffer::{BufferId, Revision, Snapshot};
+/// use guru::core::search::{CaseRule, Pattern, SearchJob, SearchJobKind, SearchOutcome, run_job};
+/// use guru::core::text::Text;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let job = SearchJob {

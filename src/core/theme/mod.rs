@@ -19,7 +19,7 @@
 //! `undercurl`, `strikethrough`, `reverse`, and `dim`, or `link` to another group.
 //!
 //! A capture's style is the theme's style for its longest dotted prefix that has one
-//! (`@keyword.function`, then `@keyword`), else the group that vied links the capture to by
+//! (`@keyword.function`, then `@keyword`), else the group that guru links the capture to by
 //! default (`@keyword` to `Keyword`), as Neovim does. A Vim group without a style of its own
 //! takes the one Vim links it to by default (`Conditional` to `Statement`).
 //!
@@ -141,7 +141,7 @@ impl Style {
 
 macro_rules! groups {
     ($($id:ident => $name:literal: $doc:literal),* $(,)?) => {
-        /// A highlight group that vied's own screen elements use (Vim's names,
+        /// A highlight group that guru's own screen elements use (Vim's names,
         /// `:help highlight-groups`).
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum Group {
@@ -215,7 +215,7 @@ groups! {
     ConflictMarker => "ConflictMarker": "Merge conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`).",
 }
 
-/// The groups Vim links others to by default (`:help group-name`), and the groups vied links
+/// The groups Vim links others to by default (`:help group-name`), and the groups guru links
 /// tree-sitter captures to, as Neovim does.
 const DEFAULT_LINKS: &[(&str, &str)] = &[
     // Vim's syntax groups.
@@ -396,7 +396,7 @@ pub struct Theme {
     raw: HashMap<String, StyleSpec>,
     /// The same, links resolved and colors downsampled.
     styles: HashMap<String, Style>,
-    /// The resolved style of each of vied's own groups.
+    /// The resolved style of each of guru's own groups.
     groups: Vec<Style>,
 }
 
@@ -433,7 +433,7 @@ impl Theme {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::theme::{ColorDepth, Group, Theme};
+    /// use guru::core::theme::{ColorDepth, Group, Theme};
     ///
     /// let theme = Theme::built_in("dark", ColorDepth::TrueColor)?;
     /// assert!(theme.group(Group::Normal).bg.is_some());
@@ -460,7 +460,7 @@ impl Theme {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::theme::{ColorDepth, Theme};
+    /// use guru::core::theme::{ColorDepth, Theme};
     ///
     /// let error = Theme::parse("mine", "[groups]\nComment = { fg = \"#zz0000\" }\n", "mine.toml", ColorDepth::TrueColor)
     ///     .err()
@@ -541,7 +541,7 @@ impl Theme {
         self.depth
     }
 
-    /// The style of one of vied's own groups.
+    /// The style of one of guru's own groups.
     #[must_use]
     pub fn group(&self, group: Group) -> Style {
         self.groups.get(group as usize).copied().unwrap_or_default()
@@ -569,7 +569,7 @@ impl Theme {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::theme::{Color, ColorDepth, Theme};
+    /// use guru::core::theme::{Color, ColorDepth, Theme};
     ///
     /// let source = "[groups]\nKeyword = { fg = 1 }\n\"@keyword.return\" = { fg = 2 }\n";
     /// let theme = Theme::parse("t", source, "t.toml", ColorDepth::Indexed256).ok();

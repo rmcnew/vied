@@ -12,20 +12,20 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use guru::app::registry::EnvRegistry;
+use guru::core::buffer::FileMetadata;
+use guru::core::clock::ManualClock;
+use guru::core::editor::{Editor, EditorConfig};
+use guru::core::event::{Effect, Event, LoadedFile, ServiceMessage, TerminalEvent};
+use guru::core::keymap::{NotationContext, parse_keys};
+use guru::core::location::{EnvPath, Location};
+use guru::core::state::SavedState;
+use guru::core::text::Text;
+use guru::core::trust::{SavedTrust, TrustDecision};
+use guru::env::{EnvHandle, LocalEnv};
+use guru::lsp::LspService;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vied::app::registry::EnvRegistry;
-use vied::core::buffer::FileMetadata;
-use vied::core::clock::ManualClock;
-use vied::core::editor::{Editor, EditorConfig};
-use vied::core::event::{Effect, Event, LoadedFile, ServiceMessage, TerminalEvent};
-use vied::core::keymap::{NotationContext, parse_keys};
-use vied::core::location::{EnvPath, Location};
-use vied::core::state::SavedState;
-use vied::core::text::Text;
-use vied::core::trust::{SavedTrust, TrustDecision};
-use vied::env::{EnvHandle, LocalEnv};
-use vied::lsp::LspService;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -60,7 +60,7 @@ impl Harness {
         let (tx, events) = mpsc::channel(256);
         let cancel = CancellationToken::new();
         let path = std::env::var_os("PATH")
-            .map(|p| vied::lsp::path_dirs(p.as_encoded_bytes()))
+            .map(|p| guru::lsp::path_dirs(p.as_encoded_bytes()))
             .unwrap_or_default();
         let (lsp, task) = LspService::start(
             Arc::new(EnvRegistry::new(env)),

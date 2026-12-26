@@ -1373,7 +1373,7 @@ mod editor_tests {
         let _ = keys(&mut editor, "/(a<CR>");
         let message = shown_message(&editor).unwrap_or_default();
         assert!(
-            message.starts_with("vied: invalid pattern (a: "),
+            message.starts_with("guru: invalid pattern (a: "),
             "{message}"
         );
     }

@@ -12,6 +12,8 @@
 //! cleared on reboot, so that secrets edited in temporary directories never reach persistent
 //! storage (D38, G26).
 //!
+//! Undo files ([`undo`](mod@undo)) keep each file's undo tree between sessions.
+//!
 //! The [`StateStore`] keeps the state of earlier sessions, such as the command-line and search
 //! histories, in `state.json`, merging what several instances write.
 
@@ -21,6 +23,7 @@ mod service;
 mod skip;
 mod state;
 pub mod store;
+pub mod undo;
 
 pub use registry::{FinalSnapshots, RecoveryRegistry};
 pub use service::{

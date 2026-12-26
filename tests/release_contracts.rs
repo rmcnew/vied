@@ -9,17 +9,17 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tracing::subscriber::DefaultGuard;
-use vied::core::buffer::{Buffer, BufferId, Revision};
-use vied::core::event::JournalRecord;
-use vied::core::keymap::{
+use guru::core::buffer::{Buffer, BufferId, Revision};
+use guru::core::event::JournalRecord;
+use guru::core::keymap::{
     Key, KeyInput, Keymaps, MapDefinition, MapLookup, MapMode, MapOrigin, MapRhs, ModeSet,
 };
-use vied::core::options::{OptionContext, OptionId, OptionStore};
-use vied::core::search::SearchTexts;
-use vied::core::text::{ByteIdx, CharIdx, Edit, LineIdx, Text, TextError, Transaction};
-use vied::env::{CommandSpec, EnvErrorKind, EnvHandle, EnvPath, LocalEnv};
-use vied::persist::format::{FormatError, encode_record};
+use guru::core::options::{OptionContext, OptionId, OptionStore};
+use guru::core::search::SearchTexts;
+use guru::core::text::{ByteIdx, CharIdx, Edit, LineIdx, Text, TextError, Transaction};
+use guru::env::{CommandSpec, EnvErrorKind, EnvHandle, EnvPath, LocalEnv};
+use guru::persist::format::{FormatError, encode_record};
+use tracing::subscriber::DefaultGuard;
 
 /// Collects what the log subscriber writes.
 #[derive(Debug, Clone, Default)]
@@ -103,8 +103,8 @@ fn text_conversions_return_errors_and_log_violations() {
 
 #[test]
 fn an_lsp_position_outside_the_text_is_clamped_and_logged() {
-    use vied::core::lsp::position::{PositionEncoding, to_lsp};
-    use vied::core::text::{ByteCol, Position};
+    use guru::core::lsp::position::{PositionEncoding, to_lsp};
+    use guru::core::text::{ByteCol, Position};
     let log = Captured::default();
     let _guard = log.install();
     let text = Text::from("ab\ncd");
@@ -237,7 +237,7 @@ fn a_journal_record_numbered_zero_is_refused_and_logged() {
 
 #[test]
 fn diff_queries_about_buffers_not_compared_answer_safely_and_log() {
-    use vied::core::diff::{DiffOptions, DiffView, LineStatus, compare_lines};
+    use guru::core::diff::{DiffOptions, DiffView, LineStatus, compare_lines};
     let log = Captured::default();
     let _guard = log.install();
     let comparison = compare_lines(&[vec!["a", "b"], vec!["a", "c"]], &DiffOptions::default())
@@ -250,4 +250,24 @@ fn diff_queries_about_buffers_not_compared_answer_safely_and_log() {
     log.take_violation("DiffView::new");
     assert_eq!(view.status(1), LineStatus::Same);
     assert_eq!(view.filler_above(1), 0);
+}
+
+/// The release binary holds none of the messages that the `contracts` crate gives a failed
+/// check (`Pre-condition of {function} violated: ...`): no contract check is compiled in,
+/// however the binary is built (design D34, plan M9.5). A debug binary holds them all.
+#[test]
+fn the_release_binary_holds_no_contract_checks() -> io::Result<()> {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_guru"))?;
+    for message in [
+        "Pre-condition of ",
+        "Post-condition of ",
+        "Invariant (as pre-condition) of ",
+        "Invariant (as post-condition) of ",
+    ] {
+        let found = binary
+            .windows(message.len())
+            .any(|window| window == message.as_bytes());
+        assert!(!found, "the release binary holds {message:?}");
+    }
+    Ok(())
 }

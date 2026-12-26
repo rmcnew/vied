@@ -11,16 +11,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use divan::{AllocProfiler, Bencher, black_box};
+use guru::core::buffer::FileMetadata;
+use guru::core::clock::ManualClock;
+use guru::core::editor::{Editor, EditorConfig};
+use guru::core::event::{Effect, Event, JournalRecord, LoadedFile, ServiceMessage};
+use guru::core::location::{EnvPath, Location};
+use guru::core::text::{ByteIdx, Edit, Position, Text, Transaction};
+use guru::core::undo::UndoTree;
+use guru::persist::format::{self, SnapshotInfo};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use vied::core::buffer::FileMetadata;
-use vied::core::clock::ManualClock;
-use vied::core::editor::{Editor, EditorConfig};
-use vied::core::event::{Effect, Event, JournalRecord, LoadedFile, ServiceMessage};
-use vied::core::location::{EnvPath, Location};
-use vied::core::text::{ByteIdx, Edit, Position, Text, Transaction};
-use vied::core::undo::UndoTree;
-use vied::persist::format::{self, SnapshotInfo};
 
 #[global_allocator]
 static ALLOC: AllocProfiler = AllocProfiler::system();
@@ -49,7 +49,7 @@ fn lines(n: usize) -> String {
 fn middle_insert(text: &Text) -> Transaction {
     let line = text.last_line().get() / 2;
     let at = text
-        .line_to_byte(vied::core::text::LineIdx::new(line))
+        .line_to_byte(guru::core::text::LineIdx::new(line))
         .unwrap_or(ByteIdx::ZERO);
     Transaction::single(Edit::insert(at, "x"))
 }
@@ -133,7 +133,7 @@ mod render {
         bencher.bench_local(|| {
             // A full redraw: the previous frame is forgotten, so every cell is compared anew.
             let _ = terminal.clear();
-            let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+            let _ = terminal.draw(|frame| guru::ui::draw(frame, &editor));
         });
     }
 
@@ -145,19 +145,19 @@ mod render {
         let text = vec![line.as_str(); 100].join("\n");
         let mut editor = editor_with(&text, width, height);
         let keys = fixture(
-            vied::core::keymap::parse_keys(
+            guru::core::keymap::parse_keys(
                 "/x<CR>",
-                vied::core::keymap::NotationContext::default(),
+                guru::core::keymap::NotationContext::default(),
             ),
             "keys",
         );
         for key in keys {
-            let _ = editor.handle(Event::Terminal(vied::core::event::TerminalEvent::Key(key)));
+            let _ = editor.handle(Event::Terminal(guru::core::event::TerminalEvent::Key(key)));
         }
         let mut terminal = fixture(Terminal::new(TestBackend::new(width, height)), "terminal");
         bencher.bench_local(|| {
             let _ = terminal.clear();
-            let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+            let _ = terminal.draw(|frame| guru::ui::draw(frame, &editor));
         });
     }
 
@@ -166,13 +166,13 @@ mod render {
         // `j` then `k` on a 1,000,000-line buffer: the core's share of NFR-1.
         let mut editor = editor_with(&lines(1_000_000), 200, 60);
         let keys = fixture(
-            vied::core::keymap::parse_keys("jk", vied::core::keymap::NotationContext::default()),
+            guru::core::keymap::parse_keys("jk", guru::core::keymap::NotationContext::default()),
             "keys",
         );
         bencher.bench_local(|| {
             for key in &keys {
                 let _ = black_box(
-                    editor.handle(Event::Terminal(vied::core::event::TerminalEvent::Key(*key))),
+                    editor.handle(Event::Terminal(guru::core::event::TerminalEvent::Key(*key))),
                 );
             }
         });
@@ -184,12 +184,12 @@ mod render {
 /// one keystroke.
 mod syntax {
     use super::*;
-    use vied::core::event::TerminalEvent;
-    use vied::core::keymap::{KeyInput, NotationContext, parse_keys};
-    use vied::core::syntax::{
+    use guru::core::event::TerminalEvent;
+    use guru::core::keymap::{KeyInput, NotationContext, parse_keys};
+    use guru::core::syntax::{
         Grammar, Languages, Parsers, SyntaxLimits, SyntaxTree, highlight_lines, parse,
     };
-    use vied::core::text::LineIdx;
+    use guru::core::text::LineIdx;
 
     /// `n` lines of Rust in functions of ten lines (about 11 MB for 1,000,000 lines).
     /// Tree-sitter reparses such text in a fraction of a second after a keystroke; one
@@ -258,8 +258,8 @@ mod syntax {
                     &job.languages,
                     &mut || false,
                 )
-                .map_err(|_| vied::core::syntax::ParseFailure::Stale);
-                let result = vied::core::syntax::SyntaxResult {
+                .map_err(|_| guru::core::syntax::ParseFailure::Stale);
+                let result = guru::core::syntax::SyntaxResult {
                     buffer: job.buffer,
                     generation: job.generation,
                     revision: job.revision,
@@ -307,7 +307,7 @@ mod syntax {
         let mut terminal = fixture(Terminal::new(TestBackend::new(width, height)), "terminal");
         bencher.bench_local(|| {
             let _ = terminal.clear();
-            let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+            let _ = terminal.draw(|frame| guru::ui::draw(frame, &editor));
         });
     }
 
@@ -329,7 +329,7 @@ mod syntax {
             for key in &typed {
                 let _ = black_box(editor.handle(Event::Terminal(TerminalEvent::Key(*key))));
                 let _ = black_box(editor.prepare_draw());
-                let _ = terminal.draw(|frame| vied::ui::draw(frame, &editor));
+                let _ = terminal.draw(|frame| guru::ui::draw(frame, &editor));
             }
         });
     }
@@ -382,8 +382,8 @@ mod syntax {
 /// 10,000-line one.
 mod ex {
     use super::*;
-    use vied::core::event::TerminalEvent;
-    use vied::core::keymap::{NotationContext, parse_keys};
+    use guru::core::event::TerminalEvent;
+    use guru::core::keymap::{NotationContext, parse_keys};
 
     /// `n` lines as [`lines`] makes them, every tenth one with trailing blanks.
     fn lines_with_blanks(n: usize) -> String {
@@ -409,26 +409,34 @@ mod ex {
             });
     }
 
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    /// The buffer sizes of the commands below. `cargo test --all-targets` (and the
+    /// `pre-commit` hook) runs each benchmark once in a debug build, where a command over
+    /// 100,000 lines takes minutes, so a debug build uses smaller buffers (review M9 L-5).
+    #[cfg(not(debug_assertions))]
+    const EX_LINES: [usize; 2] = [10_000, 100_000];
+    #[cfg(debug_assertions)]
+    const EX_LINES: [usize; 2] = [1_000, 10_000];
+
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn global_substitute(bencher: Bencher, n: usize) {
         type_keys(bencher, &lines(n), ":g/fox/s/quick/slow/<CR>");
     }
 
     /// A pattern that can match line breaks, so every search may look past its line.
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn trailing_blanks(bencher: Bencher, n: usize) {
         type_keys(bencher, &lines_with_blanks(n), ":%s/\\s+$//<CR>");
     }
 
     /// A negated class matches line breaks too: from every line, a search for `[^#]*#` could
     /// run to the end of the buffer, which has no `#`.
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn pathological_pattern(bencher: Bencher, n: usize) {
         type_keys(bencher, &lines(n), ":%s/[^#]*#//<CR>");
     }
 
     /// A macro that runs `:s` on one line and moves down, repeated over the buffer.
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn macro_substitute_per_line(bencher: Bencher, n: usize) {
         let count = n.saturating_sub(2);
         type_keys(
@@ -442,8 +450,8 @@ mod ex {
 /// Reading files (NFR-2, NFR-3).
 mod load {
     use super::*;
+    use guru::env::{EnvHandle, LocalEnv};
     use tokio_util::sync::CancellationToken;
-    use vied::env::{EnvHandle, LocalEnv};
 
     fn load_file(bencher: Bencher, bytes: &[u8]) {
         let dir = fixture(tempfile::tempdir(), "directory");
@@ -457,11 +465,11 @@ mod load {
             "runtime",
         );
         let env = EnvHandle::new(Arc::new(LocalEnv::new()));
-        let options = vied::files::LoadOptions::default();
+        let options = guru::files::LoadOptions::default();
         let cancel = CancellationToken::new();
         bencher.bench_local(|| {
             runtime.block_on(async {
-                black_box(vied::files::load_with(&env, &path, &options, &|_, _| {}, &cancel).await)
+                black_box(guru::files::load_with(&env, &path, &options, &|_, _| {}, &cancel).await)
             })
         });
     }
@@ -484,11 +492,11 @@ mod load {
 /// 50 ms for 100,000 files).
 mod picker {
     use super::*;
+    use guru::app::registry::EnvRegistry;
+    use guru::core::picker::PickerFeed;
+    use guru::env::{EnvHandle, LocalEnv};
+    use guru::picker::{PickerOptions, PickerRequest};
     use tokio::sync::mpsc;
-    use vied::app::registry::EnvRegistry;
-    use vied::core::picker::PickerFeed;
-    use vied::env::{EnvHandle, LocalEnv};
-    use vied::picker::{PickerOptions, PickerRequest};
 
     /// A tree of 100,000 empty files: 100 directories of 1,000 files each.
     fn hundred_thousand_files() -> tempfile::TempDir {
@@ -520,7 +528,7 @@ mod picker {
         let (replies, mut results) = mpsc::channel(256);
         let envs = Arc::new(EnvRegistry::new(EnvHandle::new(Arc::new(LocalEnv::new()))));
         let (requests, _thread) = fixture(
-            vied::picker::spawn(
+            guru::picker::spawn(
                 envs,
                 runtime.handle().clone(),
                 replies,

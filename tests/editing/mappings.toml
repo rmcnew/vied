@@ -1,7 +1,7 @@
 # Key mappings (plan M2.8; :help map.txt). Each case defines its mappings with the commands
 # typed first, then types the keys. The harness feeds the keys to Vim as typed, with mappings,
 # and a mapping that still waits for keys when they run out is decided without them, in Vim
-# and in vied (where the 'timeoutlen' timer fires).
+# and in guru (where the 'timeoutlen' timer fires).
 
 [[case]]
 name = "map_is_recursive"

@@ -37,7 +37,7 @@ use crate::core::text::Text;
 /// Why a grammar cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SyntaxError {
-    /// This build of vied does not include the grammar.
+    /// This build of guru does not include the grammar.
     #[error("the {grammar} grammar is not built in (Cargo feature {})", grammar.feature())]
     NotBuiltIn {
         /// The grammar.

@@ -1,13 +1,13 @@
 //! Containers as an [`Environment`] (design §10.4, D13, D39, plan M7.4).
 //!
-//! vied drives the container engine's command-line program, `podman` by default or `docker`
+//! guru drives the container engine's command-line program, `podman` by default or `docker`
 //! (`[container] engine`), so that the user's engine configuration applies. On connecting it
 //! reads the container's bind mounts, user, working directory, and home with `inspect`.
 //!
 //! - **Files in bind mounts** are read through their host paths, which is fast; each path is
 //!   opened one component at a time without following links (`env::hostpath`, G22), and a
 //!   path with a link goes through the container. Writes use the host path only when the file
-//!   and its directory belong to the user vied runs as; otherwise they happen inside the
+//!   and its directory belong to the user guru runs as; otherwise they happen inside the
 //!   container, as its user, so that ownership stays right (rootless engines, a `remoteUser`
 //!   with another id).
 //! - **Other files** are handled inside the container with POSIX tools (`sh`, `cat`, `ls`,
@@ -118,7 +118,7 @@ const COPY: &str = r#"cat -- "$1" > "$2""#;
 /// be private (review M7 H-4). `set -C` refuses an existing `$2`.
 const COPY_NEW: &str = r#"umask 077; set -C; cat -- "$1" > "$2""#;
 
-/// How vied uses a container engine.
+/// How guru uses a container engine.
 #[derive(Clone)]
 pub struct ContainerOptions {
     /// The engine's program: `podman` (D39) or `docker`.
@@ -171,7 +171,7 @@ pub(super) struct Inspected {
     pub(super) shell: bool,
     /// The id of the container's first process, as the engine reports it.
     pub(super) pid: Option<u32>,
-    /// The container's user is the user vied runs as on the host, so that files vied makes
+    /// The container's user is the user guru runs as on the host, so that files guru makes
     /// through host paths belong to it: writes, new directories, renames, and removals may
     /// go through host paths.
     pub(super) host_writes: bool,
@@ -187,7 +187,7 @@ pub struct ContainerEnv {
     last: Mutex<Instant>,
     children: Arc<AtomicUsize>,
     connected: AtomicBool,
-    /// The user vied runs as on the host, for the ownership rule of host writes.
+    /// The user guru runs as on the host, for the ownership rule of host writes.
     uid: u32,
 }
 
@@ -314,7 +314,7 @@ pub(super) fn parse_inspect(json: &str) -> Result<Inspected, String> {
 
 /// Keeps the bind mounts whose host paths are what the container sees, and decides whether
 /// writes may go through them (review M7 H-1). `uid` is the container user's id, if the
-/// container told it; `own` is the user vied runs as.
+/// container told it; `own` is the user guru runs as.
 #[cfg(target_os = "linux")]
 fn verify_mounts(mut inspected: Inspected, uid: Option<u32>, own: u32) -> Inspected {
     let Some(pid) = inspected
@@ -921,7 +921,7 @@ impl ContainerEnv {
     }
 
     /// Changes a file through its host path if that may be used (review M7 H-1): the mount is
-    /// verified and writable, and the container's user is the user vied runs as. `None` if
+    /// verified and writable, and the container's user is the user guru runs as. `None` if
     /// the container must do it: the path has a link, or the host refused where the
     /// container user may have more rights and a shell can try.
     async fn host_change<F>(
@@ -991,7 +991,7 @@ impl ContainerEnv {
             && inspected.host_writes
         {
             let uid = self.uid;
-            let suffix = format!(".vied-{}.tmp", unique_suffix());
+            let suffix = format!(".guru-{}.tmp", unique_suffix());
             match blocking(move || HostWrite::begin(&beneath, uid, &suffix)).await {
                 Ok(Some((write, file, existing))) => {
                     let bytes = write_host(write, file, data, path).await?;
@@ -1066,7 +1066,7 @@ impl ContainerEnv {
             let dir = target.parent().unwrap_or_else(|| target.clone());
             let name = String::from_utf8_lossy(target.file_name().unwrap_or_default()).into_owned();
             let temp = dir
-                .join(format!(".{name}.vied-{}.tmp", unique_suffix()).as_bytes())
+                .join(format!(".{name}.guru-{}.tmp", unique_suffix()).as_bytes())
                 .map_err(|e| {
                     EnvError::new(
                         EnvOp::Write,
@@ -1952,8 +1952,8 @@ esac
         let env = fake_env(recording_engine(dir.path()));
         let spec = CommandSpec::new("sh")
             .arg("-c")
-            .arg(r#"printf '%s' "$VIED_TEST_KEY""#)
-            .env("VIED_TEST_KEY", "s3cret value")
+            .arg(r#"printf '%s' "$GURU_TEST_KEY""#)
+            .env("GURU_TEST_KEY", "s3cret value")
             .stdout(StdioSpec::Piped);
         let mut child = env.spawn_process(&spec).await.expect("it starts");
         let mut out = String::new();
@@ -1964,7 +1964,7 @@ esac
             .expect("it reads");
         assert_eq!(out, "s3cret value");
         let args = std::fs::read_to_string(dir.path().join("args")).expect("the arguments");
-        assert!(args.lines().any(|a| a == "VIED_TEST_KEY"), "{args}");
+        assert!(args.lines().any(|a| a == "GURU_TEST_KEY"), "{args}");
         assert!(!args.contains("s3cret"), "{args}");
         let terminal = env.terminal_command(&spec).expect("a command");
         let words: Vec<String> = terminal
@@ -1972,13 +1972,13 @@ esac
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(words.iter().any(|w| w == "VIED_TEST_KEY"), "{words:?}");
+        assert!(words.iter().any(|w| w == "GURU_TEST_KEY"), "{words:?}");
         assert!(words.iter().all(|w| !w.contains("s3cret")), "{words:?}");
         assert!(
             terminal
                 .env_vars()
                 .iter()
-                .any(|(k, v)| k == "VIED_TEST_KEY" && v == "s3cret value")
+                .any(|(k, v)| k == "GURU_TEST_KEY" && v == "s3cret value")
         );
     }
 
@@ -2066,8 +2066,8 @@ esac
     #[tokio::test]
     async fn a_mount_the_container_does_not_see_here_is_not_used() {
         // Review M7 H-1: a remote engine's mount source, which names a folder that happens to
-        // exist here, was read and written here. The fake container's process is vied's own,
-        // in vied's mount namespace, so its mounts cannot be verified; reads and writes go
+        // exist here, was read and written here. The fake container's process is guru's own,
+        // in guru's mount namespace, so its mounts cannot be verified; reads and writes go
         // through the engine, which here runs its commands on this machine at the
         // destination.
         let dir = tempfile::tempdir().expect("a temporary directory");

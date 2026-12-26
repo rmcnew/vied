@@ -259,10 +259,10 @@ impl Lines<'_> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::search::{
+/// use guru::core::search::{
 ///     CaseRule, Haystack, Pattern, Replacement, SubstituteScope, plan_substitution,
 /// };
-/// use vied::core::text::{LineIdx, Text};
+/// use guru::core::text::{LineIdx, Text};
 ///
 /// let text = "a-b-c\nd-e";
 /// let pattern = Pattern::new("-", CaseRule::default())?;
@@ -432,8 +432,8 @@ pub fn plan_substitution(
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::search::{CaseRule, Pattern, matching_lines};
-/// use vied::core::text::{LineIdx, Text};
+/// use guru::core::search::{CaseRule, Pattern, matching_lines};
+/// use guru::core::text::{LineIdx, Text};
 ///
 /// let text = "ax\nb\ncx";
 /// let pattern = Pattern::new("x", CaseRule::default())?;

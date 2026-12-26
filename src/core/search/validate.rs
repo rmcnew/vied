@@ -228,7 +228,7 @@ const FLAGS: [char; 5] = ['i', 'm', 's', 'x', 'u'];
 /// # Examples
 ///
 /// ```
-/// use vied::core::search::validate;
+/// use guru::core::search::validate;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let info = validate(r"foo\d+")?;

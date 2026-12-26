@@ -47,7 +47,7 @@ impl HighlightLayer {
 /// # Examples
 ///
 /// ```
-/// use vied::core::theme::{Attributes, Color, HighlightLayer, Layers, Style};
+/// use guru::core::theme::{Attributes, Color, HighlightLayer, Layers, Style};
 ///
 /// let mut layers = Layers::new(Style::fg(Color::Indexed(7)));
 /// // The selection is added last, whatever order the layers are set in.

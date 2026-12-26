@@ -63,7 +63,7 @@ pub struct SortArgs {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::ex::sort::{SortKey, Radix, parse_sort};
+/// use guru::core::ex::sort::{SortKey, Radix, parse_sort};
 ///
 /// let args = parse_sort("n u /x=/ r")?;
 /// assert_eq!(args.key, SortKey::Number(Radix::Decimal));
@@ -82,7 +82,7 @@ pub fn parse_sort(args: &str) -> Result<SortArgs, ExError> {
             ' ' | '\t' => {}
             '"' => break,
             'i' => parsed.ignore_case = true,
-            // vied has no collation locale other than "C", where strcoll() is strcmp().
+            // guru has no collation locale other than "C", where strcoll() is strcmp().
             'l' => {}
             'r' => parsed.use_match = true,
             'u' => parsed.unique = true,
@@ -140,7 +140,7 @@ enum Key<'a> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::ex::sort::{parse_sort, sort_order};
+/// use guru::core::ex::sort::{parse_sort, sort_order};
 ///
 /// let lines = ["b2", "a10", "c1"];
 /// assert_eq!(sort_order(&lines, &parse_sort("")?, None, false)?, [1, 0, 2]);

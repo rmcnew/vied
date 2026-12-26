@@ -455,7 +455,7 @@ impl Editor {
         let valid = list.map_or(0, QuickfixList::valid_count);
         let index = list.map_or(0, QuickfixList::index);
         if let Err(message) = &result {
-            self.error(format!("vied: {title} could not run: {message}"));
+            self.error(format!("guru: {title} could not run: {message}"));
             return;
         }
         if valid == 0 {
@@ -517,7 +517,7 @@ impl Editor {
             Some(Ok(id)) => Some(id),
             Some(Err(_)) => {
                 self.error(format!(
-                    "vied: not a job number: {}",
+                    "guru: not a job number: {}",
                     call.command.args.trim()
                 ));
                 return;
@@ -535,14 +535,14 @@ impl Editor {
             }
             (Some("stop"), _) => self.job_stop(id),
             (Some("view"), _) => self.job_view(id),
-            (Some(other), _) => self.error(format!("vied: unknown :Job action \"{other}\"")),
+            (Some(other), _) => self.error(format!("guru: unknown :Job action \"{other}\"")),
         }
     }
 
     /// `:Job list`: the jobs kept, with their state, list, and command.
     fn job_list(&mut self) {
         if self.jobs.is_empty() {
-            self.info("vied: there are no jobs");
+            self.info("guru: there are no jobs");
             return;
         }
         let mut lines = vec!["  # state            list      command".to_string()];
@@ -575,11 +575,11 @@ impl Editor {
             }
             Some(job) => {
                 let id = job.id;
-                self.error(format!("vied: job {id} is not running"));
+                self.error(format!("guru: job {id} is not running"));
             }
             None => match id {
-                Some(id) => self.error(format!("vied: there is no job {id}")),
-                None => self.error("vied: no job is running"),
+                Some(id) => self.error(format!("guru: there is no job {id}")),
+                None => self.error("guru: no job is running"),
             },
         }
     }
@@ -593,8 +593,8 @@ impl Editor {
         };
         let Some((target, buffer)) = job.map(|job| (job.target, job.buffer)) else {
             match id {
-                Some(id) => self.error(format!("vied: there is no job {id}")),
-                None => self.error("vied: there are no jobs"),
+                Some(id) => self.error(format!("guru: there is no job {id}")),
+                None => self.error("guru: there are no jobs"),
             }
             return;
         };
@@ -605,7 +605,7 @@ impl Editor {
                 .find(|job| job.buffer == buffer)
                 .map(|job| job.id);
             self.error(format!(
-                "vied: the output of job {} was wiped out",
+                "guru: the output of job {} was wiped out",
                 id.unwrap_or_default()
             ));
             return;
@@ -951,7 +951,7 @@ mod tests {
         let _ = press(&mut editor, &format!(":Job view {}<CR>", job.id));
         assert_eq!(
             message_text(&editor),
-            format!("vied: the output of job {} was wiped out", job.id)
+            format!("guru: the output of job {} was wiped out", job.id)
         );
     }
 
@@ -1074,7 +1074,7 @@ mod tests {
         let _ = done(&mut editor, job.id, Err("sh: not found".to_string()));
         assert_eq!(
             message_text(&editor),
-            "vied: :lmake could not run: sh: not found"
+            "guru: :lmake could not run: sh: not found"
         );
     }
 
@@ -1093,11 +1093,11 @@ mod tests {
         });
         let _ = done(&mut editor, job.id, ended);
         let _ = press(&mut editor, ":Job stop<CR>");
-        assert_eq!(message_text(&editor), "vied: no job is running");
+        assert_eq!(message_text(&editor), "guru: no job is running");
         let _ = press(&mut editor, &format!(":Job stop {}<CR>", job.id));
         assert_eq!(
             message_text(&editor),
-            format!("vied: job {} is not running", job.id)
+            format!("guru: job {} is not running", job.id)
         );
         assert!(
             editor
@@ -1111,7 +1111,7 @@ mod tests {
     #[test]
     fn grep_inside_normal_or_global_waits_for_the_job() {
         // `:help :grep`: Vim runs the command to its end before the next one. Inside
-        // `:normal`, `:g`, and `:cdo` vied waits for the job, and typed keys wait with it;
+        // `:normal`, `:g`, and `:cdo` guru waits for the job, and typed keys wait with it;
         // without `!` the cursor then goes to the first entry, as in Vim.
         let mut editor = started();
         let job = started_job(&press(&mut editor, ":normal :grep four<C-v><CR>x<CR>"));
@@ -1407,15 +1407,15 @@ mod tests {
     fn job_commands_check_their_arguments() {
         let mut editor = started();
         let _ = press(&mut editor, ":Job view<CR>");
-        assert_eq!(message_text(&editor), "vied: there are no jobs");
+        assert_eq!(message_text(&editor), "guru: there are no jobs");
         let _ = press(&mut editor, ":Job<CR>");
-        assert_eq!(message_text(&editor), "vied: there are no jobs");
+        assert_eq!(message_text(&editor), "guru: there are no jobs");
         let _ = press(&mut editor, ":Job stop 9<CR>");
-        assert_eq!(message_text(&editor), "vied: there is no job 9");
+        assert_eq!(message_text(&editor), "guru: there is no job 9");
         let _ = press(&mut editor, ":Job frob<CR>");
-        assert_eq!(message_text(&editor), "vied: unknown :Job action \"frob\"");
+        assert_eq!(message_text(&editor), "guru: unknown :Job action \"frob\"");
         let _ = press(&mut editor, ":Job stop x<CR>");
-        assert_eq!(message_text(&editor), "vied: not a job number: stop x");
+        assert_eq!(message_text(&editor), "guru: not a job number: stop x");
         let _ = press(&mut editor, ":Job stop 1 2<CR>");
         assert_eq!(message_text(&editor), "E488: Trailing characters: 2");
         let _ = press(&mut editor, ":Job list 3<CR>");

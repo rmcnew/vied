@@ -16,7 +16,7 @@ use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::Graphemes;
+/// use guru::core::text::Graphemes;
 ///
 /// let rope = Rope::from_str("e\u{301}x");
 /// let clusters: Vec<(usize, String)> = Graphemes::new(rope.slice(..))
@@ -91,7 +91,7 @@ impl<'a> Iterator for Graphemes<'a> {
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::next_grapheme_boundary;
+/// use guru::core::text::next_grapheme_boundary;
 ///
 /// let rope = Rope::from_str("a👍🏽b");
 /// assert_eq!(next_grapheme_boundary(rope.slice(..), 1), Some(9));
@@ -130,7 +130,7 @@ pub fn next_grapheme_boundary(text: RopeSlice<'_>, offset: usize) -> Option<usiz
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::prev_grapheme_boundary;
+/// use guru::core::text::prev_grapheme_boundary;
 ///
 /// let rope = Rope::from_str("ae\u{301}");
 /// assert_eq!(prev_grapheme_boundary(rope.slice(..), 4), Some(1));
@@ -169,7 +169,7 @@ pub fn prev_grapheme_boundary(text: RopeSlice<'_>, offset: usize) -> Option<usiz
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::is_grapheme_boundary;
+/// use guru::core::text::is_grapheme_boundary;
 ///
 /// let rope = Rope::from_str("ae\u{301}");
 /// assert!(is_grapheme_boundary(rope.slice(..), 1));

@@ -20,7 +20,7 @@ const PROGRESS_STEP: u64 = 1024 * 1024;
 /// One mebibyte, the unit of `[files] max_file_size_mib`.
 pub const MIB: u64 = 1024 * 1024;
 
-/// The largest file vied reads unless configured otherwise: 1024 MiB.
+/// The largest file guru reads unless configured otherwise: 1024 MiB.
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 1024 * MIB;
 
 /// The default of `[files] hash_limit_mib`: files up to this size are hashed.

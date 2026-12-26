@@ -1,4 +1,4 @@
-//! `[agents.<name>]` (design §16.1, §17.2, plan M8.1): how vied starts each AI agent, and what
+//! `[agents.<name>]` (design §16.1, §17.2, plan M8.1): how guru starts each AI agent, and what
 //! the agent may do without asking.
 
 use std::collections::BTreeMap;
@@ -132,7 +132,7 @@ fn agent(name: &str, value: &toml::Value) -> Result<AgentOverride, FieldError> {
                 key.clone(),
                 format!(
                     "unknown field `{key}`, expected one of {}",
-                    AGENT_FIELDS.join(", ")
+                    super::quoted_list(AGENT_FIELDS)
                 ),
             ));
         }

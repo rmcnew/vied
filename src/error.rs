@@ -3,7 +3,7 @@
 //! Each module defines its own error enum; [`Error`] joins them with `#[from]` conversions, so
 //! that `?` works across module boundaries while each error keeps its structure and source.
 
-/// Any error from vied.
+/// Any error from guru.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Starting the application failed.
@@ -66,6 +66,9 @@ pub enum Error {
     /// A crash-recovery file is malformed.
     #[error(transparent)]
     Format(#[from] crate::persist::format::FormatError),
+    /// An undo file could not be written or used.
+    #[error(transparent)]
+    UndoFile(#[from] crate::persist::undo::UndoFileError),
     /// The connection to a language server failed.
     #[error(transparent)]
     Rpc(#[from] crate::lsp::jsonrpc::RpcError),
@@ -96,7 +99,7 @@ pub enum Error {
     /// An item of 'diffopt' is not accepted.
     #[error(transparent)]
     DiffOpt(#[from] crate::core::diff::DiffOptError),
-    /// `git` gave no answer, or one vied cannot read.
+    /// `git` gave no answer, or one guru cannot read.
     #[error(transparent)]
     Git(#[from] crate::core::git::GitError),
 }

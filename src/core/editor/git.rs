@@ -483,12 +483,12 @@ impl Editor {
                 repo.state = RepoState::Missing;
                 if !self.git.missing_shown {
                     self.git.missing_shown = true;
-                    self.error("vied: git is not installed; Git features are off");
+                    self.error("guru: git is not installed; Git features are off");
                 }
             }
             Err(error) => {
                 repo.state = RepoState::Failed;
-                self.error(format!("vied: git: {error}"));
+                self.error(format!("guru: git: {error}"));
             }
         }
         self.redraw = true;
@@ -520,7 +520,7 @@ impl Editor {
                 repo.status = Some(status);
                 self.redraw = true;
             }
-            Err(error) => self.error(format!("vied: git: {error}")),
+            Err(error) => self.error(format!("guru: git: {error}")),
         }
         if index_changed {
             self.index_changed(index);
@@ -817,15 +817,15 @@ impl Editor {
         match signs.map(|s| (s.base_state, s.base.clone(), s.base_error.clone())) {
             Some((BaseState::Known, Some(base), _)) => Some(base),
             Some((BaseState::Known, None, Some(error))) => {
-                self.error(format!("vied: git: {error}"));
+                self.error(format!("guru: git: {error}"));
                 None
             }
             Some((BaseState::Known, None, None)) => {
-                self.error("vied: the file is not in the index");
+                self.error("guru: the file is not in the index");
                 None
             }
             _ => {
-                self.error("vied: the index version is not read yet; try again");
+                self.error("guru: the index version is not read yet; try again");
                 None
             }
         }
@@ -982,7 +982,7 @@ impl Editor {
             ["blame"] => self.git_blame_command(),
             ["diff"] => self.git_diff(),
             _ => self.error(format!(
-                "vied: :Git {}: use hunk preview, hunk reset, blame, or diff",
+                "guru: :Git {}: use hunk preview, hunk reset, blame, or diff",
                 args.trim()
             )),
         }
@@ -1001,9 +1001,9 @@ impl Editor {
             .and_then(|i| self.git.repos.get(i))
             .is_some_and(|r| r.state == RepoState::Untrusted);
         if untrusted {
-            self.error("vied: Git is off until the project is trusted (:Trust)");
+            self.error("guru: Git is off until the project is trusted (:Trust)");
         } else {
-            self.error("vied: the file is not in a Git repository");
+            self.error("guru: the file is not in a Git repository");
         }
         None
     }
@@ -1015,7 +1015,7 @@ impl Editor {
             return;
         }
         let Some(hunk) = self.hunk_at_cursor() else {
-            self.error("vied: no hunk at the cursor");
+            self.error("guru: no hunk at the cursor");
             return;
         };
         let buffer = self.window.buffer();
@@ -1052,7 +1052,7 @@ impl Editor {
             return;
         }
         let Some(hunk) = self.hunk_at_cursor() else {
-            self.error("vied: no hunk at the cursor");
+            self.error("guru: no hunk at the cursor");
             return;
         };
         let Some(base) = self.index_version() else {
@@ -1154,7 +1154,7 @@ impl Editor {
                 }
                 self.redraw = true;
             }
-            Err(error) if command => self.error(format!("vied: git: {error}")),
+            Err(error) if command => self.error(format!("guru: git: {error}")),
             Err(error) => tracing::debug!(%error, "no blame for the cursor line"),
         }
     }

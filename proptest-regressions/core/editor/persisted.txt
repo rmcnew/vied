@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b69497e974b2e781ddd3ddf997532c05797b91baa7b7204b4f52270417443833 # shrinks to state = SavedState { command_history: [], search_history: [], recent_files: [], trust: [], registers: [SavedRegister { name: '0', kind: Charwise, lines: 2, time: 0 }], marks: [], exits: [SavedPlace { file: "/", pos: SavedPosition { line: 18446744073709551615, col: 0 }, time: 0 }, SavedPlace { file: "/a.txt", pos: SavedPosition { line: 0, col: 0 }, time: 0 }], jumps: [], files: [] }, early = false, commands = ["`1", "\"0P", ":marks<CR>"]

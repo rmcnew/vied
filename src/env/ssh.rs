@@ -1,8 +1,8 @@
 //! SSH hosts as an [`Environment`] (design §10.3, D12, plan M7.2).
 //!
-//! vied runs the system `ssh` as a multiplexing master itself, so that the user's
+//! guru runs the system `ssh` as a multiplexing master itself, so that the user's
 //! `~/.ssh/config` (aliases, `ProxyJump`, identities, agents) applies and interactive
-//! authentication can go through vied's askpass helper (design Q1): the `openssh` crate's own
+//! authentication can go through guru's askpass helper (design Q1): the `openssh` crate's own
 //! launcher always passes `BatchMode=yes`. Host keys are checked strictly
 //! (`StrictHostKeyChecking=yes`, never weakened): an unknown or changed key fails with a message
 //! that says how to verify the host with `ssh`. Once the master runs, the `openssh` crate
@@ -54,8 +54,8 @@ const READ_CHUNK: u32 = 64 * 1024;
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
-/// How long the master connection lives without clients after vied is gone: it ends soon
-/// after vied exits or crashes, and vied keeps an SFTP channel open while it runs.
+/// How long the master connection lives without clients after guru is gone: it ends soon
+/// after guru exits or crashes, and guru keeps an SFTP channel open while it runs.
 const CONTROL_PERSIST: &str = "60";
 
 /// The longest control socket path: macOS allows 104 bytes for a socket's path, and `ssh`
@@ -65,7 +65,7 @@ pub const MAX_CONTROL_PATH: usize = 104 - 18;
 /// Relays prompts from `ssh` to the user while a connection is made (design Q1, G23).
 pub trait Askpass: Send + Sync + fmt::Debug {
     /// Opens the window in which prompts for connecting `env` are accepted, and returns the
-    /// variables to give that `ssh` process, which point `SSH_ASKPASS` at vied's helper and
+    /// variables to give that `ssh` process, which point `SSH_ASKPASS` at guru's helper and
     /// carry a token for this connection only. The window closes when the ticket is dropped.
     /// `None` if prompts cannot be relayed: `ssh` then runs with `BatchMode=yes`.
     fn begin(&self, env: &EnvId) -> Option<AskpassTicket>;
@@ -101,7 +101,7 @@ impl fmt::Debug for AskpassTicket {
     }
 }
 
-/// How vied connects to SSH hosts.
+/// How guru connects to SSH hosts.
 #[derive(Clone)]
 pub struct SshOptions {
     /// The `ssh` program.
@@ -400,7 +400,7 @@ impl SshEnv {
         )
     }
 
-    /// The options every `ssh` command vied runs for this host shares.
+    /// The options every `ssh` command guru runs for this host shares.
     fn common_args(&self, cmd: &mut Vec<OsString>) {
         if let Some(config) = &self.options.config_file {
             cmd.push("-F".into());
@@ -497,7 +497,7 @@ impl SshEnv {
             Some(log.clone().into_boxed_path()),
         );
         let session = if session.check().await.is_ok() {
-            // A master from before (an idle disconnect, or another vied) still runs.
+            // A master from before (an idle disconnect, or another guru) still runs.
             session
         } else {
             drop(session);
@@ -848,7 +848,7 @@ impl SshEnv {
         let dir = target.parent().unwrap_or_else(|| target.clone());
         let name = String::from_utf8_lossy(target.file_name().unwrap_or_default()).into_owned();
         let temp = dir
-            .join(fitted_name(".", &name, &format!(".vied-{}.tmp", unique_suffix())).as_bytes())
+            .join(fitted_name(".", &name, &format!(".guru-{}.tmp", unique_suffix())).as_bytes())
             .map_err(|e| {
                 Replace::Failed(EnvError::new(
                     EnvOp::Write,
@@ -1840,7 +1840,7 @@ mod tests {
 
     #[test]
     fn control_paths_are_short_and_differ_by_host() {
-        let options = SshOptions::new(PathBuf::from("/run/user/1000/vied/ssh"));
+        let options = SshOptions::new(PathBuf::from("/run/user/1000/guru/ssh"));
         let one = SshEnv::new(host(), options.clone());
         let other = SshEnv::new(SshHost::new(None, "build-01", None).expect("host"), options);
         let (a, _) = one.control_paths();
@@ -1851,7 +1851,7 @@ mod tests {
 
     #[test]
     fn terminal_commands_go_through_the_connection_without_a_new_login() {
-        let options = SshOptions::new(PathBuf::from("/run/vied/ssh"));
+        let options = SshOptions::new(PathBuf::from("/run/guru/ssh"));
         let env = SshEnv::new(host(), options);
         let spec = CommandSpec::new("sh")
             .args(["-c", "ls 'a b'"])

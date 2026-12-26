@@ -4,7 +4,7 @@
 //! markers, else the nearest that holds `.git`, else the file's own directory. Directories are
 //! examined through the environment, so the same rules hold for remote files. A program is
 //! installed when it names an executable file, or when one of the `PATH` directories holds an
-//! executable file of that name: vied's own `PATH` on the local machine, and the one the
+//! executable file of that name: guru's own `PATH` on the local machine, and the one the
 //! remote machine's `sh` has elsewhere (looked through by a script, as `exec` looks).
 
 use std::time::Duration;

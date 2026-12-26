@@ -162,7 +162,7 @@ impl Editor {
             .map(|(a, s)| (a.key.clone(), a.uri.clone(), s.encoding));
         let Some((key, uri, encoding)) = found else {
             self.error(format!(
-                "vied: no language server of this buffer offers {feature}"
+                "guru: no language server of this buffer offers {feature}"
             ));
             return None;
         };
@@ -207,7 +207,7 @@ impl Editor {
                 ) {
                     return;
                 }
-                self.error(format!("vied: {}: {error}", pending.key.name));
+                self.error(format!("guru: {}: {error}", pending.key.name));
                 return;
             }
         };
@@ -354,7 +354,7 @@ impl Editor {
             .map(|h| markdown_lines(&hover_text(h.contents)))
             .unwrap_or_default();
         if lines.is_empty() {
-            self.info("vied: no information here");
+            self.info("guru: no information here");
             return;
         }
         self.open_popup(lines);
@@ -384,7 +384,7 @@ impl Editor {
 
     fn show_signature_help(&mut self, help: Option<lsp_types::SignatureHelp>) {
         let Some(help) = help.filter(|h| !h.signatures.is_empty()) else {
-            self.info("vied: no signature here");
+            self.info("guru: no signature here");
             return;
         };
         let active = help
@@ -487,12 +487,12 @@ impl Editor {
     ) {
         let encoding = self.lsp_encoding(&pending.key);
         match locations.as_slice() {
-            [] => self.error(format!("vied: no {} found", kind.name())),
+            [] => self.error(format!("guru: no {} found", kind.name())),
             [one] => {
                 let Some((location, position, units)) =
                     self.lsp_place(one, pending.key.env.clone(), encoding)
                 else {
-                    self.error("vied: the server named a place that is not a local file");
+                    self.error("guru: the server named a place that is not a local file");
                     return;
                 };
                 self.jump_to(location, position, units);
@@ -559,7 +559,7 @@ impl Editor {
         locations: Vec<lsp_types::Location>,
     ) {
         if locations.is_empty() {
-            self.error("vied: no references found");
+            self.error("guru: no references found");
             return;
         }
         let encoding = self.lsp_encoding(&pending.key);
@@ -625,7 +625,7 @@ impl Editor {
             .map(|d| (d.start, d.summary(), d.severity))
         });
         let Some((start, summary, severity)) = target else {
-            self.error("vied: no diagnostics");
+            self.error("guru: no diagnostics");
             return;
         };
         self.set_pcmark();
@@ -650,7 +650,7 @@ impl Editor {
             })
             .unwrap_or_default();
         if lines.is_empty() {
-            self.info("vied: no diagnostics on this line");
+            self.info("guru: no diagnostics on this line");
             return;
         }
         self.open_popup(lines);
@@ -687,7 +687,7 @@ impl Editor {
             })
             .unwrap_or_default();
         if entries.is_empty() {
-            self.info("vied: no diagnostics");
+            self.info("guru: no diagnostics");
             return;
         }
         self.set_location_list(":Lsp diagnostics", entries);
@@ -764,7 +764,7 @@ impl Editor {
             }
         }
         if flat.is_empty() {
-            self.error("vied: no symbols in this buffer");
+            self.error("guru: no symbols in this buffer");
             return;
         }
         let Some(text) = self.buffers.get(pending.buffer).map(|b| b.text().clone()) else {
@@ -814,7 +814,7 @@ impl Editor {
         let buffer = self.window.buffer();
         let found = self.lsp_symbols_server();
         let Some(key) = found else {
-            self.error("vied: no running language server offers workspace symbols");
+            self.error("guru: no running language server offers workspace symbols");
             return;
         };
         let serial = match self.lsp_symbol_search.take() {

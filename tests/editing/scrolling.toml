@@ -2,7 +2,7 @@
 # text rows, a status line, and a command line, and 'scrolloff' is 5.
 #
 # Vim in silent Ex mode has no screen and updates the window inconsistently, so these cases
-# run in vied only; their expectations follow Vim's update_topline(), scroll_cursor_halfway(),
+# run in guru only; their expectations follow Vim's update_topline(), scroll_cursor_halfway(),
 # and pagescroll().
 
 # 50G puts line 50 in the middle (topline 40); H goes to topline + 'scrolloff'.

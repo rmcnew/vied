@@ -5,6 +5,7 @@
 //! line leaves marks on that line where they are, as in Vim. A lowercase mark on a deleted
 //! line is removed.
 
+use contracts::*;
 use serde::{Deserialize, Serialize};
 
 use crate::core::text::{ByteCol, ChangeRecord, ChangeSet, LineIdx, Position};
@@ -142,6 +143,19 @@ impl BufferMarks {
     #[must_use]
     pub fn change_index(&self) -> Option<usize> {
         self.change_index
+    }
+
+    /// Puts the change list an earlier session kept (design §18) before this session's
+    /// changes, keeping the newest [`CHANGE_LIST_SIZE`].
+    #[ensures(self.changes.len() <= CHANGE_LIST_SIZE, "the change list stays within its size")]
+    #[ensures(self.change_index.is_none(), "g; starts from the newest change")]
+    pub fn restore_changes(&mut self, older: &[Position]) {
+        let mut changes = older.to_vec();
+        changes.append(&mut self.changes);
+        let extra = changes.len().saturating_sub(CHANGE_LIST_SIZE);
+        changes.drain(..extra);
+        self.changes = changes;
+        self.change_index = None;
     }
 
     /// Records a change at `pos` for `'.` and the change list. As in Vim, a change on the same
@@ -288,6 +302,27 @@ impl JumpList {
         self.index = self.entries.len();
     }
 
+    /// Puts the jumps an earlier session kept (design §18) before this window's: an older jump
+    /// to a line this list has already is dropped, and the newest [`JUMP_LIST_SIZE`] are kept.
+    /// The list is past its newest entry afterwards.
+    #[ensures(self.entries.len() <= JUMP_LIST_SIZE, "the jump list stays within its size")]
+    #[ensures(self.index == self.entries.len(), "the list is past its newest entry")]
+    pub fn restore(&mut self, older: &[Jump]) {
+        let mut entries: Vec<Jump> = Vec::with_capacity(older.len() + self.entries.len());
+        for jump in older.iter().chain(&self.entries).rev() {
+            if !entries
+                .iter()
+                .any(|j| j.buffer == jump.buffer && j.pos.line == jump.pos.line)
+            {
+                entries.push(*jump);
+            }
+        }
+        entries.truncate(JUMP_LIST_SIZE);
+        entries.reverse();
+        self.entries = entries;
+        self.index = self.entries.len();
+    }
+
     /// Moves `count` entries back (`<C-o>`); `current` is recorded first when leaving the end
     /// of the list, so that `<C-i>` can come back.
     pub fn older(&mut self, count: usize, current: Jump) -> Option<Jump> {
@@ -400,9 +435,9 @@ impl TagStack {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::buffer::BufferId;
-    /// use vied::core::marks::{Jump, TagStack, TagStackError};
-    /// use vied::core::text::Position;
+    /// use guru::core::buffer::BufferId;
+    /// use guru::core::marks::{Jump, TagStack, TagStackError};
+    /// use guru::core::text::Position;
     ///
     /// let mut stack = TagStack::default();
     /// assert_eq!(stack.pop(1), Err(TagStackError::Empty));

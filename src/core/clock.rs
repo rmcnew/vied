@@ -19,7 +19,7 @@ pub trait Clock: Send + Sync + fmt::Debug {
 ///
 /// ```
 /// use std::time::Duration;
-/// use vied::core::clock::{Clock, ManualClock};
+/// use guru::core::clock::{Clock, ManualClock};
 ///
 /// let clock = ManualClock::default();
 /// clock.advance(Duration::from_millis(5));

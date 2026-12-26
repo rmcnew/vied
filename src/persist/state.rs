@@ -1,13 +1,13 @@
-//! The state file, `$XDG_STATE_HOME/vied/state.json` (design §18, plan M2.11).
+//! The state file, `$XDG_STATE_HOME/guru/state.json` (design §18, plan M2.11).
 //!
 //! The file holds a [`SavedState`] as JSON, with a format version: `{"version":1, ...}`.
-//! Several vied instances can run at once, so a write never just replaces the file. It takes
+//! Several guru instances can run at once, so a write never just replaces the file. It takes
 //! an advisory lock on `state.lock`, waiting a bounded time, re-reads the file, merges it with
 //! the instance's state by timestamp ([`SavedState::merge`]), and replaces the file atomically:
 //! the new contents go to a temporary file of mode 0600, which is synced and renamed over the
 //! old one. Two instances that exit together therefore keep each other's entries.
 //!
-//! A file written by a newer vied (a later format version) is left untouched: the instance
+//! A file written by a newer guru (a later format version) is left untouched: the instance
 //! keeps its state in memory and says so. A corrupt file is moved aside to
 //! `state.json.corrupt-<seconds>` (with `-1`, `-2`, ... added if that name is taken, so an
 //! earlier backup is never replaced) and a new file is started. A file that cannot be read at
@@ -46,17 +46,17 @@ const BACKUP_NAMES: u32 = 1000;
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
     /// Another instance held the lock longer than the bounded wait.
-    #[error("{path} is locked by another vied: gave up after {waited:?}")]
+    #[error("{path} is locked by another guru: gave up after {waited:?}")]
     Busy {
         /// The lock file.
         path: PathBuf,
         /// How long the write waited.
         waited: Duration,
     },
-    /// The file was written by a newer vied; it is left untouched.
+    /// The file was written by a newer guru; it is left untouched.
     #[error(
-        "{path} was written by a newer vied (format {version}, this one reads {STATE_VERSION}); \
-         it is left untouched and this session's history is not saved"
+        "{path} was written by a newer guru (format {version}, this one reads {STATE_VERSION}); \
+         it is left untouched and this session's state is not saved"
     )]
     Newer {
         /// The state file.
@@ -139,7 +139,7 @@ enum OnDisk {
     /// There is no file.
     Missing,
     /// A file in the current format.
-    State(SavedState),
+    State(Box<SavedState>),
     /// A file in a later format.
     Newer(u64),
     /// A file that cannot be parsed, and why.
@@ -152,8 +152,8 @@ enum OnDisk {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::state::{SavedHistoryEntry, SavedState};
-/// use vied::persist::StateStore;
+/// use guru::core::state::{SavedHistoryEntry, SavedState};
+/// use guru::persist::StateStore;
 ///
 /// let dir = tempfile::tempdir()?;
 /// let store = StateStore::new(dir.path());
@@ -176,15 +176,18 @@ enum OnDisk {
 pub struct StateStore {
     dir: PathBuf,
     lock_wait: Duration,
+    /// Registers are kept (`[persist] registers`).
+    registers: bool,
 }
 
 impl StateStore {
-    /// The state file in `dir`, which must exist (vied's state directory, mode 0700).
+    /// The state file in `dir`, which must exist (guru's state directory, mode 0700).
     #[must_use]
     pub fn new(dir: &Path) -> Self {
         StateStore {
             dir: dir.to_path_buf(),
             lock_wait: DEFAULT_LOCK_WAIT,
+            registers: true,
         }
     }
 
@@ -192,6 +195,39 @@ impl StateStore {
     #[must_use]
     pub fn with_lock_wait(mut self, wait: Duration) -> Self {
         self.lock_wait = wait;
+        self
+    }
+
+    /// Keeps registers in the file, or not (`[persist] registers = false`): without them,
+    /// the registers earlier sessions kept are neither read nor kept, so that the next write
+    /// removes them from the file (review M9 M-1).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use guru::core::state::{SavedRegister, SavedState};
+    /// use guru::persist::StateStore;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let register = SavedRegister {
+    ///     name: 'a',
+    ///     lines: vec!["kept".to_string()],
+    ///     time: 1,
+    ///     ..SavedRegister::default()
+    /// };
+    /// let state = SavedState { registers: vec![register], ..SavedState::default() };
+    /// StateStore::new(dir.path()).save(&state, 100)?;
+    /// let off = StateStore::new(dir.path()).with_registers(false);
+    /// assert!(off.load(100).state.registers.is_empty());
+    /// off.save(&SavedState::default(), 100)?;
+    /// assert!(StateStore::new(dir.path()).load(100).state.registers.is_empty());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_registers(mut self, registers: bool) -> Self {
+        self.registers = registers;
         self
     }
 
@@ -205,7 +241,7 @@ impl StateStore {
     ///
     /// A missing file gives an empty state. A corrupt file is moved aside, if the lock can
     /// be taken, and an empty state is returned with a notice; so is one written by a newer
-    /// vied, which is left untouched, and one that cannot be read. Reading never waits for
+    /// guru, which is left untouched, and one that cannot be read. Reading never waits for
     /// the lock longer than the bounded wait, and reads without it after that: a write
     /// replaces the file atomically, so a read never sees half of one.
     #[ensures(
@@ -235,8 +271,11 @@ impl StateStore {
             OnDisk::Missing => LoadedState::default(),
             OnDisk::State(mut state) => {
                 state.merge(&SavedState::default(), limit);
+                if !self.registers {
+                    state.registers.clear();
+                }
                 LoadedState {
-                    state,
+                    state: *state,
                     notice: None,
                 }
             }
@@ -283,7 +322,7 @@ impl StateStore {
             source,
         })? {
             OnDisk::Missing => SavedState::default(),
-            OnDisk::State(on_disk) => on_disk,
+            OnDisk::State(on_disk) => *on_disk,
             OnDisk::Newer(version) => return Err(StateError::Newer { path, version }),
             OnDisk::Corrupt(reason) => match move_aside(&path, reason, SystemTime::now()) {
                 error @ StateError::CorruptKept { .. } => return Err(error),
@@ -295,6 +334,9 @@ impl StateStore {
         };
         // The file's entries are older than this instance's when they share a second.
         merged.merge(state, limit);
+        if !self.registers {
+            merged.registers.clear();
+        }
         self.write(&merged).map_err(|source| StateError::Io {
             action: "write",
             path,
@@ -421,7 +463,7 @@ fn parse(bytes: &[u8]) -> OnDisk {
         return OnDisk::Corrupt(format!("unknown format version {version}"));
     }
     match serde_json::from_slice::<StateFileIn>(bytes) {
-        Ok(file) => OnDisk::State(file.state),
+        Ok(file) => OnDisk::State(Box::new(file.state)),
         Err(error) => OnDisk::Corrupt(error.to_string()),
     }
 }
@@ -562,6 +604,100 @@ mod tests {
         // The limit keeps the newest.
         first.save(&SavedState::default(), 2)?;
         assert_eq!(texts(&first.load(10).state), ["from a", "old"]);
+        Ok(())
+    }
+
+    #[test]
+    fn two_instances_merge_their_marks_registers_and_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::core::state::{SavedFile, SavedPlace, SavedPosition, SavedRegister};
+        let dir = tempfile::tempdir()?;
+        let first = StateStore::new(dir.path());
+        let second = StateStore::new(dir.path());
+        let register = |name, text: &str, time| SavedRegister {
+            name,
+            lines: vec![text.to_string()],
+            time,
+            ..SavedRegister::default()
+        };
+        let file = |name: &str, time| SavedFile {
+            file: name.to_string(),
+            time,
+            last: Some(SavedPosition { line: time, col: 0 }),
+            ..SavedFile::default()
+        };
+        let jump = |line, time| SavedPlace {
+            file: "/j".to_string(),
+            pos: SavedPosition { line, col: 0 },
+            time,
+        };
+        first.save(
+            &SavedState {
+                registers: vec![register('a', "first", 5), register('b', "first", 5)],
+                files: vec![file("/shared", 5), file("/first", 5)],
+                jumps: vec![jump(1, 5), jump(2, 5)],
+                ..SavedState::default()
+            },
+            10,
+        )?;
+        second.save(
+            &SavedState {
+                registers: vec![register('a', "second", 9)],
+                files: vec![file("/shared", 9)],
+                jumps: vec![jump(2, 9), jump(3, 9)],
+                ..SavedState::default()
+            },
+            10,
+        )?;
+        let state = first.load(10).state;
+        let registers: Vec<(char, &str)> = state
+            .registers
+            .iter()
+            .map(|r| (r.name, r.lines.first().map_or("", String::as_str)))
+            .collect();
+        assert_eq!(registers, [('b', "first"), ('a', "second")]);
+        let files: Vec<(&str, u64)> = state
+            .files
+            .iter()
+            .map(|f| (f.file.as_str(), f.time))
+            .collect();
+        assert_eq!(files, [("/first", 5), ("/shared", 9)]);
+        let jumps: Vec<u64> = state.jumps.iter().map(|j| j.pos.line).collect();
+        assert_eq!(jumps, [1, 2, 3]);
+        let mode = fs::metadata(first.path())?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        Ok(())
+    }
+
+    #[test]
+    fn with_registers_off_the_kept_registers_are_removed() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Regression (review M9 M-1): `[persist] registers = false` merged the registers
+        // earlier sessions kept back into the file forever.
+        use crate::core::state::SavedRegister;
+        let dir = tempfile::tempdir()?;
+        let register = SavedRegister {
+            name: 'a',
+            lines: vec!["secret".to_string()],
+            time: 1,
+            ..SavedRegister::default()
+        };
+        let with = SavedState {
+            registers: vec![register],
+            ..commands(&[("w", 1)])
+        };
+        StateStore::new(dir.path()).save(&with, 10)?;
+        let off = StateStore::new(dir.path()).with_registers(false);
+        let loaded = off.load(10).state;
+        assert!(loaded.registers.is_empty());
+        assert_eq!(texts(&loaded), ["w"]);
+        off.save(&commands(&[("q", 2)]), 10)?;
+        let raw = fs::read_to_string(off.path())?;
+        assert!(!raw.contains("secret"), "{raw}");
+        assert_eq!(
+            texts(&StateStore::new(dir.path()).load(10).state),
+            ["w", "q"]
+        );
         Ok(())
     }
 

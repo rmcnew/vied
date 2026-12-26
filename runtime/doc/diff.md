@@ -9,7 +9,7 @@ The buffers in diff mode belong to a tab page: each tab page can compare its own
 
 ## Starting diff mode {#start-vimdiff}
 
-#### `vied -d {file1} {file2} [{file3} [{file4}]]` {#-d}
+#### `guru -d {file1} {file2} [{file3} [{file4}]]` {#-d}
 
 Opens each file in a window of its own, side by side (stacked with `-o`), and puts every
 window in diff mode. `-d` takes two to four files. A count, as in `-o1` or `-O1`, opens that
@@ -138,7 +138,7 @@ last difference (`inline:simple`).
   (`algorithm:myers` gives it). Both are built in, so 'diffexpr' and `diffopt-internal` do not
   apply, and `algorithm:patience`, `algorithm:minimal`, `linematch`, and `inline:word` are not
   accepted.
-- `vied -d` takes two to four files; Vim also takes one.
+- `guru -d` takes two to four files; Vim also takes one.
 - The collapsed regions are not folds: 'foldmethod', 'foldcolumn', and the other fold commands
   do not exist, the regions belong to the tab page's comparison rather than to each window,
   and a command that moves the cursor into a region expands it.

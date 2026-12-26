@@ -1,10 +1,10 @@
 //! Workspace edits stay in their project (design G20, G29, plan M5.7).
 //!
-//! A server is a program from outside vied, and a hostile or confused one could ask to edit
+//! A server is a program from outside guru, and a hostile or confused one could ask to edit
 //! shell startup files, SSH keys, or `.git/hooks/` and gain code execution. So every document
 //! a workspace edit touches is resolved through the environment, following symbolic links,
-//! and must lie under the project root (also resolved), outside `.git/`, `.vied/`, and
-//! `.devcontainer/`; otherwise the whole edit is rejected. vied advertises no resource
+//! and must lie under the project root (also resolved), outside `.git/`, `.guru/`, and
+//! `.devcontainer/`; otherwise the whole edit is rejected. guru advertises no resource
 //! operations, and an edit that creates, renames, or deletes files is rejected too.
 
 use lsp_types::{DocumentChangeOperation, DocumentChanges, Uri, WorkspaceEdit};
@@ -14,8 +14,8 @@ use crate::core::lsp::uri::uri_to_path;
 use crate::env::EnvHandle;
 
 /// Directories inside a project that no workspace edit may touch: their files run code (Git
-/// hooks, vied's project configuration, the development container's definition).
-pub(crate) const PROTECTED: &[&[u8]] = &[b".git", b".vied", b".devcontainer"];
+/// hooks, guru's project configuration, the development container's definition).
+pub(crate) const PROTECTED: &[&[u8]] = &[b".git", b".guru", b".devcontainer"];
 
 /// The documents an edit touches, or why it is rejected before any path is looked at. Both
 /// `changes` and `documentChanges` are checked, although the editor applies only the second
@@ -32,7 +32,7 @@ fn documents(edit: &WorkspaceEdit) -> Result<Vec<&Uri>, String> {
                 match operation {
                     DocumentChangeOperation::Edit(e) => uris.push(&e.text_document.uri),
                     DocumentChangeOperation::Op(_) => {
-                        return Err("vied does not create, rename, or delete files for a \
+                        return Err("guru does not create, rename, or delete files for a \
                                     language server"
                             .to_string());
                     }
@@ -141,10 +141,10 @@ mod tests {
         let memory = MemoryEnv::new();
         memory.add_file(&path("/p/src/a.rs"), "");
         memory.add_file(&path("/p/.git/hooks/pre-commit"), "");
-        memory.add_file(&path("/p/.vied/config.toml"), "");
+        memory.add_file(&path("/p/.guru/config.toml"), "");
         // On a case-insensitive file system these are the protected directories.
         memory.add_file(&path("/p/.GIT/hooks/pre-commit"), "");
-        memory.add_file(&path("/p/.Vied/config.toml"), "");
+        memory.add_file(&path("/p/.Guru/config.toml"), "");
         memory.add_file(&path("/p/.DevContainer/devcontainer.json"), "");
         memory.add_file(&path("/home/u/.bashrc"), "");
         memory.add_symlink(&path("/p/src/link.rs"), b"/home/u/.bashrc");
@@ -167,10 +167,10 @@ mod tests {
         for target in [
             "/home/u/.bashrc",
             "/p/.git/hooks/pre-commit",
-            "/p/.vied/config.toml",
+            "/p/.guru/config.toml",
             // Review M5 H-2: whatever the case of the protected names.
             "/p/.GIT/hooks/pre-commit",
-            "/p/.Vied/config.toml",
+            "/p/.Guru/config.toml",
             "/p/.DevContainer/devcontainer.json",
             // Symbolic links inside the project that lead out of it or into `.git/`.
             "/p/src/link.rs",

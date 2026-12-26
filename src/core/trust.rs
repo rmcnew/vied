@@ -1,14 +1,14 @@
 //! Project trust (design §17.1, D29, plan M5.1).
 //!
 //! Language servers can run a project's code when they start, and a project's
-//! `.vied/config.toml` can set commands, so vied asks once per project root before either is
+//! `.guru/config.toml` can set commands, so guru asks once per project root before either is
 //! used. The decision is kept between sessions in the state file: a record names the
 //! environment and the root (as a `file:` URI, which keeps any path's bytes), the decision,
 //! when it was made, and for a trusted project the BLAKE3 hash of the configuration file the
 //! user approved. A record covers its root and everything under it; the record of the nearest
 //! root wins.
 //!
-//! Instances of vied that run at the same time merge their records when they save the state
+//! Instances of guru that run at the same time merge their records when they save the state
 //! file, the newer decision for each root winning. `:Trust revoke` writes a revoked record
 //! instead of removing the record, so that another instance's older copy cannot bring the
 //! trust back.
@@ -24,10 +24,10 @@ use crate::core::lsp::uri::{path_to_uri, uri_to_path};
 pub enum TrustDecision {
     /// Language servers start, and the approved project configuration applies.
     Trusted,
-    /// Nothing from the project runs, and vied does not ask again.
+    /// Nothing from the project runs, and guru does not ask again.
     #[default]
     Untrusted,
-    /// The decision was taken back (`:Trust revoke`): vied asks again.
+    /// The decision was taken back (`:Trust revoke`): guru asks again.
     Revoked,
 }
 
@@ -40,7 +40,7 @@ pub struct SavedTrust {
     pub root: String,
     /// The decision.
     pub decision: TrustDecision,
-    /// The BLAKE3 hash (hex) of the `.vied/config.toml` the user approved, if any.
+    /// The BLAKE3 hash (hex) of the `.guru/config.toml` the user approved, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_hash: Option<String>,
     /// When the decision was made, in seconds since the Unix epoch.
@@ -55,11 +55,11 @@ impl SavedTrust {
     }
 }
 
-/// A project configuration file (`.vied/config.toml`) as read, for the trust prompt and, once
+/// A project configuration file (`.guru/config.toml`) as read, for the trust prompt and, once
 /// approved, for the configuration (design §17.1, G21).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProjectConfigFile {
-    /// The project root: the directory that holds `.vied/`.
+    /// The project root: the directory that holds `.guru/`.
     pub root: EnvPath,
     /// The file.
     pub path: EnvPath,
@@ -94,8 +94,8 @@ fn env_name(env: EnvId) -> String {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::EnvPath;
-/// use vied::core::trust::covers;
+/// use guru::core::location::EnvPath;
+/// use guru::core::trust::covers;
 ///
 /// let root = EnvPath::new("/work/app")?;
 /// assert!(covers(&root, &EnvPath::new("/work/app")?));
@@ -139,8 +139,8 @@ impl TrustStore {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::location::{EnvId, EnvPath};
-    /// use vied::core::trust::{TrustDecision, TrustStore};
+    /// use guru::core::location::{EnvId, EnvPath};
+    /// use guru::core::trust::{TrustDecision, TrustStore};
     ///
     /// let mut store = TrustStore::default();
     /// store.decide(EnvId::Local, &EnvPath::new("/home/u")?, TrustDecision::Trusted, None, 1);
@@ -223,7 +223,7 @@ impl TrustStore {
 /// # Examples
 ///
 /// ```
-/// use vied::core::trust::{SavedTrust, TrustDecision, merge_trust};
+/// use guru::core::trust::{SavedTrust, TrustDecision, merge_trust};
 ///
 /// let record = |decision, time| SavedTrust {
 ///     env: "local".into(),

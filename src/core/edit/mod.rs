@@ -600,7 +600,7 @@ pub enum Action {
     Help,
     /// `K`: look up the keyword under the cursor with 'keywordprg' (`:help K`).
     Keyword,
-    /// `CTRL-Z`: suspend vied (`:help CTRL-Z`).
+    /// `CTRL-Z`: suspend guru (`:help CTRL-Z`).
     Suspend,
     /// `gt`: go to the next tab page, or tab page N with a count (`:help gt`).
     TabNext,
@@ -702,7 +702,7 @@ pub enum WindowCommand {
     Height(SizeChange),
     /// `CTRL-W >`, `<`, `|`: change the width.
     Width(SizeChange),
-    /// `CTRL-W z`: close the preview window (vied has none).
+    /// `CTRL-W z`: close the preview window (guru has none).
     ClosePreview,
     /// `CTRL-W :`: as `:`.
     CommandLine,
@@ -715,7 +715,7 @@ impl WindowCommand {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::edit::{Side, WindowCommand};
+    /// use guru::core::edit::{Side, WindowCommand};
     ///
     /// assert_eq!(WindowCommand::from_key('j'), Some(WindowCommand::Go(Side::Bottom)));
     /// assert_eq!(WindowCommand::from_key('y'), None);

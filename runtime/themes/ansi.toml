@@ -1,4 +1,4 @@
-# vied's 16-color theme (`:colorscheme ansi`): only the terminal's own 16 colors and its
+# guru's 16-color theme (`:colorscheme ansi`): only the terminal's own 16 colors and its
 # default foreground and background, so that it suits dark and light terminals alike. It is
 # the default on terminals with 16 colors. See `:help theme-files` for the format.
 

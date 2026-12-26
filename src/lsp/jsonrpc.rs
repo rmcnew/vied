@@ -1,11 +1,11 @@
 //! JSON-RPC 2.0 over the base protocol of the Language Server Protocol: each message is a
 //! `Content-Length` header block followed by a JSON body.
 //!
-//! A language server is a program from outside vied, so everything read from it is checked
+//! A language server is a program from outside guru, so everything read from it is checked
 //! before it is kept (design G28): a header line longer than [`MAX_HEADER_LINE`], more than
 //! [`MAX_HEADERS`] headers, or a body longer than the connection's limit ends the connection
 //! with an error. The body's buffer is allocated only after its length has been checked, so a
-//! server cannot make vied allocate memory by announcing a huge message.
+//! server cannot make guru allocate memory by announcing a huge message.
 //!
 //! Message bodies hold file contents, so nothing here logs them, and the `Debug` output of a
 //! [`Message`] shows its method and id only.
@@ -118,7 +118,7 @@ impl ResponseError {
     /// # Examples
     ///
     /// ```
-    /// use vied::lsp::jsonrpc::ResponseError;
+    /// use guru::lsp::jsonrpc::ResponseError;
     ///
     /// let error = ResponseError {
     ///     code: -32603,
@@ -218,7 +218,7 @@ impl Message {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::lsp::jsonrpc::{Message, RequestId};
+    /// use guru::lsp::jsonrpc::{Message, RequestId};
     ///
     /// let body = br#"{"jsonrpc":"2.0","id":1,"result":null}"#;
     /// let message = Message::parse(body)?;
@@ -383,7 +383,7 @@ async fn read_header_line<R: AsyncBufRead + Unpin>(
 /// ```
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::lsp::jsonrpc::read_body;
+/// use guru::lsp::jsonrpc::read_body;
 ///
 /// let mut input: &[u8] = b"Content-Length: 2\r\n\r\n{}";
 /// assert_eq!(read_body(&mut input, 1024).await?, Some(b"{}".to_vec()));
@@ -487,7 +487,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_over_the_limit_ends_the_connection_before_any_allocation() {
-        // Review of the spike (plan S5): a server must not make vied allocate what it
+        // Review of the spike (plan S5): a server must not make guru allocate what it
         // announces.
         let input = b"Content-Length: 18446744073709551615\r\n\r\n";
         assert_eq!(

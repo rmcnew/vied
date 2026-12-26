@@ -502,7 +502,7 @@ const GREP: u32 = BANG | NEEDARG | EXTRA | NOTRLCOM | TRLBAR;
 /// Flags of `:make` and `:lmake`.
 const MAKE: u32 = BANG | EXTRA | NOTRLCOM | TRLBAR;
 
-/// The commands vied knows. Abbreviations follow `:help ex-cmd-index`; a typed name matches
+/// The commands guru knows. Abbreviations follow `:help ex-cmd-index`; a typed name matches
 /// at most one entry.
 const COMMANDS: &[CommandSpec] = &[
     CommandSpec::new(
@@ -868,7 +868,7 @@ const COMMANDS: &[CommandSpec] = &[
         C::SubstituteRepeatLastPattern,
         RANGE | EXTRA | MODIFY | NONWHITE_OK,
     ),
-    // vied's own commands are capitalized and take subcommands (design D28).
+    // guru's own commands are capitalized and take subcommands (design D28).
     CommandSpec::new("Config", 6, C::Config, EXTRA | TRLBAR),
     CommandSpec::new("Tree", 4, C::Tree, EXTRA | TRLBAR),
     CommandSpec::new("Pick", 4, C::Pick, EXTRA | TRLBAR),
@@ -897,7 +897,7 @@ pub fn commands() -> &'static [CommandSpec] {
 /// # Examples
 ///
 /// ```
-/// use vied::core::ex::{CommandId, find_command};
+/// use guru::core::ex::{CommandId, find_command};
 ///
 /// assert_eq!(find_command("d").map(|c| c.id()), Some(CommandId::Delete));
 /// assert_eq!(find_command("delm").map(|c| c.id()), Some(CommandId::Delmarks));

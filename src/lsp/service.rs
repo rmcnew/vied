@@ -788,7 +788,7 @@ impl Manager {
                     }
                     let message = lsp_types::ShowMessageParams {
                         typ: lsp_types::MessageType::ERROR,
-                        message: format!("vied rejected a workspace edit: {reason}"),
+                        message: format!("guru rejected a workspace edit: {reason}"),
                     };
                     self.emit(LspEvent::Notification {
                         key,
@@ -1120,7 +1120,7 @@ impl Manager {
             _ => {
                 server.write(&reply(Err(ResponseError {
                     code: METHOD_NOT_FOUND,
-                    message: format!("vied does not handle {method}"),
+                    message: format!("guru does not handle {method}"),
                     data: None,
                 })));
             }
@@ -1256,7 +1256,7 @@ impl Manager {
         }
     }
 
-    /// Stops every server as vied exits: `shutdown` and `exit` at once, then a kill for those
+    /// Stops every server as guru exits: `shutdown` and `exit` at once, then a kill for those
     /// still running after the timeout.
     async fn shut_down(&mut self) {
         for server in self.servers.values_mut() {
@@ -1352,7 +1352,7 @@ async fn confine_response(
             };
             match checked {
                 Ok(()) => Ok(response),
-                Err(reason) => Err(format!("vied rejected the edit: {reason}")),
+                Err(reason) => Err(format!("guru rejected the edit: {reason}")),
             }
         }
     }
@@ -1413,7 +1413,7 @@ fn folder_name(root: &EnvPath) -> String {
         .unwrap_or_else(|| root.to_string())
 }
 
-/// The parameters of `initialize`: what vied can do (design §11.3–§11.5).
+/// The parameters of `initialize`: what guru can do (design §11.3–§11.5).
 fn initialize_params(key: &ServerKey, config: &ServerConfig) -> Value {
     let root = path_to_uri(&key.root).map(|uri| uri.as_str().to_string());
     let folders = root.as_ref().map_or(
@@ -1422,7 +1422,7 @@ fn initialize_params(key: &ServerKey, config: &ServerConfig) -> Value {
     );
     json!({
         "processId": std::process::id(),
-        "clientInfo": { "name": "vied", "version": env!("CARGO_PKG_VERSION") },
+        "clientInfo": { "name": "guru", "version": env!("CARGO_PKG_VERSION") },
         "rootUri": root,
         "rootPath": key.root.to_string(),
         "workspaceFolders": folders,

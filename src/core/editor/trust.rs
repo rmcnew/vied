@@ -1,5 +1,5 @@
-//! Project trust in the editor (design §17.1, D29, plan M5.1): the question vied asks before a
-//! project's language servers start or its `.vied/config.toml` applies, `:Trust`, and the
+//! Project trust in the editor (design §17.1, D29, plan M5.1): the question guru asks before a
+//! project's language servers start or its `.guru/config.toml` applies, `:Trust`, and the
 //! project configuration.
 //!
 //! The question lists the language servers that would start and every command the project
@@ -212,7 +212,7 @@ impl Editor {
                     }
                 }
                 let name = Location::new(env.clone(), root.clone());
-                self.info(format!("vied: {name} is trusted"));
+                self.info(format!("guru: {name} is trusted"));
             }
             2 => {
                 let time = self.wall_time();
@@ -294,7 +294,7 @@ impl Editor {
                     self.set_message(
                         MessageKind::Warning,
                         format!(
-                            "vied: {} is not approved or changed since it was; :Trust shows \
+                            "guru: {} is not approved or changed since it was; :Trust shows \
                              it",
                             self.trust
                                 .project
@@ -356,7 +356,7 @@ impl Editor {
                     true
                 }
                 None => {
-                    self.error("vied: the configuration file is not known");
+                    self.error("guru: the configuration file is not known");
                     false
                 }
             },
@@ -541,7 +541,7 @@ impl Editor {
                 Ok(approved) => config_changes(project, &approved.contents()),
                 Err(error) => {
                     let mut lines = vec![format!(
-                        "vied: the approved copy of {} could not be read: {error}",
+                        "guru: the approved copy of {} could not be read: {error}",
                         project.path
                     )];
                     lines.extend(whole_file(project));
@@ -578,7 +578,7 @@ impl Editor {
             })
             .collect();
         if records.is_empty() {
-            self.info("vied: no project has been trusted or distrusted");
+            self.info("guru: no project has been trusted or distrusted");
             return;
         }
         let mut lines = vec!["decision   env    project".to_string()];
@@ -603,10 +603,10 @@ impl Editor {
             let root = name;
             match covering {
                 Some(above) => self.error(format!(
-                    "vied: {root} has no decision of its own; the decision about {above} \
+                    "guru: {root} has no decision of its own; the decision about {above} \
                      covers it (:Trust revoke {above} takes that back)"
                 )),
-                None => self.error(format!("vied: no decision about {root} to revoke")),
+                None => self.error(format!("guru: no decision about {root} to revoke")),
             }
             return;
         }
@@ -622,7 +622,7 @@ impl Editor {
             self.trust.project_applied = false;
             self.reload_config_with_project();
         }
-        self.info(format!("vied: the decision about {name} is revoked"));
+        self.info(format!("guru: the decision about {name} is revoked"));
     }
 }
 

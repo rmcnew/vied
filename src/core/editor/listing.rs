@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::core::buffer::Buffer;
 use crate::core::ex::ExError;
+use crate::core::location::EnvPath;
 use crate::core::marks::Jump;
 use crate::core::registers::{RegisterKind, RegisterName};
 use crate::core::text::{LineIdx, Position};
@@ -55,8 +56,7 @@ impl Editor {
         }
         for (i, slot) in self.file_marks.iter().enumerate() {
             if let Some((buffer, pos)) = slot {
-                let c = char::from(b'A' + u8::try_from(i).unwrap_or(0));
-                entries.push((c, *buffer, *pos));
+                entries.push((super::persisted::file_mark_name(i), *buffer, *pos));
             }
         }
         for (c, pos) in [
@@ -72,6 +72,8 @@ impl Editor {
                 entries.push((c, current, pos));
             }
         }
+        // Marks, jumps, and changes from the state file may lie past the end of their file,
+        // at any line: the numbers shown saturate.
         let mut lines = vec!["mark line  col file/text".to_string()];
         for (c, buffer, pos) in entries {
             if !wanted.is_empty() && !wanted.contains(&c) {
@@ -80,7 +82,7 @@ impl Editor {
             let text = self.position_text(buffer, pos);
             lines.push(format!(
                 " {c} {:>6} {:>4} {text}",
-                pos.line.get() + 1,
+                pos.line.get().saturating_add(1),
                 pos.col.get()
             ));
         }
@@ -120,11 +122,12 @@ impl Editor {
         let current = self.window.buffer();
         for c in names {
             match c {
-                'A'..='Z' => {
-                    let i = usize::from(u8::try_from(c).unwrap_or(b'A') - b'A');
+                'A'..='Z' | '0'..='9' => {
+                    let i = super::persisted::file_mark_index(c).unwrap_or(0);
                     if let Some(slot) = self.file_marks.get_mut(i) {
                         *slot = None;
                     }
+                    self.global_mark_deleted(c);
                 }
                 _ => {
                     let Some(buf) = self.buffers.get_mut(current) else {
@@ -199,7 +202,7 @@ impl Editor {
                 "{} {:>2} {:>5} {:>4} {text}",
                 if i == index { '>' } else { ' ' },
                 i.abs_diff(index),
-                pos.line.get() + 1,
+                pos.line.get().saturating_add(1),
                 pos.col.get()
             ));
         }
@@ -224,7 +227,7 @@ impl Editor {
                 "{} {:>3} {:>5} {:>4} {text}",
                 if i == index { '>' } else { ' ' },
                 i.abs_diff(index),
-                pos.line.get() + 1,
+                pos.line.get().saturating_add(1),
                 pos.col.get()
             ));
         }
@@ -269,12 +272,51 @@ impl Editor {
         }
     }
 
-    /// `:ve[rsion]` (`:help :version`).
+    /// `:ve[rsion]` (`:help :version`): the version, the build, the grammars built in, and
+    /// the configuration file and state directory.
     pub(super) fn ex_version(&mut self) {
+        // Contracts are `debug_assert!`s (the `override_debug` feature, design D34), so they
+        // are checked exactly when debug assertions are.
+        let build = if cfg!(debug_assertions) {
+            "debug build, contracts checked"
+        } else {
+            "release build, contracts compiled out"
+        };
+        let mut languages: Vec<&str> = Vec::new();
+        for grammar in crate::core::syntax::Grammar::ALL {
+            let name = grammar.feature().trim_start_matches("lang-");
+            if grammar.is_built_in() && !languages.contains(&name) {
+                languages.push(name);
+            }
+        }
+        let path_text = |path: Option<&EnvPath>, none: &str| {
+            path.map_or_else(|| none.to_string(), EnvPath::to_string)
+        };
+        let platform = if self.about.platform.is_empty() {
+            "unknown platform"
+        } else {
+            self.about.platform.as_str()
+        };
         self.show_output(vec![
-            format!("vied {}", env!("CARGO_PKG_VERSION")),
+            format!("guru {} ({platform}, {build})", env!("CARGO_PKG_VERSION")),
             "A terminal text editor with Vim key bindings".to_string(),
             "License: GNU Affero General Public License v3.0".to_string(),
+            format!(
+                "Languages: {}",
+                if languages.is_empty() {
+                    "none".to_string()
+                } else {
+                    languages.join(" ")
+                }
+            ),
+            format!(
+                "Configuration file: {}",
+                path_text(self.config_file.as_ref(), "none")
+            ),
+            format!(
+                "State directory: {}",
+                path_text(self.about.state_dir.as_ref(), "none (--clean)")
+            ),
         ]);
     }
 
@@ -299,7 +341,7 @@ impl Editor {
             self.info("Nothing to undo");
             return;
         }
-        let now = self.clock.now();
+        let now = self.undo_clock();
         let mut lines = vec!["number changes  when               saved".to_string()];
         for leaf in leaves {
             let mut line = format!(
@@ -433,6 +475,52 @@ mod tests {
         );
         assert_eq!(time_step("1f"), Some(TimeStep::Writes(1)));
         assert_eq!(time_step("x"), None);
+    }
+
+    #[test]
+    fn version_shows_the_build_languages_and_directories() {
+        use crate::core::editor::tests::{editor_with_config, printed};
+        use crate::core::editor::{About, EditorConfig};
+        let config = EditorConfig {
+            config_file: Some(EnvPath::new("/home/u/.config/guru/config.toml").expect("path")),
+            about: About {
+                platform: "linux x86_64".to_string(),
+                state_dir: Some(EnvPath::new("/home/u/.local/state/guru").expect("path")),
+            },
+            ..EditorConfig::default()
+        };
+        let (mut editor, _) = editor_with_config("", config);
+        let lines = printed(&mut editor, "version");
+        let build = if cfg!(debug_assertions) {
+            "debug build, contracts checked"
+        } else {
+            "release build, contracts compiled out"
+        };
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some(format!("guru {} (linux x86_64, {build})", env!("CARGO_PKG_VERSION")).as_str())
+        );
+        assert!(lines.contains(&"Configuration file: /home/u/.config/guru/config.toml".into()));
+        assert!(lines.contains(&"State directory: /home/u/.local/state/guru".into()));
+        let languages = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("Languages: "))
+            .expect("languages");
+        if cfg!(feature = "lang-rust") {
+            assert!(
+                languages.split(' ').any(|name| name == "rust"),
+                "{languages}"
+            );
+        }
+        // Each language once, though Markdown and TypeScript have two grammars each.
+        let names: Vec<&str> = languages.split(' ').collect();
+        let mut unique = names.clone();
+        unique.dedup();
+        assert_eq!(names, unique);
+
+        let (mut editor, _) = editor_with_config("", EditorConfig::default());
+        let lines = printed(&mut editor, "version");
+        assert!(lines.contains(&"State directory: none (--clean)".into()));
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub struct SearchSpec {
 /// # Examples
 ///
 /// ```
-/// use vied::core::search::{SearchOffset, parse_search};
+/// use guru::core::search::{SearchOffset, parse_search};
 ///
 /// let specs = parse_search("foo/e+1;?bar", true);
 /// assert_eq!(specs.len(), 2);
@@ -150,7 +150,7 @@ fn parse_amount(text: &str) -> (Option<i64>, &str) {
     if len == 0 {
         return (Some(sign), rest);
     }
-    // Vim saturates very large offsets; so does vied.
+    // Vim saturates very large offsets; so does guru.
     let value = digits
         .get(..len)
         .and_then(|d| d.parse::<i64>().ok())

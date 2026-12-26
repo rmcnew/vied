@@ -43,7 +43,7 @@ pub enum PickerSource {
     Recent,
     /// Lines that contain the query, in the files below the working directory.
     Grep,
-    /// Ex commands and vied's named actions.
+    /// Ex commands and guru's named actions.
     Commands,
     /// Help tags.
     Help,
@@ -95,7 +95,7 @@ impl PickerSource {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::picker::PickerSource;
+    /// use guru::core::picker::PickerSource;
     ///
     /// assert_eq!(PickerSource::from_name("grep"), Some(PickerSource::Grep));
     /// assert_eq!(PickerSource::from_name("symbols"), Some(PickerSource::Symbols));
@@ -298,7 +298,7 @@ impl PickerState {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::picker::{PickerSource, PickerState};
+    /// use guru::core::picker::{PickerSource, PickerState};
     ///
     /// let picker = PickerState::new(1, PickerSource::Files);
     /// assert_eq!(picker.query(), "");
@@ -397,7 +397,7 @@ impl PickerState {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::picker::{PickerSource, PickerState};
+    /// use guru::core::picker::{PickerSource, PickerState};
     ///
     /// let mut picker = PickerState::new(1, PickerSource::Buffers);
     /// picker.move_selection(3, 10);
@@ -460,7 +460,7 @@ pub const PREVIEW_LINES: usize = 200;
 /// # Examples
 ///
 /// ```
-/// use vied::core::picker::preview_range;
+/// use guru::core::picker::preview_range;
 ///
 /// assert_eq!(preview_range(Some(100), 1000), 95..295);
 /// assert_eq!(preview_range(None, 10), 0..10);
@@ -503,7 +503,7 @@ impl PickerLayout {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::picker::PickerLayout;
+    /// use guru::core::picker::PickerLayout;
     ///
     /// let layout = PickerLayout::new(100, 30);
     /// // 26 of the 29 rows above the command line, less the borders and the input line.
@@ -564,7 +564,7 @@ pub struct GrepLine<'a> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::picker::parse_grep_line;
+/// use guru::core::picker::parse_grep_line;
 ///
 /// let line = parse_grep_line(b"src/a.rs:12:5:let x = 1;", true).ok_or("no match")?;
 /// assert_eq!((line.path, line.line, line.column, line.text), (&b"src/a.rs"[..], 12, Some(5), &b"let x = 1;"[..]));
@@ -624,7 +624,7 @@ fn leading_number(text: &[u8]) -> Option<(usize, &[u8])> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::picker::occurrences;
+/// use guru::core::picker::occurrences;
 ///
 /// assert_eq!(occurrences("a Foo foo", "foo"), [2, 3, 4, 6, 7, 8]);
 /// assert_eq!(occurrences("a Foo foo", "Foo"), [2, 3, 4]);

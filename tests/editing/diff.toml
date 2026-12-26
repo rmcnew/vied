@@ -1,6 +1,6 @@
-# Diff mode (plan M6.2; :help diff). Each case's file is compared with `other`: Vim and vied
+# Diff mode (plan M6.2; :help diff). Each case's file is compared with `other`: Vim and guru
 # both run `:vert diffsplit` of it and go back to the case's window before the keys.
-# 'diffopt' is vied's default in both, with `algorithm:histogram`.
+# 'diffopt' is guru's default in both, with `algorithm:histogram`.
 
 [[case]]
 name = "bracket_c_goes_to_the_next_change"

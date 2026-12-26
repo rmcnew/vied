@@ -7,7 +7,7 @@
 //! escaped delimiter (`\/`), as Perl does. This table is the reference; AGENTS.md §10.1 and
 //! the help page of `:s` (`:help :s`) reproduce it, and all three are kept in step.
 //!
-//! | Purpose | vied (fancy-regex) | Perl |
+//! | Purpose | guru (fancy-regex) | Perl |
 //! |---------|--------------------|------|
 //! | Numbered group | `$1`, `${1}` | `$1`, `${1}` |
 //! | Numbered group followed by a letter or `_` | `${1}x` only (`$1x` means a group named `1x`) | `${1}x` or `$1x` |
@@ -34,7 +34,7 @@ use super::Pattern;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReplacementError {
     /// The replacement uses Perl syntax that the expander reads differently or not at all.
-    #[error("vied: {construct} in the replacement {template} is Perl syntax; {hint}")]
+    #[error("guru: {construct} in the replacement {template} is Perl syntax; {hint}")]
     PerlSyntax {
         /// The replacement string.
         template: String,
@@ -45,7 +45,7 @@ pub enum ReplacementError {
     },
     /// A `$` is followed by neither a group nor another `$`.
     #[error(
-        "vied: the replacement {template} has a $ without a group; write $1 or ${{name}} for a \
+        "guru: the replacement {template} has a $ without a group; write $1 or ${{name}} for a \
          group, or $$ for a literal $"
     )]
     LoneDollar {
@@ -54,7 +54,7 @@ pub enum ReplacementError {
     },
     /// The replacement refers to a group that the pattern does not have.
     #[error(
-        "vied: the replacement {template} refers to group {group}, which the pattern does not have"
+        "guru: the replacement {template} refers to group {group}, which the pattern does not have"
     )]
     UnknownGroup {
         /// The replacement string.
@@ -64,7 +64,7 @@ pub enum ReplacementError {
     },
     /// `$1x` names a group `1x`; `${1}x` is group 1 followed by `x`.
     #[error(
-        "vied: the replacement {template} refers to a group named {group}; write \
+        "guru: the replacement {template} refers to a group named {group}; write \
          ${{{number}}}{rest} for group {number} followed by {rest}"
     )]
     NumberedName {
@@ -79,7 +79,7 @@ pub enum ReplacementError {
     },
     /// The pattern names its groups, so they cannot be referred to by number.
     #[error(
-        "vied: the replacement {template} refers to group {group} by number, but the pattern \
+        "guru: the replacement {template} refers to group {group} by number, but the pattern \
          names its groups; use the name"
     )]
     NamedGroupsOnly {
@@ -116,7 +116,7 @@ impl Replacement {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::search::{CaseRule, Pattern, Replacement};
+    /// use guru::core::search::{CaseRule, Pattern, Replacement};
     ///
     /// let pattern = Pattern::new(r"(\w+)@(\w+)", CaseRule::default())?;
     /// let replacement = Replacement::new("$2 at ${1}x", &pattern)?;
@@ -501,13 +501,13 @@ mod tests {
         let error = substitute("(a)", "$1x", "a").expect_err("a named group 1x");
         assert_eq!(
             error.to_string(),
-            "vied: the replacement $1x refers to a group named 1x; write ${1}x for group 1 \
+            "guru: the replacement $1x refers to a group named 1x; write ${1}x for group 1 \
              followed by x"
         );
         let error = substitute("a", "\\$", "a").expect_err("Perl syntax");
         assert_eq!(
             error.to_string(),
-            "vied: \\$ in the replacement \\$ is Perl syntax; write $$ for a literal $"
+            "guru: \\$ in the replacement \\$ is Perl syntax; write $$ for a literal $"
         );
     }
 }

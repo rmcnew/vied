@@ -699,6 +699,7 @@ impl Editor {
     /// Unloads a buffer: with its text go the watch on its file, its recovery data, and the
     /// copy of its text kept for searching, which may hold a skip-listed file (G26).
     pub(super) fn unload_buffer(&mut self, buffer: BufferId) {
+        self.keep_file_state(buffer);
         let Some(buf) = self.buffers.get_mut(buffer) else {
             return;
         };
@@ -796,7 +797,7 @@ mod tests {
     use crate::core::options::{OptionId, OptionValue};
 
     // Expected output was checked against Vim 9.1, whose Ex mode (`vim -es`) puts the cursor
-    // on the last line of a file it reads, where vied, like interactive Vim, puts it on the
+    // on the last line of a file it reads, where guru, like interactive Vim, puts it on the
     // first.
 
     #[test]

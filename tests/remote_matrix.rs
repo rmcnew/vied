@@ -8,19 +8,19 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 
+use guru::app::registry::EnvRegistry;
+use guru::core::clock::ManualClock;
+use guru::core::editor::{Arrangement, Editor, EditorConfig, Startup, StartupFile};
+use guru::core::event::{Effect, Event, ServiceMessage, TerminalEvent};
+use guru::core::keymap::{NotationContext, parse_keys};
+use guru::core::location::{EnvId, EnvPath, Location, RemoteName};
+use guru::core::remote::{EnvInfo, EnvState, RemoteCommand, RemoteEvent};
+use guru::env::{EnvHandle, EnvResolver, Environment};
+use guru::files::{FileRequest, ServiceConfig, check_file, run_service};
+use guru::picker::{PickerOptions, PickerRequest};
+use guru::testing::{MemoryEnv, ScriptedProcess};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vied::app::registry::EnvRegistry;
-use vied::core::clock::ManualClock;
-use vied::core::editor::{Arrangement, Editor, EditorConfig, Startup, StartupFile};
-use vied::core::event::{Effect, Event, ServiceMessage, TerminalEvent};
-use vied::core::keymap::{NotationContext, parse_keys};
-use vied::core::location::{EnvId, EnvPath, Location, RemoteName};
-use vied::core::remote::{EnvInfo, EnvState, RemoteCommand, RemoteEvent};
-use vied::env::{EnvHandle, EnvResolver, Environment};
-use vied::files::{FileRequest, ServiceConfig, check_file, run_service};
-use vied::picker::{PickerOptions, PickerRequest};
-use vied::testing::{MemoryEnv, ScriptedProcess};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -134,7 +134,7 @@ impl Harness {
             cancel.clone(),
         ));
         let (picker_tx, picker_results) = mpsc::channel(64);
-        let (picker, _thread) = vied::picker::spawn(
+        let (picker, _thread) = guru::picker::spawn(
             Arc::clone(&registry) as Arc<dyn EnvResolver>,
             tokio::runtime::Handle::current(),
             picker_tx,
@@ -470,7 +470,7 @@ async fn a_home_name_connects_first_and_then_opens() -> TestResult {
 
 #[tokio::test]
 async fn command_line_names_in_remote_homes_keep_their_places() -> TestResult {
-    // Review M7 H-3: `vied -d -O a b +2` with remote names in the home or default directory
+    // Review M7 H-3: `guru -d -O a b +2` with remote names in the home or default directory
     // diffed an empty buffer, and ran `+2` before the files were read.
     let mut h = Harness::start().await?;
     h.mem(Place::Container)

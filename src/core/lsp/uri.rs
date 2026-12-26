@@ -23,8 +23,8 @@ fn is_kept(byte: u8) -> bool {
 /// # Examples
 ///
 /// ```
-/// use vied::core::location::EnvPath;
-/// use vied::core::lsp::uri::{path_to_uri, uri_to_path};
+/// use guru::core::location::EnvPath;
+/// use guru::core::lsp::uri::{path_to_uri, uri_to_path};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let path = EnvPath::new("/src/a b#é.rs")?;

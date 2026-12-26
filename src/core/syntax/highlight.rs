@@ -89,8 +89,8 @@ struct Priority {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::syntax::{Grammar, Languages, Parsers, highlight_lines, parse};
-/// use vied::core::text::{LineIdx, Text};
+/// use guru::core::syntax::{Grammar, Languages, Parsers, highlight_lines, parse};
+/// use guru::core::text::{LineIdx, Text};
 ///
 /// if Grammar::Rust.is_built_in() {
 ///     let text = Text::from("fn main() {}\n");

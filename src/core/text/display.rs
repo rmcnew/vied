@@ -51,7 +51,7 @@ const UNPRINTABLE_RANGES: &[(u32, u32)] = &[
 /// # Examples
 ///
 /// ```
-/// use vied::core::text::is_unprintable;
+/// use guru::core::text::is_unprintable;
 ///
 /// assert!(is_unprintable('\u{1b}')); // ESC
 /// assert!(is_unprintable('\u{9b}')); // C1 CSI
@@ -78,7 +78,7 @@ pub fn is_unprintable(c: char) -> bool {
 /// # Examples
 ///
 /// ```
-/// use vied::core::text::visible_form;
+/// use guru::core::text::visible_form;
 ///
 /// assert_eq!(visible_form('\u{1b}').as_deref(), Some("^["));
 /// assert_eq!(visible_form('\u{7f}').as_deref(), Some("^?"));
@@ -112,7 +112,7 @@ pub fn visible_form(c: char) -> Option<Cow<'static, str>> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::text::{tab_width, DisplayCol};
+/// use guru::core::text::{tab_width, DisplayCol};
 ///
 /// assert_eq!(tab_width(DisplayCol::new(0), 8), 8);
 /// assert_eq!(tab_width(DisplayCol::new(5), 8), 3);
@@ -171,7 +171,7 @@ pub struct DisplayCell<'a> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::text::{layout_grapheme, CellContent, DisplayCol};
+/// use guru::core::text::{layout_grapheme, CellContent, DisplayCol};
 ///
 /// let (width, content) = layout_grapheme("\t", DisplayCol::new(2), 8);
 /// assert_eq!((width, content), (6, CellContent::Tab));
@@ -235,7 +235,7 @@ fn visible_grapheme(grapheme: &str) -> Cow<'static, str> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::text::make_visible;
+/// use guru::core::text::make_visible;
 ///
 /// assert_eq!(make_visible("plain"), "plain");
 /// assert_eq!(make_visible("a\u{1b}[2Jb"), "a^[[2Jb");

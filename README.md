@@ -1,10 +1,12 @@
-# vied
+# guru
 
 A terminal text editor with Vim key bindings and grammar, written in async Rust.
 
-vied is at an early stage. It edits files with Vim's Normal, Insert, Replace, Visual, and
-Command-line modes, operators, motions, text objects, counts, registers (including the system
-clipboard), macros, marks, the jump and change lists, and an undo tree. It has Vim's ex
+guru edits files with Vim's Normal, Insert, Replace, Visual, and Command-line modes,
+operators, motions, text objects, counts, registers (including the system clipboard), macros,
+marks, the jump and change lists, and an undo tree. Between sessions it keeps each file's undo
+history (`undofile`, on by default), registers, global and file marks, the jump and change
+lists, and the last cursor position, where it puts the cursor when the file is opened again. It has Vim's ex
 commands for editing, searching (`/`, `?`, `:s`, `:g`, `:sort`, `:normal`), options (`:set`),
 mappings, windows, tab pages, buffers, and shell commands and filters (`:!`, `:r !`, `!`),
 with command-line history (kept between sessions) and completion, and a `:help` that
@@ -18,8 +20,8 @@ and read compiler output with regex error formats (`:Job` lists and stops them).
 Language Server Protocol client: in a project you trust (`:Trust`), the servers of a file's
 language (rust-analyzer, clangd, gopls, and others) report diagnostics and give hover
 information, go-to definition, references, symbols, completion, rename, code actions, and
-formatting, with Neovim's default keys; a trusted project's `.vied/config.toml` applies over
-your configuration. It has Vim's diff mode (`vied -d`, `:diffsplit`, `]c`, `do`, `dp`), and in
+formatting, with Neovim's default keys; a trusted project's `.guru/config.toml` applies over
+your configuration. It has Vim's diff mode (`guru -d`, `:diffsplit`, `]c`, `do`, `dp`), and in
 a trusted project's Git repository shows the branch, the status of files in the tree, and
 signs for the lines changed since the index, with `]h`, `:Git hunk preview`, `:Git hunk
 reset`, `:Git blame`, and `:Git diff`. It edits files on SSH hosts and in containers (Podman
@@ -33,13 +35,14 @@ It hosts AI coding agents that speak the Agent Client Protocol, such as Claude
 (`:Agent`, `<Leader>aa`): the agent runs in the project, wherever the project is, reads your
 buffers with their unsaved changes, and writes files and runs commands only when you allow it;
 each turn's changes are saved, can be reviewed in diff mode, and can be rejected
-(`:help agent`). The rest of the planned features are described in the
+(`:help agent`). `:help` documents every command, option, key, and configuration key; the
+remaining planned features (hex editing) are described in the
 [implementation plan](plans/implementation_plan_2026-12-16.md).
 
 ## Usage
 
 ```
-vied [OPTIONS] [FILE]...
+guru [OPTIONS] [FILE]...
 ```
 
 | Option | Meaning |
@@ -50,13 +53,13 @@ vied [OPTIONS] [FILE]...
 | `-o[N]`, `-O[N]`, `-p[N]` | Open a window for each file, stacked or side by side, or a tab page for each (`N` of them if given) |
 | `-d` | Diff mode: compare two to four files side by side (stacked with `-o`), as `vimdiff` |
 | `+{command}` | Run an ex command once the first file has been read; `+` alone goes to the last line, `+N` to line N (at most ten) |
-| `--clean` | Start without reading the configuration file or the saved history, and save no history |
+| `--clean` | Start without reading the configuration file or the saved state, and save no state or undo files |
 | `--log-level LEVEL` | Log level: `error`, `warn`, `info`, `debug`, or `trace` |
 
 Files are opened in buffers; the first is shown. A file can be a remote name
 (`ssh://host/path`, `container://name/path`; `:help remote`). `-o`, `-O`, and `-p` open them in
 windows or tab pages, and `+{command}` runs an ex command once the first file has been read. `:help`
-lists the commands, options, and configuration; `:help vied-differences` lists every
+lists the commands, options, and configuration; `:help guru-differences` lists every
 deliberate difference from Vim.
 
 Patterns use Perl syntax (the subset that `fancy-regex` gives the same meaning), not Vim's
@@ -67,14 +70,14 @@ Perl's are rejected with a message that names them (`:help perl-patterns`).
 
 A file is written to a temporary file in its directory, synced, and renamed over the original,
 which keeps its permissions; if anything fails, the original is left as it was. Files with
-several hard links, or in a directory vied may not write to, are written in place after a
+several hard links, or in a directory guru may not write to, are written in place after a
 backup copy is made; if that write fails, the original is restored from the backup. An in-place
 write opens the file once, without following a symbolic link, and stops if the path no longer
 names the file it examined.
 
-When another program changes an open file, vied notices when the terminal regains focus or when
+When another program changes an open file, guru notices when the terminal regains focus or when
 the file system reports the change. With `autoread` (on by default) an unchanged buffer is read
-again; otherwise vied asks whether to keep the buffer or load the file (Vim's W11 and W12).
+again; otherwise guru asks whether to keep the buffer or load the file (Vim's W11 and W12).
 Remote files shown in the current tab page are checked every 15 seconds (`[remote]
 poll_interval_seconds`). `:w` refuses to overwrite a file that changed since it was read; `:w!` writes anyway.
 
@@ -82,24 +85,24 @@ poll_interval_seconds`). `:w` refuses to overwrite a file that changed since it 
 
 Every change to a buffer is appended to a journal as soon as it is made, and the journal is
 flushed to disk after one second without edits (`[files] journal_sync_ms` in the
-configuration file). If vied is killed, crashes, or loses its terminal, the next `vied FILE`
+configuration file). If guru is killed, crashes, or loses its terminal, the next `guru FILE`
 finds the recovery data and asks whether to recover it, delete it, or open the file without
 recovering. The question says whether every edit was kept and warns if the file changed since.
-If another vied is editing the file, it offers to open it read-only, edit it anyway, or quit.
-`vied -r` lists the recovery data, and `vied -r FILE` or `:recover` recovers without asking.
+If another guru is editing the file, it offers to open it read-only, edit it anyway, or quit.
+`guru -r` lists the recovery data, and `guru -r FILE` or `:recover` recovers without asking.
 
-Recovery data lives in `$XDG_STATE_HOME/vied/recovery/`, never next to the file. Files in
+Recovery data lives in `$XDG_STATE_HOME/guru/recovery/`, never next to the file. Files in
 temporary and shared-memory directories (`/tmp`, `/var/tmp`, `$TMPDIR`, `/dev/shm`,
 `/run/user`, also when reached through a symbolic link) often hold secrets, so their recovery
 data stays in `$XDG_RUNTIME_DIR`, which is cleared on reboot; where there is no runtime
 directory (macOS), recovery is off for them. The list can be replaced with `[persist] skip`.
-A buffer's edits are journaled only once vied knows whether its file is on that list; a file
+A buffer's edits are journaled only once guru knows whether its file is on that list; a file
 whose environment cannot be reached counts as on it. Saving a file or discarding its changes
 removes its recovery data, and so does quitting normally. When edits cannot be protected (a
 full disk, for example), the status line shows `[unprotected]` and a warning repeats at most
 once a minute.
 
-Recovery directories and files must belong to the user; vied gives them modes 0700 and 0600
+Recovery directories and files must belong to the user; guru gives them modes 0700 and 0600
 again if they have others, and refuses data that belongs to someone else. Recovery data larger
 than four times `[files] max_file_size_mib` is reported instead of read.
 
@@ -134,20 +137,27 @@ than four times `[files] max_file_size_mib` is reported instead of read.
   file before it takes another key.
 - `%` and `#` in a shell command are inserted quoted for the shell, so that a file name with
   spaces or shell characters stays one word and runs nothing. Vim inserts them as they are.
-- The command-line and search histories are kept in `$XDG_STATE_HOME/vied/state.json`, a JSON
-  file merged by every instance that exits, not in a viminfo file. Lines typed while a file on
-  the persistence skip list is edited are not kept.
+- The command-line and search histories, registers, marks, and jump and change lists are kept
+  in `$XDG_STATE_HOME/guru/state.json`, a JSON file merged by every instance that exits, not in
+  a viminfo file, with the limits of Neovim's default `shada`. Lines typed while a file on the
+  persistence skip list is edited are not kept, and neither is text yanked or deleted from such
+  a file; `[persist] registers = false` keeps no registers.
+- The cursor goes to the file's last position when it is opened, as with the autocommand of
+  Vim's `defaults.vim`.
+- `undofile` is on by default. Undo files are kept in `$XDG_STATE_HOME/guru/undo/`, named by a
+  hash of the file's name, and are used only if the file's contents hash to what was written;
+  files on the persistence skip list get none. There is no `undodir`, `:wundo`, or `:rundo`.
 - Highlighting comes from tree-sitter grammars and themes in TOML files, not from Vim syntax
   files and color schemes; there is no `:syntax` or `:highlight`. The status line is chosen
   from a fixed set of components in the configuration, not with `statusline`.
 - Long messages and listings open a view at the bottom of the screen that scrolls both ways,
   instead of the hit-enter and more prompts.
 - `:grep` and `:make` run in the background and show their output in the quickfix window as it
-  comes. When they end, vied goes to the first entry only if no key was typed meanwhile. Their
+  comes. When they end, guru goes to the first entry only if no key was typed meanwhile. Their
   output is read with Perl-syntax error formats set in the configuration, not with
   `errorformat`, and the formats read only the first 64 KiB of each line. `:cdo` stops at a
   file that cannot be read instead of running its command in an empty buffer.
-- vied has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree,
+- guru has default mappings of its own: `<Leader>e` and `<Leader>E` for the file tree,
   `<Leader>f`, `<Leader>b`, `<Leader>r`, `<Leader>/`, and `<Leader>:` for the picker, and
   `<Leader>hp`, `<Leader>hr`, `<Leader>hb`, and `<Leader>hd` for Git, and `<Leader>aa`,
   `<Leader>an`, and `<Leader>ac` for the agent pane. A mapping of the same keys replaces them.
@@ -156,10 +166,10 @@ than four times `[files] max_file_size_mib` is reported instead of read.
   `linematch:`, and `inline:word` are not available.
 - In a buffer with a running language server, `K`, `gd`, `gD`, `]d`, `[d`, `<C-w>d`, the
   `gr` keys (`grn`, `grr`, `gra`, `gri`, `grt`), `gO`, and `<C-s>` in Insert mode work as in
-  Neovim; elsewhere `K`, `gd`, and `gD` keep Vim's meaning. vied asks before a project's
-  language servers start or its `.vied/config.toml` applies.
+  Neovim; elsewhere `K`, `gd`, and `gD` keep Vim's meaning. guru asks before a project's
+  language servers start or its `.guru/config.toml` applies.
 
-`:help vied-differences` has the complete list.
+`:help guru-differences` has the complete list.
 
 ## Development
 

@@ -6,7 +6,7 @@ Please do not open public GitHub issues for security vulnerabilities. Doing so e
 
 ### How to report
 If you discover a security vulnerability within this project, please report it privately by:
-* Opening a report via our [GitHub Private Vulnerability Reporting](https://github.com/rmcnew/vied/security/advisories/new) interface.
+* Opening a report via our [GitHub Private Vulnerability Reporting](https://github.com/rmcnew/guru/security/advisories/new) interface.
 
 ### What to include
 To help us triage the issue quickly, please include:

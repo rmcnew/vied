@@ -463,7 +463,7 @@ fn blame_sends_the_unsaved_text_and_shows_the_answer() {
     });
     assert_eq!(
         message_text(&world.editor),
-        "vied: git: blame failed: fatal: no such path"
+        "guru: git: blame failed: fatal: no such path"
     );
 }
 
@@ -681,7 +681,7 @@ fn a_missing_git_is_reported_once() {
     }
     assert_eq!(
         message_text(&world.editor),
-        "vied: git is not installed; Git features are off"
+        "guru: git is not installed; Git features are off"
     );
     assert_eq!(world.editor.git_status_line(world.buffer()), None);
 }
@@ -761,7 +761,7 @@ fn git_command_errors_name_the_subcommands() {
     world.keys(":Git stage<CR>");
     assert_eq!(
         message_text(&world.editor),
-        "vied: :Git stage: use hunk preview, hunk reset, blame, or diff"
+        "guru: :Git stage: use hunk preview, hunk reset, blame, or diff"
     );
 }
 
@@ -925,7 +925,7 @@ fn git_reads_the_file_as_it_was_read() {
     world.keys(":Git diff<CR>");
     assert_eq!(
         message_text(&world.editor),
-        "vied: git: the index version is not valid latin1"
+        "guru: git: the index version is not valid latin1"
     );
     world.keys(":Git blame<CR>");
     let format = world.take().into_iter().find_map(|c| match c {

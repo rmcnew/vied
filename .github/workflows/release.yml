@@ -1,0 +1,114 @@
+name: Release
+
+# Builds the release binaries for the NFR-8 platforms when a version tag is pushed, and puts them
+# in a draft GitHub release for the maintainer to check and publish (plan M9.6). publish.yml
+# publishes the crate from the same tag. Release builds hold no contract checks, however they
+# are built (design D34); the native builds check that with tests/release_contracts.rs.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/build-and-test.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            native: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            native: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            native: true
+          # Built on Apple silicon for Intel Macs; Apple's compilers build both.
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            native: false
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build in release mode
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Check that contracts are compiled out (design D34)
+        if: matrix.native
+        run: cargo test --release --locked --target ${{ matrix.target }} --test release_contracts
+
+      - name: Show the version
+        if: matrix.native
+        run: target/${{ matrix.target }}/release/guru --version
+
+      - name: Package
+        shell: bash
+        run: |
+          name="guru-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$name"
+          cp "target/${{ matrix.target }}/release/guru" LICENSE README.md "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+
+      - name: Upload
+        uses: actions/upload-artifact@v5
+        with:
+          name: guru-${{ matrix.target }}
+          path: |
+            guru-*.tar.gz
+            guru-*.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: Draft the GitHub release
+    needs: build
+    if: github.repository == 'rmcnew/guru'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the binaries
+        uses: actions/download-artifact@v5
+        with:
+          pattern: guru-*
+          merge-multiple: true
+
+      # A draft: the maintainer checks the binaries and the notes, then publishes it.
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          --repo "$GITHUB_REPOSITORY"
+          --draft
+          --verify-tag
+          --title "guru $GITHUB_REF_NAME"
+          --generate-notes
+          guru-*.tar.gz guru-*.tar.gz.sha256

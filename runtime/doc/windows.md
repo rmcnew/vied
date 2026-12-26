@@ -8,7 +8,7 @@ has a status line unless ['laststatus'](#) leaves it out for the last one.
 ## The status line {#status-line} {#config-statusline}
 
 A window's status line shows, from the left: the mode (in the current window only), the
-file name, and flags (`[+]` for changes, `[Help]`, `[RO]` for a file vied may not write,
+file name, and flags (`[+]` for changes, `[Help]`, `[RO]` for a file guru may not write,
 `[New]` for a file not written yet, and `[unprotected]` while edits would be lost by a
 crash, see [recovery](#)); and at the right: ['filetype'](#), the file's encoding and line
 ending (`utf-8[unix]`), and the cursor's line and column with where the window is in the
@@ -16,7 +16,9 @@ buffer (`12,5-9  Top`), as Vim's ruler shows them. In a Git repository, the bran
 file's status follow the flags ([statusline-git](#)). A window too narrow for all of it leaves
 out the encoding, then the file type, then the Git status, then the mode.
 
-The `[statusline]` table of the configuration file chooses the components and their order:
+The `[statusline]` table of the configuration file chooses the components and their order,
+`left` {#config-statusline.left} for the left side and `right` {#config-statusline.right} for
+the right:
 
 ```toml
 [statusline]
@@ -33,7 +35,7 @@ server reports it is doing), and `git` {#statusline-git} (the branch with the co
 ahead and behind, and the file's status letter: `main ↑1 M`; `Git off: untrusted` in a
 project that is not trusted; see [git-status](#)). `diagnostics` and `lsp` are at the right by
 default, before `filetype`, and show nothing without a language server; `git` is at the left,
-after `flags`, and shows nothing outside a repository. A name vied does not know is an error, and that side
+after `flags`, and shows nothing outside a repository. A name guru does not know is an error, and that side
 keeps its default.
 
 ## Splitting {#opening-window}
@@ -83,7 +85,7 @@ Closes every other window of the tab page. A window whose buffer has changes sta
 
 #### `CTRL-W z` {#CTRL-W_z}
 
-Closes the preview window; vied has none, so it does nothing.
+Closes the preview window; guru has none, so it does nothing.
 
 ## Moving between windows {#window-move-cursor}
 
@@ -171,7 +173,9 @@ global one.
 
 Every file opened gets a buffer with a number. A buffer that is not shown can stay loaded, as
 a hidden buffer: ['hidden'](#) is on by default, so abandoning a buffer with changes keeps them.
-Buffers such as help pages are not in the list (unlisted).
+Buffers such as help pages are not in the list (unlisted), nor are the buffers of files that
+a mark or jump of an earlier session names, until they are shown ([state-file](#)).
+{#unlisted-buffer}
 
 #### `:ls[!] [flags]` {#:ls} {#:buffers} {#:buffers!} {#:files} {#:files!}
 

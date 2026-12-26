@@ -35,7 +35,7 @@ impl RegexError {
 
 impl fmt::Display for RegexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // fancy-regex capitalizes its messages; vied's messages are lowercase.
+        // fancy-regex capitalizes its messages; guru's messages are lowercase.
         let message = self.0.to_string();
         let mut chars = message.chars();
         if let Some(first) = chars.next() {
@@ -60,7 +60,7 @@ impl Eq for RegexError {}
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PatternError {
     /// The pattern uses a construct outside the Perl-compatible subset (AGENTS.md §10.1).
-    #[error("vied: {construct} (at position {position} in {pattern})")]
+    #[error("guru: {construct} (at position {position} in {pattern})")]
     Unsupported {
         /// The pattern.
         pattern: String,
@@ -70,7 +70,7 @@ pub enum PatternError {
         construct: super::validate::Construct,
     },
     /// fancy-regex could not compile the pattern.
-    #[error("vied: invalid pattern {pattern}: {source}")]
+    #[error("guru: invalid pattern {pattern}: {source}")]
     Invalid {
         /// The pattern.
         pattern: String,
@@ -79,7 +79,7 @@ pub enum PatternError {
         source: RegexError,
     },
     /// A search failed, for example by reaching the backtrack limit.
-    #[error("vied: search for {pattern} failed: {source}")]
+    #[error("guru: search for {pattern} failed: {source}")]
     Failed {
         /// The pattern.
         pattern: String,
@@ -134,7 +134,7 @@ impl Pattern {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::search::{CaseRule, Pattern};
+    /// use guru::core::search::{CaseRule, Pattern};
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let rule = CaseRule { ignore_case: true, smart_case: true };
@@ -218,7 +218,7 @@ impl Pattern {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::search::{CaseRule, Pattern};
+    /// use guru::core::search::{CaseRule, Pattern};
     ///
     /// let pattern = Pattern::new("b+$", CaseRule::default())?;
     /// assert_eq!(pattern.find_within("abbb\nb", 0, 4)?, Some(1..4));
@@ -291,7 +291,7 @@ impl PatternCache {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::search::{CaseRule, PatternCache};
+    /// use guru::core::search::{CaseRule, PatternCache};
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let mut cache = PatternCache::default();
@@ -422,7 +422,7 @@ mod tests {
         let error = Pattern::new("(a", CaseRule::default()).err();
         let message = error.map(|e| e.to_string()).unwrap_or_default();
         assert!(
-            message.starts_with("vied: invalid pattern (a: "),
+            message.starts_with("guru: invalid pattern (a: "),
             "{message}"
         );
         assert!(message.contains("position"), "{message}");

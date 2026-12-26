@@ -36,39 +36,39 @@ esac)"#
 /// [`find_program!`] as a script of its own: `sh -c FIND_PROGRAM sh PROGRAM`.
 pub(crate) const FIND_PROGRAM: &str = find_program!();
 
-/// The wrapper: `sh -c WRAPPER vied DIR N K=V... M K... PROGRAM ARGS...`.
+/// The wrapper: `sh -c WRAPPER guru DIR N K=V... M K... PROGRAM ARGS...`.
 ///
 /// `exec` keeps the shell's process id, so the id in the marker is the program's. The
 /// wrapper's own variables have names that no variable of the command is expected to have,
 /// since exporting one would change them.
 pub(super) const WRAPPER: &str = concat!(
-    r#"vied_dir=$1; shift
-vied_count=$1; shift
-while [ "$vied_count" -gt 0 ]; do export "$1"; shift; vied_count=$((vied_count - 1)); done
-vied_count=$1; shift
-while [ "$vied_count" -gt 0 ]; do unset -v "$1"; shift; vied_count=$((vied_count - 1)); done
-if [ -n "$vied_dir" ]; then cd -- "$vied_dir" 2>/dev/null || { printf D; exit 127; }; fi
+    r#"guru_dir=$1; shift
+guru_count=$1; shift
+while [ "$guru_count" -gt 0 ]; do export "$1"; shift; guru_count=$((guru_count - 1)); done
+guru_count=$1; shift
+while [ "$guru_count" -gt 0 ]; do unset -v "$1"; shift; guru_count=$((guru_count - 1)); done
+if [ -n "$guru_dir" ]; then cd -- "$guru_dir" 2>/dev/null || { printf D; exit 127; }; fi
 "#,
     find_program!(),
     r#" || { printf N; exit 127; }
-unset -v vied_dir vied_count
+unset -v guru_dir guru_count
 printf 'V%s\n' "$$"
 exec "$@""#
 );
 
 /// The wrapper for a command given the terminal (`:!`, `:shell`): no marker, since its output
 /// is the user's, and the shell's own message for a missing program or directory.
-pub(super) const TERMINAL_WRAPPER: &str = r#"vied_dir=$1; shift
-vied_count=$1; shift
-while [ "$vied_count" -gt 0 ]; do export "$1"; shift; vied_count=$((vied_count - 1)); done
-vied_count=$1; shift
-while [ "$vied_count" -gt 0 ]; do unset -v "$1"; shift; vied_count=$((vied_count - 1)); done
-if [ -n "$vied_dir" ]; then cd -- "$vied_dir" || exit 127; fi
-unset -v vied_dir vied_count
+pub(super) const TERMINAL_WRAPPER: &str = r#"guru_dir=$1; shift
+guru_count=$1; shift
+while [ "$guru_count" -gt 0 ]; do export "$1"; shift; guru_count=$((guru_count - 1)); done
+guru_count=$1; shift
+while [ "$guru_count" -gt 0 ]; do unset -v "$1"; shift; guru_count=$((guru_count - 1)); done
+if [ -n "$guru_dir" ]; then cd -- "$guru_dir" || exit 127; fi
+unset -v guru_dir guru_count
 exec "$@""#;
 
 /// The name the wrapper's `$0` gets.
-const WRAPPER_NAME: &str = "vied";
+const WRAPPER_NAME: &str = "guru";
 
 /// The longest marker line: `V`, a process id, and a line break.
 const MARKER_LIMIT: usize = 24;
@@ -374,7 +374,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_programs_and_directories_are_not_found() {
-        let missing = CommandSpec::new("vied-no-such-program");
+        let missing = CommandSpec::new("guru-no-such-program");
         let (marker, _, code) = run(&wrapped(&missing).expect("wraps")).await;
         assert_eq!(marker.map_err(|e| e.kind()), Err(EnvErrorKind::NotFound));
         assert_eq!(code, Some(127));
@@ -423,7 +423,7 @@ mod tests {
         let bin = tempfile::tempdir().expect("tempdir");
         let path = bin.path().to_string_lossy().into_owned();
         let in_bin = |name: &str| CommandSpec::new(name).env("PATH", &path);
-        for name in ["cd", "if", "export", "vied_no_such_builtin"] {
+        for name in ["cd", "if", "export", "guru_no_such_builtin"] {
             let (marker, _, code) = run(&wrapped(&in_bin(name)).expect("wraps")).await;
             assert_eq!(
                 marker.map_err(|e| e.kind()),
@@ -487,7 +487,7 @@ mod tests {
         };
         assert!(found("sh", None).await);
         assert!(found("/bin/sh", None).await);
-        assert!(!found("vied-no-such-program", None).await);
+        assert!(!found("guru-no-such-program", None).await);
         assert!(!found("/", None).await);
         let bin = tempfile::tempdir().expect("tempdir");
         let program = bin.path().join("program");

@@ -76,7 +76,7 @@ const BUILTIN: &[(&str, &str, Option<&str>)] = &[
 /// # Examples
 ///
 /// ```
-/// assert!(vied::core::quickfix::format::builtin_names().any(|n| n == "rustc"));
+/// assert!(guru::core::quickfix::format::builtin_names().any(|n| n == "rustc"));
 /// ```
 pub fn builtin_names() -> impl Iterator<Item = &'static str> {
     BUILTIN.iter().map(|(name, _, _)| *name)
@@ -149,7 +149,7 @@ impl ErrorFormat {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::quickfix::format::ErrorFormat;
+    /// use guru::core::quickfix::format::ErrorFormat;
     ///
     /// let format = ErrorFormat::new("mytool", r"^(?<file>[^:]+):(?<line>\d+): (?<message>.*)$", None)?;
     /// assert_eq!(format.name(), "mytool");
@@ -235,7 +235,7 @@ impl ErrorFormat {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::quickfix::format::resolve;
+/// use guru::core::quickfix::format::resolve;
 ///
 /// let formats = resolve(&["gcc".to_string(), "python".to_string()], &[])?;
 /// assert_eq!(formats.len(), 2);
@@ -352,7 +352,7 @@ impl OutputParser {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::quickfix::format::{OutputParser, QuickfixConfig};
+    /// use guru::core::quickfix::format::{OutputParser, QuickfixConfig};
     ///
     /// let mut parser = OutputParser::new(QuickfixConfig::default().make_formats);
     /// let done = parser.line("src/main.rs:3:5: error[E0425]: cannot find value `x`");

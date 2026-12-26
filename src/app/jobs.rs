@@ -1,11 +1,11 @@
 //! Shell commands (plan M2.10, design §7.6, §8.5): captured commands run in the background,
-//! and commands that need the terminal run while vied hands it over. Background jobs (`:grep`,
+//! and commands that need the terminal run while guru hands it over. Background jobs (`:grep`,
 //! `:make`, plan M4.3) run here too, several at a time, with their output streamed to the
 //! editor as it comes.
 //!
 //! A captured command (a filter, `:r !`, `:w !`) gets its input through a pipe that is written
 //! while its output is read, so that neither side waits for the other. Its output, standard
-//! error included, is kept up to a byte limit (design G28); past it, vied kills the command at
+//! error included, is kept up to a byte limit (design G28); past it, guru kills the command at
 //! once, and the job fails. `CTRL-C` kills it too. Either way the processes it started die
 //! with it: it runs in a process group of its own.
 
@@ -65,7 +65,7 @@ impl JobRunner {
         let handle = tokio::spawn(async move {
             let result = match env {
                 Some(env) => run_captured(&env, job, &token).await,
-                None => Err("vied: the command's environment is not available".to_string()),
+                None => Err("guru: the command's environment is not available".to_string()),
             };
             // The editor is gone if this fails; nothing waits for the answer then.
             let _ = services
@@ -152,7 +152,7 @@ impl BackgroundJobs {
         let handle = tokio::spawn(async move {
             let result = match env {
                 Some(env) => run_streaming(&env, job, &token, &services, &probes).await,
-                None => Err("vied: the job's environment is not available".to_string()),
+                None => Err("guru: the job's environment is not available".to_string()),
             };
             // The editor is gone if this fails; nothing waits for the answer then.
             let _ = services.send(ServiceMessage::JobDone { id, result }).await;
@@ -335,7 +335,7 @@ async fn run_streaming(
     let mut child = env
         .spawn(&spec)
         .await
-        .map_err(|e| format!("vied: cannot run '{}': {e}", job.shell))?;
+        .map_err(|e| format!("guru: cannot run '{}': {e}", job.shell))?;
     let _ = services
         .send(ServiceMessage::JobStarted {
             id: job.id,
@@ -381,7 +381,7 @@ async fn run_streaming(
             Ok(read) => read,
             Err(error) => {
                 let _ = child.kill().await;
-                return Err(format!("vied: reading the job's output: {error}"));
+                return Err(format!("guru: reading the job's output: {error}"));
             }
         };
         let (Some(chunk), Some(sender)) = (
@@ -428,7 +428,7 @@ async fn run_streaming(
         }
         status = child.wait() => status,
     }
-    .map_err(|e| format!("vied: waiting for the job: {e}"))?;
+    .map_err(|e| format!("guru: waiting for the job: {e}"))?;
     end.code = status.code;
     end.signal = status.signal;
     Ok(end)
@@ -459,7 +459,7 @@ async fn run_captured(
     cancel: &CancellationToken,
 ) -> Result<ShellOutcome, String> {
     let ShellMode::Captured { input, limit } = &job.mode else {
-        return Err("vied: a command that needs the terminal was run without one".to_string());
+        return Err("guru: a command that needs the terminal was run without one".to_string());
     };
     let spec = shell_command(&job)
         .stdin(if input.is_some() {
@@ -473,7 +473,7 @@ async fn run_captured(
     let mut child = env
         .spawn(&spec)
         .await
-        .map_err(|e| format!("vied: cannot run '{}': {e}", job.shell))?;
+        .map_err(|e| format!("guru: cannot run '{}': {e}", job.shell))?;
     let stdin = child.take_stdin();
     let stdout = child.take_stdout();
     let stderr = child.take_stderr();
@@ -513,7 +513,7 @@ async fn run_captured(
         Ok(output) => output,
         Err(error) => {
             let _ = child.kill().await;
-            return Err(format!("vied: reading the command's output: {error}"));
+            return Err(format!("guru: reading the command's output: {error}"));
         }
     };
     if output.is_none() {
@@ -525,7 +525,7 @@ async fn run_captured(
             let _ = child.kill().await;
             return Err("Interrupted".to_string());
         }
-        status = child.wait() => status.map_err(|e| format!("vied: waiting for the command: {e}"))?,
+        status = child.wait() => status.map_err(|e| format!("guru: waiting for the command: {e}"))?,
     };
     Ok(ShellOutcome {
         code: status.code,
@@ -607,11 +607,11 @@ async fn run_with_terminal(
             Err(e) => Err(e),
         }
     };
-    let mut child = spawned.map_err(|e| format!("vied: cannot run '{}': {e}", job.shell))?;
+    let mut child = spawned.map_err(|e| format!("guru: cannot run '{}': {e}", job.shell))?;
     let status = child
         .wait()
         .await
-        .map_err(|e| format!("vied: waiting for the command: {e}"))?;
+        .map_err(|e| format!("guru: waiting for the command: {e}"))?;
     let mut out = io::stdout();
     if let Some(code) = status.code.filter(|&c| c != 0) {
         let _ = write!(out, "\nshell returned {code}\n");
@@ -663,8 +663,8 @@ impl<'t> TerminalScreen<'t> {
         }
     }
 
-    /// Puts back what vied set in the terminal besides the screen, and stops reading input;
-    /// called when vied exits and before another program gets the terminal.
+    /// Puts back what guru set in the terminal besides the screen, and stops reading input;
+    /// called when guru exits and before another program gets the terminal.
     pub async fn stop(&mut self) {
         let sequences = self.chrome.release();
         if !sequences.is_empty()
@@ -707,7 +707,7 @@ impl<'t> TerminalScreen<'t> {
         {
             tracing::warn!(%error, "could not clear the terminal");
         }
-        // A `CTRL-C` typed for the program also reached vied as SIGINT.
+        // A `CTRL-C` typed for the program also reached guru as SIGINT.
         self.interrupt.store(false, Ordering::SeqCst);
         self.input = Some(InputTask::spawn(
             self.events.clone(),
@@ -723,7 +723,7 @@ impl<'t> TerminalScreen<'t> {
 
     async fn hand_over(&mut self, job: &ShellJob) -> Result<ShellOutcome, String> {
         let Some(env) = self.envs.resolve(job.env.clone()) else {
-            return Err("vied: the command's environment is not available".to_string());
+            return Err("guru: the command's environment is not available".to_string());
         };
         self.release().await;
         let mut out = io::stdout();
@@ -738,7 +738,7 @@ impl<'t> TerminalScreen<'t> {
         let mut result = run_with_terminal(&local, &env, job).await;
         if let (Ok(outcome), ShellMode::Terminal { prompt: true }) = (&mut result, &job.mode) {
             // Without raw mode, reading a key would wait for a whole line, or for ever on a
-            // terminal that is gone: vied goes on as if `<CR>` was typed.
+            // terminal that is gone: guru goes on as if `<CR>` was typed.
             match crossterm::terminal::enable_raw_mode() {
                 Ok(()) => {
                     let _ = tokio::task::spawn_blocking(term::discard_input).await;
@@ -761,8 +761,8 @@ impl<'t> TerminalScreen<'t> {
 
     async fn suspend_process(&mut self) {
         self.release().await;
-        // Stops vied until the shell continues it (SIGCONT); in an orphaned process group the
-        // system discards the signal, and vied goes on at once.
+        // Stops guru until the shell continues it (SIGCONT); in an orphaned process group the
+        // system discards the signal, and guru goes on at once.
         if let Err(error) =
             rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TSTP)
         {
@@ -860,7 +860,7 @@ mod tests {
 
     #[tokio::test]
     async fn output_over_the_limit_ends_the_command_at_once_although_its_output_stays_open() {
-        // Finding H-4: vied waited for the end of every stream before it looked at the limit.
+        // Finding H-4: guru waited for the end of every stream before it looked at the limit.
         let command = "printf '%2000s' x; sleep 600";
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(20),
@@ -1274,7 +1274,7 @@ mod tests {
     async fn the_fallback_runs_where_the_program_is_not_installed() {
         let mut job = background(5, "echo first", 1 << 20);
         job.fallback = Some(crate::core::event::JobFallback {
-            program: "vied-test-no-such-program".to_string(),
+            program: "guru-test-no-such-program".to_string(),
             command: "echo fallback".to_string(),
         });
         let report = run_background(job.clone()).await;
@@ -1422,7 +1422,7 @@ mod tests {
         job.cwd = EnvPath::new(path.to_string_lossy().into_owned()).ok();
         let report = run_background(job.clone()).await;
         assert_eq!(report.outputs.concat(), format!("{}\n", path.display()));
-        job.shell = "vied-test-no-such-shell".to_string();
+        job.shell = "guru-test-no-such-shell".to_string();
         let report = run_background(job).await;
         assert!(report.result.is_err(), "{:?}", report.result);
         assert_eq!(report.fallback, None);

@@ -27,6 +27,44 @@ number and a time.
 The message after an undo says how many lines changed, the change number, and its age in
 seconds. ['undolevels'](#) limits how many changes are kept.
 
+## Undo between sessions {#undo-persistence} {#persistent-undo} {#undo-file}
+
+With ['undofile'](#) on, as it is by default, writing the whole buffer to its file also keeps
+its undo tree, and reading the file in a later session brings the tree back: `u` undoes the
+changes of the earlier session, and `:earlier 1h` reaches them by their time.
+
+Each file's tree is kept in its own file in `$XDG_STATE_HOME/guru/undo/`
+(`~/.local/state/guru/undo/` when `XDG_STATE_HOME` is not set), named by the BLAKE3 hash of the
+file's name, with mode 0600 in a directory of mode 0700. The undo file holds a version number,
+the BLAKE3 hash of the file's contents as written, and the tree as JSON. It is written after
+the write succeeds, and only if the text did not change while it was written; writing part of
+the buffer, or to another file (`:w {file}`), keeps no tree. A buffer with nothing to undo
+removes its file's undo file. A change made while ['undolevels'](#) is negative clears the
+history, as in Vim, and so does a change that cannot be added to it (an undo group abandoned
+part way, or change numbers used up): the next write removes the undo file.
+
+guru uses the undo directory only if it is a directory of the user's, never a symbolic link,
+and gives it mode 0700 if it has another; reading an undo file never creates the directory.
+
+When the file is read again, its undo file is used only if the hash of the contents read is the
+hash it was written with, and if every change in it applies to the text. Otherwise it is
+discarded, and the message says why:
+
+- `"{file}" changed since its undo file was written; undo history discarded`: the file was
+  changed by something other than guru, or by guru with 'undofile' off. The undo file is
+  removed.
+- `guru: the undo file of "{file}" cannot be used: ...`: the undo file is damaged, does not
+  give back the text it was made from, or is larger than 256 MiB. It is removed.
+- `"{file}": the undo file was written by a newer guru and is left alone`.
+
+A change made before the undo file has been read keeps the new history.
+
+No undo file is kept for a file on the persistence skip list ([recovery-skip](#)), nor for a
+buffer that was one before `:file` gave it another name (its history holds the skip-listed
+file's text), for a buffer with `:setlocal noundofile`, for a file larger than `[files]
+hash_limit_mib` (whose contents are not hashed), or for a history larger than 256 MiB;
+`--clean` neither reads nor writes them.
+
 ## Repeating {#repeating} {#single-repeat}
 
 #### `.` {#.}

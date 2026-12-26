@@ -72,7 +72,7 @@ impl MapMode {
 /// # Examples
 ///
 /// ```
-/// use vied::core::keymap::{MapMode, ModeSet};
+/// use guru::core::keymap::{MapMode, ModeSet};
 ///
 /// let modes = ModeSet::MAP.difference(ModeSet::of(MapMode::Normal));
 /// assert!(modes.contains(MapMode::Operator));
@@ -360,7 +360,7 @@ impl NamedAction {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::keymap::NamedAction;
+    /// use guru::core::keymap::NamedAction;
     ///
     /// assert_eq!(NamedAction::from_name("config.reload"), Some(NamedAction::ConfigReload));
     /// assert_eq!(NamedAction::from_name("picker.nothing"), None);
@@ -394,7 +394,7 @@ pub enum MapOrigin {
     Command,
     /// A `[keymap.<mode>]` section of the configuration, replaced when it is read again.
     Config,
-    /// vied's default mappings (design Appendix A), defined again when the leader changes.
+    /// guru's default mappings (design Appendix A), defined again when the leader changes.
     Default,
 }
 
@@ -593,9 +593,9 @@ pub enum MapError {
     /// `:unmap` found no mapping.
     #[error("E31: No such mapping")]
     NoSuchMapping,
-    /// A special argument that vied does not support was given (`<buffer>`, `<expr>`,
+    /// A special argument that guru does not support was given (`<buffer>`, `<expr>`,
     /// `<script>`).
-    #[error("vied: {argument} is not supported in mappings")]
+    #[error("guru: {argument} is not supported in mappings")]
     Unsupported {
         /// The argument.
         argument: String,
@@ -630,7 +630,7 @@ pub enum MapLookup<'a> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::keymap::{
+/// use guru::core::keymap::{
 ///     KeyInput, MapDefinition, MapLookup, MapMode, MapOrigin, MapRhs, Keymaps, ModeSet,
 ///     NotationContext, parse_keys,
 /// };

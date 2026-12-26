@@ -650,7 +650,7 @@ async fn a_repository_opened_through_a_link_is_watched_by_its_real_paths() {
 async fn a_missing_git_is_reported() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let mut harness = Harness::start(GitConfig {
-        program: "vied-test-no-such-git".into(),
+        program: "guru-test-no-such-git".into(),
         ..GitConfig::default()
     });
     let root = EnvPath::from_local(dir.path()).expect("absolute");
@@ -683,7 +683,7 @@ fn marker_hook(dir: &Path) -> (std::path::PathBuf, String) {
     (marker, hook.to_string_lossy().into_owned())
 }
 
-/// Review M6 H-1: where the `.git` vied found is no repository, `git` does not use the
+/// Review M6 H-1: where the `.git` guru found is no repository, `git` does not use the
 /// repository around it, whose project the user did not trust.
 #[tokio::test]
 async fn git_never_uses_a_repository_above_the_root() {
@@ -718,7 +718,7 @@ async fn git_never_uses_a_repository_above_the_root() {
     harness.stop().await;
 }
 
-/// Review M6 H-1: a repository opens only if `git`'s top directory is the one vied found.
+/// Review M6 H-1: a repository opens only if `git`'s top directory is the one guru found.
 #[tokio::test]
 async fn opening_refuses_another_top_directory() {
     let (dir, config) = fake_git("printf '/elsewhere\\n/elsewhere/.git\\n'");
@@ -835,10 +835,10 @@ async fn a_failing_git_reports_its_first_error_line_without_controls() {
 }
 
 /// Set in the child process of [`the_variables_a_commit_hook_gives_change_nothing`].
-const HOOK_CHILD: &str = "VIED_TEST_GIT_HOOK_CHILD";
+const HOOK_CHILD: &str = "GURU_TEST_GIT_HOOK_CHILD";
 
 /// The `pre-commit` hook runs these tests with the variables `git commit` gives its hooks,
-/// and `git commit` starts vied with them as the editor of the message (review M6 H-1). The
+/// and `git commit` starts guru with them as the editor of the message (review M6 H-1). The
 /// Git service's tests run again in a child process with such variables, among them an
 /// absolute index and the commit's repository, and must pass without writing to that index or
 /// running that repository's programs.

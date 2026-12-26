@@ -16,7 +16,7 @@
 //! - for live grep, `rg`, else `grep`, run again for each query after the previous search
 //!   is stopped, so the latest query wins. The query is passed as one argument after `-e`,
 //!   and the path after `--`, never through a shell (design A13). It is searched for as
-//!   text, not as a pattern, so the Perl syntax of vied's own patterns (AGENTS §10.1) is
+//!   text, not as a pattern, so the Perl syntax of guru's own patterns (AGENTS §10.1) is
 //!   never read in another dialect.
 //!
 //! Previews are read through the environment, at most [`PREVIEW_BYTES`] of a file. They are
@@ -152,7 +152,7 @@ pub fn spawn(
         previews: Arc::new(AtomicU64::new(0)),
     };
     let handle = std::thread::Builder::new()
-        .name("vied-picker".to_string())
+        .name("guru-picker".to_string())
         .spawn(move || serve(&context, &requests))?;
     Ok((sender, handle))
 }
@@ -589,7 +589,7 @@ fn push_file(injector: &Injector<Entry>, root: &Location, relative: &[u8]) {
 
 /// The note for a files source that reached [`MAX_PICKER_FILES`].
 fn too_many_files() -> String {
-    format!("vied: showing the first {MAX_PICKER_FILES} files")
+    format!("guru: showing the first {MAX_PICKER_FILES} files")
 }
 
 /// Starts listing the files below `root`.
@@ -606,13 +606,13 @@ fn list_files(
         // The walk stops when `cancel` fires; its thread is not waited for.
         let walker_progress = Arc::clone(&progress);
         let spawned = std::thread::Builder::new()
-            .name("vied-picker-walk".to_string())
+            .name("guru-picker-walk".to_string())
             .spawn(move || {
                 walk(&root, &injector, &cancel, &walker_progress);
                 walker_progress.finish(None);
             });
         if let Err(error) = spawned {
-            progress.finish(Some(format!("vied: cannot list the files: {error}")));
+            progress.finish(Some(format!("guru: cannot list the files: {error}")));
         }
     } else {
         let env = context.envs.resolve(root.env.clone());
@@ -621,7 +621,7 @@ fn list_files(
                 Some(env) => {
                     list_with_commands(&env, &root, trusted, &injector, &cancel, &progress).await
                 }
-                None => Some("vied: the directory's environment is not available".to_string()),
+                None => Some("guru: the directory's environment is not available".to_string()),
             };
             progress.finish(note);
         }));
@@ -735,7 +735,7 @@ async fn list_with_commands(
         }
     }
     Some(format!(
-        "vied: cannot list the files: {}",
+        "guru: cannot list the files: {}",
         failures.join("; ")
     ))
 }
@@ -760,7 +760,7 @@ fn grep(context: &Context, injector: Injector<Entry>, root: Location, query: &st
             Some(env) => {
                 grep_with_commands(&env, &root, &query, &injector, &cancel, &progress).await
             }
-            None => Some("vied: the directory's environment is not available".to_string()),
+            None => Some("guru: the directory's environment is not available".to_string()),
         };
         progress.finish(note);
     }));
@@ -821,7 +821,7 @@ async fn grep_with_commands(
                 return true;
             };
             if !progress.take_one(MAX_GREP_RESULTS, || {
-                format!("vied: showing the first {MAX_GREP_RESULTS} lines")
+                format!("guru: showing the first {MAX_GREP_RESULTS} lines")
             }) {
                 return false;
             }
@@ -834,13 +834,13 @@ async fn grep_with_commands(
             // 1: nothing matched; 2 with matches: some files could not be read.
             Ok(RunEnd::Exited { code, records }) => {
                 return (code != Some(0) && code != Some(1) && records == 0)
-                    .then(|| format!("vied: {program} failed ({})", describe_exit(code)));
+                    .then(|| format!("guru: {program} failed ({})", describe_exit(code)));
             }
             Err(RunError::NotFound) => failures.push(format!("{program} is not installed")),
-            Err(RunError::Failed(why)) => return Some(format!("vied: {program}: {why}")),
+            Err(RunError::Failed(why)) => return Some(format!("guru: {program}: {why}")),
         }
     }
-    Some(format!("vied: cannot search: {}", failures.join("; ")))
+    Some(format!("guru: cannot search: {}", failures.join("; ")))
 }
 
 /// Makes an item of a line of `rg` or `grep` output: `path:line: text`, which goes to the
@@ -1032,7 +1032,7 @@ async fn read_preview(
         ..Preview::default()
     };
     let Some(env) = env else {
-        preview.note = Some("vied: the file's environment is not available".to_string());
+        preview.note = Some("guru: the file's environment is not available".to_string());
         return Some(preview);
     };
     let data = match read_prefix(&env, &request.location.path, PREVIEW_BYTES).await {
@@ -1331,7 +1331,7 @@ mod tests {
         let results = results_until(&mut rx, |r| finished(r) && r.note.is_some()).await;
         assert_eq!(
             results.note.as_deref(),
-            Some("vied: cannot list the files: rg is not installed; find failed (exit status 1)")
+            Some("guru: cannot list the files: rg is not installed; find failed (exit status 1)")
         );
     }
 
@@ -1564,7 +1564,7 @@ mod tests {
         let results = results_until(&mut rx, |r| finished(r) && r.note.is_some()).await;
         assert_eq!(
             results.note.as_deref(),
-            Some("vied: rg failed (exit status 2)")
+            Some("guru: rg failed (exit status 2)")
         );
     }
 

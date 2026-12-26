@@ -1,15 +1,15 @@
 //! Checks that every error type of the library reaches the crate-level error (AGENTS §6.1).
 //!
-//! Each module that can fail defines its own `thiserror` type, and `vied::Error` in
+//! Each module that can fail defines its own `thiserror` type, and `guru::Error` in
 //! `src/error.rs` joins them with `#[from]` conversions. This test finds every type that
-//! derives `thiserror::Error` and fails if one is neither a variant of `vied::Error` nor listed
+//! derives `thiserror::Error` and fails if one is neither a variant of `guru::Error` nor listed
 //! below as carried inside another error. The test fakes in `src/testing/` are not part of the
 //! library's API and are left out.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Error types that reach `vied::Error` inside another error, with the error that carries
+/// Error types that reach `guru::Error` inside another error, with the error that carries
 /// them.
 const NESTED: &[(&str, &str)] = &[
     ("Error", "the crate-level error itself"),
@@ -25,6 +25,7 @@ const NESTED: &[(&str, &str)] = &[
     ("TagStackError", "core::ex::ExError::TagStack"),
     ("GitParseError", "core::git::GitError::Parse"),
     ("DiffOptReason", "core::diff::DiffOptError's reason"),
+    ("UndoTreeError", "persist::undo::UndoFileError::Tree"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -95,7 +96,7 @@ fn every_error_type_converts_into_the_crate_error() {
     assert!(found > 10, "error types are found ({found})");
     assert!(
         missing.is_empty(),
-        "add these to vied::Error in src/error.rs, or to NESTED with the error that \
+        "add these to guru::Error in src/error.rs, or to NESTED with the error that \
          carries them:\n{}",
         missing.join("\n")
     );

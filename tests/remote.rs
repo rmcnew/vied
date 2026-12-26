@@ -13,15 +13,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use vied::app::askpass::AskpassServer;
-use vied::core::event::ServiceMessage;
-use vied::core::location::{ContainerName, EnvId, SshHost};
-use vied::core::remote::{EnvState, RemoteEvent, Secret};
-use vied::env::{
+use guru::app::askpass::AskpassServer;
+use guru::core::event::ServiceMessage;
+use guru::core::location::{ContainerName, EnvId, SshHost};
+use guru::core::remote::{EnvState, RemoteEvent, Secret};
+use guru::env::{
     CommandSpec, ContainerEnv, ContainerOptions, EnvErrorKind, EnvHandle, EnvPath, SshEnv,
     SshOptions, StatusSink, StdioSpec,
 };
-use vied::testing::conformance::{self, FixtureWriter};
+use guru::testing::conformance::{self, FixtureWriter};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -226,7 +226,7 @@ impl Server {
         std::fs::write(
             path("ssh_config"),
             format!(
-                "Host vied-test\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  \
+                "Host guru-test\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  \
                  IdentityFile {}\n  IdentitiesOnly yes\n  IdentityAgent none\n  \
                  UserKnownHostsFile {}\n  GlobalKnownHostsFile /dev/null\n",
                 path("id").display(),
@@ -241,7 +241,7 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()?;
         // A short private directory for the control sockets.
-        let control = PathBuf::from(format!("/tmp/vied-test-{}-{port}", std::process::id()));
+        let control = PathBuf::from(format!("/tmp/guru-test-{}-{port}", std::process::id()));
         std::fs::create_dir_all(&control)?;
         std::fs::set_permissions(
             &control,
@@ -270,7 +270,7 @@ impl Server {
     }
 
     fn host() -> Result<SshHost, Box<dyn Error>> {
-        Ok(SshHost::new(None, "vied-test", None)?)
+        Ok(SshHost::new(None, "guru-test", None)?)
     }
 
     /// An empty directory for a test, on the server (which is this machine).
@@ -368,7 +368,7 @@ async fn a_key_passphrase_is_asked_through_the_askpass_helper() -> TestResult {
     let socket = server.control.join("askpass.sock");
     let (askpass, _task) = AskpassServer::start(
         socket,
-        PathBuf::from(env!("CARGO_BIN_EXE_vied")),
+        PathBuf::from(env!("CARGO_BIN_EXE_guru")),
         events_tx,
         cancel.clone(),
     )?;
@@ -405,7 +405,7 @@ async fn a_key_passphrase_is_asked_through_the_askpass_helper() -> TestResult {
     let _ = stop.send(());
     let prompts = tokio::time::timeout(Duration::from_secs(10), asked).await??;
     let (env_name, text) = prompts.first().ok_or("no prompt was relayed")?;
-    assert_eq!(env_name, "ssh://vied-test");
+    assert_eq!(env_name, "ssh://guru-test");
     assert!(text.contains("passphrase"), "{text}");
     Ok(())
 }
@@ -446,7 +446,7 @@ async fn a_connection_lost_while_a_file_is_read_is_reported() -> TestResult {
         .arg(&server.config)
         .arg("-S")
         .arg(&socket)
-        .args(["-O", "exit", "vied-test"]))?;
+        .args(["-O", "exit", "guru-test"]))?;
     let mut failed = false;
     while let Some(piece) = stream.next().await {
         if piece.is_err() {
@@ -518,7 +518,7 @@ async fn an_ssh_file_in_a_folder_the_user_cannot_write_is_backed_up_in_the_home(
     std::fs::write(file.to_local(), "old\n")?;
     let mode = |m: u32| std::os::unix::fs::PermissionsExt::from_mode(m);
     std::fs::set_permissions(dir.to_local(), mode(0o555))?;
-    let options = vied::env::WriteOptions {
+    let options = guru::env::WriteOptions {
         backup_dir: Some(dir.clone()),
     };
     let result = env
@@ -526,7 +526,7 @@ async fn an_ssh_file_in_a_folder_the_user_cannot_write_is_backed_up_in_the_home(
         .await;
     std::fs::set_permissions(dir.to_local(), mode(0o755))?;
     let report = result?;
-    assert_eq!(report.method, vied::env::WriteMethod::InPlace);
+    assert_eq!(report.method, guru::env::WriteMethod::InPlace);
     assert_eq!(std::fs::read_to_string(file.to_local())?, "new\n");
     env.disconnect().await;
     Ok(())
@@ -558,7 +558,7 @@ impl Container {
     fn run_with(image: &str, options: &[String], command: &[&str]) -> Result<Self, Box<dyn Error>> {
         let mount = tempfile::tempdir()?;
         let name = format!(
-            "vied-test-{}-{}",
+            "guru-test-{}-{}",
             std::process::id(),
             mount
                 .path()
@@ -608,12 +608,12 @@ async fn an_alpine_container_conforms_inside_and_in_its_bind_mount() -> TestResu
     };
     let files = container_path("/tmp/files")?;
     inside.write_file(&files.join(b"keep")?, b"")?;
-    env.remove(&files.join(b"keep")?, vied::env::RemoveKind::File)
+    env.remove(&files.join(b"keep")?, guru::env::RemoveKind::File)
         .await?;
     conformance::check_files(&env, &files, &inside).await?;
     let writes = container_path("/tmp/writes")?;
     inside.write_file(&writes.join(b"keep")?, b"")?;
-    env.remove(&writes.join(b"keep")?, vied::env::RemoveKind::File)
+    env.remove(&writes.join(b"keep")?, guru::env::RemoveKind::File)
         .await?;
     conformance::check_writes(&env, &writes, &inside).await?;
     conformance::check_processes(&env).await?;
@@ -656,7 +656,7 @@ async fn a_single_file_bind_mount_is_read_and_written_in_the_container() -> Test
     let path = container_path("/app/settings.toml")?;
     assert_eq!(env.read_to_end(&path, 1 << 20).await?, b"settings\n");
     // A mount point cannot be renamed over: it is written in place, after a backup.
-    let options = vied::env::WriteOptions {
+    let options = guru::env::WriteOptions {
         backup_dir: Some(container_path("/tmp")?),
     };
     env.write_bytes(&path, bytes::Bytes::from_static(b"changed\n"), &options)
@@ -668,8 +668,8 @@ async fn a_single_file_bind_mount_is_read_and_written_in_the_container() -> Test
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires podman"]
 async fn a_new_file_in_a_bind_mount_belongs_to_the_container_user() -> TestResult {
-    // Review M7 H-1: a container user other than vied's own (a rootless engine's subordinate
-    // id, or another user) found new files owned by vied's user.
+    // Review M7 H-1: a container user other than guru's own (a rootless engine's subordinate
+    // id, or another user) found new files owned by guru's user.
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let container = Container::run_with(
         "docker.io/library/alpine:3.20",
@@ -682,7 +682,7 @@ async fn a_new_file_in_a_bind_mount_belongs_to_the_container_user() -> TestResul
     env.write_bytes(
         &path,
         bytes::Bytes::from_static(b"new\n"),
-        &vied::env::WriteOptions::default(),
+        &guru::env::WriteOptions::default(),
     )
     .await?;
     let host = container.source()?.join("new.txt");
@@ -697,7 +697,7 @@ async fn a_new_file_in_a_bind_mount_belongs_to_the_container_user() -> TestResul
     env.write_bytes(
         &path,
         bytes::Bytes::from_static(b"again\n"),
-        &vied::env::WriteOptions::default(),
+        &guru::env::WriteOptions::default(),
     )
     .await?;
     assert_eq!(std::fs::read_to_string(&host)?, "again\n");
@@ -709,7 +709,7 @@ async fn a_new_file_in_a_bind_mount_belongs_to_the_container_user() -> TestResul
 async fn a_container_without_a_shell_changes_files_in_its_bind_mount() -> TestResult {
     // Review M7 H-1: making, renaming, and removing files, and canonical names, needed a
     // shell even in the mount.
-    use vied::env::RemoveKind;
+    use guru::env::RemoveKind;
     let container = Container::run_with(
         "registry.k8s.io/pause:3.9",
         &["--user".to_owned(), "0:0".to_owned()],
@@ -764,7 +764,7 @@ async fn links_in_a_bind_mount_never_reach_host_files_outside_it() -> TestResult
         .write_bytes(
             &container_path("/work/link")?,
             bytes::Bytes::from_static(b"changed\n"),
-            &vied::env::WriteOptions::default(),
+            &guru::env::WriteOptions::default(),
         )
         .await;
     assert_eq!(std::fs::read_to_string(&secret)?, "host secret\n");
@@ -840,10 +840,10 @@ impl Drop for Removed {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires podman and the Dev Containers CLI"]
 async fn container_up_starts_a_devcontainer_and_reports_its_workspace() -> TestResult {
-    use vied::app::registry::EnvRegistry;
-    use vied::app::remote::{self, RemoteSettings};
-    use vied::core::remote::RemoteCommand;
-    use vied::env::{EnvResolver, LocalEnv};
+    use guru::app::registry::EnvRegistry;
+    use guru::app::remote::{self, RemoteSettings};
+    use guru::core::remote::RemoteCommand;
+    use guru::env::{EnvResolver, LocalEnv};
 
     let workspace = tempfile::tempdir()?;
     let config_dir = workspace.path().join(".devcontainer");
@@ -899,7 +899,7 @@ async fn container_up_starts_a_devcontainer_and_reports_its_workspace() -> TestR
         .resolve(EnvId::Container(ContainerName::new(&up.container)?))
         .ok_or("no environment for the container")?;
     let stat = env.stat(&EnvPath::new(folder.as_str())?).await?;
-    assert_eq!(stat.kind, vied::env::FileKind::Directory);
+    assert_eq!(stat.kind, guru::env::FileKind::Directory);
     cancel.cancel();
     Ok(())
 }

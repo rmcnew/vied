@@ -6,7 +6,7 @@
 //! in the file, in order, not overlapping, and the document version the server named, if any,
 //! still current. Only when all of them pass do the buffers change, each in one undo step,
 //! and the files are left modified for `:wa`. The service already rejected edits outside the
-//! project, in `.git/`, `.vied/`, or `.devcontainer/`, and resource operations (design G20,
+//! project, in `.git/`, `.guru/`, or `.devcontainer/`, and resource operations (design G20,
 //! G29); the editor rejects resource operations again.
 //!
 //! Formatting applies only to the revision it was asked for: if the buffer changed while the
@@ -92,7 +92,7 @@ fn document_edits(edit: WorkspaceEdit) -> Result<Vec<DocumentEdits>, String> {
                         out.push((e.text_document.uri, edits, e.text_document.version));
                     }
                     DocumentChangeOperation::Op(_) => {
-                        return Err("vied does not create, rename, or delete files for a \
+                        return Err("guru does not create, rename, or delete files for a \
                                     language server"
                             .into());
                     }
@@ -391,7 +391,7 @@ impl Editor {
         let levels = self
             .options
             .number(OptionId::UndoLevels, self.option_context());
-        let now = self.clock.now();
+        let now = self.undo_clock();
         let Some(buf) = self.buffers.get_mut(buffer) else {
             return Vec::new();
         };
@@ -445,12 +445,12 @@ impl Editor {
                     result: Ok(json!({ "applied": false, "failureReason": reason })),
                 })));
                 self.error(format!(
-                    "vied: {} asked for an edit that cannot be made: {reason}",
+                    "guru: {} asked for an edit that cannot be made: {reason}",
                     key.name
                 ));
             }
             EditOrigin::Rename | EditOrigin::CodeAction => {
-                self.error(format!("vied: the edit cannot be made: {reason}"));
+                self.error(format!("guru: the edit cannot be made: {reason}"));
             }
         }
     }
@@ -466,7 +466,7 @@ impl Editor {
             }
             EditOrigin::Rename => {
                 if files > 1 {
-                    self.info(format!("vied: renamed in {files} files; :wa writes them"));
+                    self.info(format!("guru: renamed in {files} files; :wa writes them"));
                 }
             }
             EditOrigin::CodeAction => {}
@@ -540,7 +540,7 @@ impl Editor {
             .iter()
             .all(|(_, s)| s.capabilities.rename_provider.is_none())
         {
-            self.error("vied: no language server of this buffer offers rename");
+            self.error("guru: no language server of this buffer offers rename");
             return;
         }
         let word = self.word_under_cursor().unwrap_or_default();
@@ -578,7 +578,7 @@ impl Editor {
         edit: Option<WorkspaceEdit>,
     ) {
         let Some(edit) = edit else {
-            self.error("vied: nothing to rename here");
+            self.error("guru: nothing to rename here");
             return;
         };
         let current = self
@@ -586,7 +586,7 @@ impl Editor {
             .get(pending.buffer)
             .is_some_and(|b| b.revision().get() == pending.revision);
         if !current {
-            self.error("vied: the buffer changed while the server prepared the rename; try again");
+            self.error("guru: the buffer changed while the server prepared the rename; try again");
             return;
         }
         self.apply_workspace_edit(&pending.key.clone(), edit, EditOrigin::Rename);
@@ -682,7 +682,7 @@ impl Editor {
         actions: Vec<CodeActionOrCommand>,
     ) {
         if actions.is_empty() {
-            self.info("vied: no code actions here");
+            self.info("guru: no code actions here");
             return;
         }
         let items = actions
@@ -752,7 +752,7 @@ impl Editor {
                     RequestPurpose::CodeActionResolve,
                 );
             } else {
-                self.error("vied: the code action does nothing");
+                self.error("guru: the code action does nothing");
             }
             return;
         }
@@ -808,7 +808,7 @@ impl Editor {
             .map(|(a, _)| (a.key.clone(), a.uri.clone()));
         let Some((key, uri)) = found else {
             if before_write.is_none() {
-                self.error("vied: no language server of this buffer offers formatting");
+                self.error("guru: no language server of this buffer offers formatting");
             }
             return false;
         };
@@ -878,7 +878,7 @@ impl Editor {
             .get(pending.buffer)
             .is_some_and(|b| b.revision().get() == pending.revision);
         if !current {
-            let message = "vied: the buffer changed while the server formatted it; it is not \
+            let message = "guru: the buffer changed while the server formatted it; it is not \
                            formatted";
             self.warn(message);
             if before_write {
@@ -896,7 +896,7 @@ impl Editor {
                 let _ = self.apply_to_buffer(pending.buffer, converted);
             }
             Some(Err(reason)) => {
-                self.error(format!("vied: the formatting cannot be applied: {reason}"))
+                self.error(format!("guru: the formatting cannot be applied: {reason}"))
             }
             None => {}
         }
@@ -908,7 +908,7 @@ impl Editor {
     /// Formatting before a write failed: the buffer is written as it is.
     pub(super) fn format_before_write_failed(&mut self, buffer: BufferId, error: &str) {
         self.warn(format!(
-            "vied: formatting failed ({error}); written unformatted"
+            "guru: formatting failed ({error}); written unformatted"
         ));
         self.write_after_format(buffer);
     }
@@ -971,7 +971,7 @@ impl Editor {
                 return false;
             }
             if !waiting.done {
-                self.error("vied: a buffer is being formatted before it is written; try again");
+                self.error("guru: a buffer is being formatted before it is written; try again");
                 return true;
             }
             self.format_write = None;
@@ -1035,7 +1035,7 @@ impl Editor {
         if spec.then.for_agent() && !self.is_writing(buffer) {
             // The agent queue hears of a refusal, as of a failed write.
             let reason = self.message.as_ref().map_or_else(
-                || "vied could not write the file".to_string(),
+                || "guru could not write the file".to_string(),
                 |m| m.text().to_string(),
             );
             self.agent_save_done(buffer, Err(reason));

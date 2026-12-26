@@ -3,7 +3,7 @@ source: src/ui/render.rs
 expression: shown
 ---
 # config                                
-name: vied                              
+name: guru                              
 list:                                   
   - one                                 
   - 2                                   

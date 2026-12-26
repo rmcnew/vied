@@ -93,7 +93,7 @@ impl Modifiers {
 /// # Examples
 ///
 /// ```
-/// use vied::core::keymap::{Key, KeyInput, Modifiers};
+/// use guru::core::keymap::{Key, KeyInput, Modifiers};
 ///
 /// let key = KeyInput::new(Key::Char('a'), Modifiers { shift: true, ..Modifiers::NONE });
 /// assert_eq!(key, KeyInput::char('A'));
@@ -171,7 +171,7 @@ impl KeyInput {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::keymap::{Key, KeyInput};
+    /// use guru::core::keymap::{Key, KeyInput};
     ///
     /// assert_eq!(KeyInput::ctrl('i').canonical(), KeyInput::ctrl('i'));
     /// assert_eq!(KeyInput::char('\t').canonical(), KeyInput::key(Key::Tab));
@@ -194,7 +194,7 @@ impl KeyInput {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::keymap::{Key, KeyInput};
+    /// use guru::core::keymap::{Key, KeyInput};
     ///
     /// assert_eq!(KeyInput::ctrl('i').simplified(), KeyInput::key(Key::Tab));
     /// assert_eq!(KeyInput::char('\u{1}').simplified(), KeyInput::ctrl('a'));
@@ -349,7 +349,7 @@ impl Default for NotationContext {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::keymap::{format_keys, parse_keys, NotationContext};
+/// use guru::core::keymap::{format_keys, parse_keys, NotationContext};
 ///
 /// let keys = parse_keys("d2w<C-w>j<lt><Leader>x", NotationContext::default())?;
 /// assert_eq!(keys.len(), 8);
@@ -386,7 +386,7 @@ pub fn parse_keys(
 /// # Examples
 ///
 /// ```
-/// use vied::core::keymap::{KeyInput, NotationContext, format_keys, parse_map_keys};
+/// use guru::core::keymap::{KeyInput, NotationContext, format_keys, parse_map_keys};
 ///
 /// let keys = parse_map_keys("<C-w>\u{16}<Esc><Foo>", NotationContext::default(), false);
 /// assert_eq!(format_keys(&keys), "<C-w><lt>Esc><lt>Foo>");

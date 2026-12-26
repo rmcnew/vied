@@ -564,7 +564,7 @@ fn a_busy_file_service_leaves_the_buffer_unread_with_an_error() {
     assert_eq!(message.kind(), MessageKind::Error);
     assert_eq!(
         message.text(),
-        "vied: \"/x/f\" was not read: the file service is busy"
+        "guru: \"/x/f\" was not read: the file service is busy"
     );
     // The buffer can be read again: starting a load asks for it once more.
     assert!(editor.start_load(buffer).is_some());
@@ -592,7 +592,7 @@ fn files_over_the_size_limit_fail_with_a_message() {
     );
     assert_eq!(
         editor.message().map(Message::text),
-        Some("vied: could not read \"/x/big\": it is larger than the limit")
+        Some("guru: could not read \"/x/big\": it is larger than the limit")
     );
 }
 
@@ -888,7 +888,7 @@ mod m1 {
         assert_eq!(contents(&editor), "abca");
         assert_eq!(
             message(&editor).as_deref(),
-            Some("vied: the clipboard did not answer; using the last text yanked")
+            Some("guru: the clipboard did not answer; using the last text yanked")
         );
         // A late answer changes nothing.
         let _ = editor.handle(Event::Service(ServiceMessage::ClipboardText {

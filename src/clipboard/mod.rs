@@ -170,7 +170,7 @@ pub fn spawn(
 )> {
     let (sender, requests) = std_mpsc::sync_channel::<ClipboardRequest>(QUEUE);
     let handle = std::thread::Builder::new()
-        .name("vied-clipboard".to_string())
+        .name("guru-clipboard".to_string())
         .spawn(move || serve(backend.as_mut(), &requests, &replies))?;
     Ok((sender, handle))
 }

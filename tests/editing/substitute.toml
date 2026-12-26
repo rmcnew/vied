@@ -463,7 +463,7 @@ before = "|ab"
 keys = ":s/a/&~/<CR>"
 after = "|&~b"
 vim = false
-# In Vim `&` is the whole match and `~` the previous replacement; vied passes them on.
+# In Vim `&` is the whole match and `~` the previous replacement; guru passes them on.
 
 [[case]]
 name = "s_perl_style_replacement_is_refused"
@@ -471,7 +471,7 @@ help = "sub-replace-special"
 before = "|ab"
 keys = ":s/a/$&/<CR>"
 after = "|ab"
-message = "vied: $& in the replacement $& is Perl syntax; write $0 for the whole match"
+message = "guru: $& in the replacement $& is Perl syntax; write $0 for the whole match"
 vim = false
 # fancy-regex expander syntax: Perl's forms are refused before anything changes.
 
@@ -481,7 +481,7 @@ help = "sub-replace-special"
 before = "|ab"
 keys = ":s/(a)/$2/<CR>"
 after = "|ab"
-message = "vied: the replacement $2 refers to group 2, which the pattern does not have"
+message = "guru: the replacement $2 refers to group 2, which the pattern does not have"
 vim = false
 # fancy-regex expander syntax: a reference to a nonexistent group would delete text.
 

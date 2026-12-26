@@ -1,8 +1,8 @@
 # The agent pane {#agent} {#agent.md} {#ai-agent}
 
-vied talks to AI coding agents with the Agent Client Protocol (ACP, version 1). An agent is a
-program that vied starts in the project: you write to it in a prompt, it answers in a
-transcript, and it reads files, writes files, and runs commands with your permission. vied
+guru talks to AI coding agents with the Agent Client Protocol (ACP, version 1). An agent is a
+program that guru starts in the project: you write to it in a prompt, it answers in a
+transcript, and it reads files, writes files, and runs commands with your permission. guru
 installs no agent and sends nothing anywhere itself; the agent's program does.
 
 ```
@@ -33,7 +33,7 @@ its environment: on an SSH host or in a container when the working directory is 
 columns): the transcript above, the prompt below, where the cursor goes. `<Leader>an` does
 the same. Names complete with `<Tab>`.
 
-Each session is one process of the agent's. Sessions end when vied exits; their transcripts are
+Each session is one process of the agent's. Sessions end when guru exits; their transcripts are
 not kept.
 
 #### `:Agent toggle` {#:Agent-toggle}
@@ -56,7 +56,7 @@ Stops the agent's process and the commands it runs. The transcript stays.
 #### `:Agent restart` {#:Agent-restart}
 
 Starts the agent of the session again: after it stopped or exited, or, while it runs, after
-stopping it. An agent that can load or resume a session continues the conversation; vied says
+stopping it. An agent that can load or resume a session continues the conversation; guru says
 so in the transcript, and starts a new conversation when the agent cannot.
 
 #### `:Agent log` {#:Agent-log}
@@ -64,20 +64,24 @@ so in the transcript, and starts a new conversation when the agent cannot.
 Shows the end of what the agent wrote to its standard error (up to 256 KiB), where agents
 report their own problems.
 
+#### `:Agent help` {#:Agent-help}
+
+Opens this help page.
+
 ## The transcript and the prompt {#agent-pane}
 
 The transcript is a read-only Markdown buffer: what you sent, each under `## You (N)` with
 its turn number, the agent's answers under `## Agent`, its thinking as quotes, its plan, its
 tool calls as `▸ title  [status]` with the files they touch and the changes they make, the
-commands it runs with their output, and vied's notes (`> vied: …`). Everything Vim does in a
+commands it runs with their output, and guru's notes (`> guru: …`). Everything Vim does in a
 read-only buffer works there: search, yank, folds. A window whose cursor is on the last line
 of the transcript follows it as it grows; one you moved back stays where it is. Text from the
 agent is shown as text: control characters and direction overrides are shown visibly, never
 sent to the terminal.
 
 The transcript and the prompt belong to their session: `:bdelete` and `:bwipeout` do not end
-it, and vied makes them again, the transcript whole. What you search for or type in them stays
-out of the histories vied keeps between sessions, as for files on the persistence skip list
+it, and guru makes them again, the transcript whole. What you search for or type in them stays
+out of the histories guru keeps between sessions, as for files on the persistence skip list
 ([persist-skip](#)).
 
 The transcript window's status line is the session's header: the agent, the session's
@@ -98,7 +102,7 @@ you like.
 
 Sends the prompt and the context attached to it, and empties the prompt; `u` brings the text
 back. One turn runs at a time. {#agent-clean-start} If buffers of files in the project have
-unsaved changes, vied asks first, since the agent would read and write the files under them:
+unsaved changes, guru asks first, since the agent would read and write the files under them:
 `[C]ancel, (S)ave and send, (I)gnore and send`.
 
 #### `:Agent cancel` {#:Agent-cancel}
@@ -121,37 +125,37 @@ without editing).
 
 ## Questions and permissions {#agent-permissions}
 
-An agent asks before it acts, and vied asks you. Questions wait until vied is in Normal mode
+An agent asks before it acts, and guru asks you. Questions wait until guru is in Normal mode
 with no keys waiting, so that nothing you type for something else answers them, and they are
 asked one at a time. The first answer, in brackets, is the safe one: `<Esc>`, `<CR>`, and
 `CTRL-C` pick it.
 
-| What the agent does | What vied does |
+| What the agent does | What guru does |
 |---------------------|----------------|
 | Asks permission for a tool call | Asks: `[R]eject, 1 …, 2 …`, with the answers the agent offers, numbered, and what each does. `R` picks the agent's answer that rejects the call. Allowing a call that edits, deletes, or moves files allows the turn's writes in the project (an answer that allows such calls from now on: the session's); allowing a call that runs a command lets the agent run one command without asking; allowing any other call allows only it. |
-| Reads a file in the project | Answers without asking: from its buffer, unsaved changes included, or from the file, decoded as vied reads files. The lines asked for must be within the file's first `message_limit_mib`. |
-| Reads a file outside the project, or in `.git/`, `.vied/`, or `.devcontainer/` | Asks every time: `[R]efuse, (A)llow once` |
+| Reads a file in the project | Answers without asking: from its buffer, unsaved changes included, or from the file, decoded as guru reads files. The lines asked for must be within the file's first `message_limit_mib`. |
+| Reads a file outside the project, or in `.git/`, `.guru/`, or `.devcontainer/` | Asks every time: `[R]efuse, (A)llow once` |
 | Writes a file in the project | Asks, `[R]efuse, (A)llow once, (S)ession`, unless writes are allowed for the turn, the session, or by `allow_writes` |
-| Writes a file outside the project, or in `.git/`, `.vied/`, or `.devcontainer/` | Asks every time, naming the risk: Git's hooks run code, vied's project configuration can run commands, a development container's definition runs commands when it is built |
+| Writes a file outside the project, or in `.git/`, `.guru/`, or `.devcontainer/` | Asks every time, naming the risk: Git's hooks run code, guru's project configuration can run commands, a development container's definition runs commands when it is built |
 | Runs a command | Asks, `[R]efuse, (A)llow once, (S)ession`, showing the command and its directory, unless commands are allowed for the session, the call it belongs to was allowed, or `confirm_commands` is `false`. `A` runs this command only; `S` allows the session's commands. |
 
 Where a file is comes from its path with `.` and `..` resolved, and from where its links lead:
 a link in the project to a file outside it is outside, and so is a link to a file that does not
 exist, since writing it would create the file wherever the link leads. An agent's requests
-come only during a turn: outside one, vied refuses them. At most 256 requests of the agents
-wait for your answers at a time; vied refuses more at once.
+come only during a turn: outside one, guru refuses them. At most 256 requests of the agents
+wait for your answers at a time; guru refuses more at once.
 
 {#agent-writes} A write goes into the file's buffer, read first if needed, as one undo step,
 and is saved, in the file's format and without formatting; the directories a new file needs
 are made. The agent hears that it succeeded once the file is written. A change whose save
 failed stays the agent's: rejecting the turn takes it back without asking. If the buffer has
-unsaved changes of yours, vied asks which to keep: `[Y]ours, (A)gent's`. Taking the agent's
+unsaved changes of yours, guru asks which to keep: `[Y]ours, (A)gent's`. Taking the agent's
 replaces yours as one undo step, so `u` brings them back. Changes of yours saved before a
 prompt (`(S)ave and send`) are formatted as `:w` formats them.
 
 {#agent-commands} Commands run in the agent's environment, in the project root unless the
 agent names another directory, without a shell. Their output shows in the transcript as it
-comes; vied keeps the last `output_limit_mib` of it. When a command ends, vied checks the
+comes; guru keeps the last `output_limit_mib` of it. When a command ends, guru checks the
 project's buffers for changes it made to their files, as [:checktime](#) does.
 
 {#agent-sign-in} An agent that needs you to sign in says how: `[L]ater, 1 …, 2 …`. A method
@@ -162,7 +166,7 @@ those variables on the host.
 
 ## Reviewing changes {#agent-review}
 
-vied keeps each file's content from before the first write of a turn, until you accept or
+guru keeps each file's content from before the first write of a turn, until you accept or
 reject the turn. When a turn that wrote files ends, it asks, `[L]ater, (V)iew changes,
 (A)ccept, (R)eject`, unless the agent's `review` is `"on-demand"`.
 
@@ -183,18 +187,18 @@ turn's.
 Puts each file the turn changed back as it was before the turn, as one undo step, and saves
 it; a file the turn created is deleted, with its buffer, and the directories made for it stay.
 A new file the turn could not save is only dropped. If a file changed after the agent wrote
-it, vied asks first: `[K]eep it, (R)estore`. A file that cannot be restored keeps its content
+it, guru asks first: `[K]eep it, (R)estore`. A file that cannot be restored keeps its content
 from before the turn, so rejecting again tries again.
 
 ## Agents {#config-agents} {#agent-presets}
 
-vied knows these agents; the program must be installed, and signed in, where the project is:
+guru knows these agents; the program must be installed, and signed in, where the project is:
 on the local machine, or on the SSH host or in the container of a remote project.
 
 | Name | Command | Install |
 |------|---------|---------|
-| `claude` | `claude-agent-acp` | `npm install -g @agentclientprotocol/claude-agent-acp`, with Node.js 22 or newer; sign in as its documentation says |
-| `antigravity` | `agy acp` | The Antigravity CLI; sign in with it once |
+| `claude` {#config-agents.claude} | `claude-agent-acp` | `npm install -g @agentclientprotocol/claude-agent-acp`, with Node.js 22 or newer; sign in as its documentation says |
+| `antigravity` {#config-agents.antigravity} | `agy acp` | The Antigravity CLI; sign in with it once |
 
 `[agents.<name>]` in the configuration file changes an agent, field by field, or adds one:
 
@@ -210,15 +214,15 @@ environment = { MY_AGENT_TOKEN = "..." }
 
 | Key | Contents |
 |-----|----------|
-| `command` | The program |
-| `args` | Its arguments |
-| `environment` | A table of environment variables for it, named with letters, digits, and `_`, not starting with a digit. vied passes nothing else of its own environment on to an agent in another environment: keys an agent needs go here, or where it runs. In a container, the values reach the agent through the container engine's environment, never on a command line. |
-| `review` | `"always"` (the default): ask about a turn's changes when it ends; `"on-demand"`: only with `gr` or `:Agent review` |
-| `confirm_commands` | Ask before each command (default `true`) |
-| `allow_writes` | Allow writes in the project for the whole session without asking (default `false`); writes outside the project and to `.git/`, `.vied/`, and `.devcontainer/` are always asked about |
-| `message_limit_mib` | The longest message vied reads from the agent, from 1 to 1024 (default 64); a longer one stops the agent |
-| `request_timeout_ms` | How long a request other than a prompt waits for its answer, from 1 to 600000 (default 60000) |
-| `output_limit_mib` | The most output of a command that vied keeps, from 1 to 64 (default 1) |
+| `command` {#config-agents.command} | The program |
+| `args` {#config-agents.args} | Its arguments |
+| `environment` {#config-agents.environment} | A table of environment variables for it, named with letters, digits, and `_`, not starting with a digit. guru passes nothing else of its own environment on to an agent in another environment: keys an agent needs go here, or where it runs. In a container, the values reach the agent through the container engine's environment, never on a command line. |
+| `review` {#config-agents.review} | `"always"` (the default): ask about a turn's changes when it ends; `"on-demand"`: only with `gr` or `:Agent review` |
+| `confirm_commands` {#config-agents.confirm_commands} | Ask before each command (default `true`) |
+| `allow_writes` {#config-agents.allow_writes} | Allow writes in the project for the whole session without asking (default `false`); writes outside the project and to `.git/`, `.guru/`, and `.devcontainer/` are always asked about |
+| `message_limit_mib` {#config-agents.message_limit_mib} | The longest message guru reads from the agent, from 1 to 1024 (default 64); a longer one stops the agent |
+| `request_timeout_ms` {#config-agents.request_timeout_ms} | How long a request other than a prompt waits for its answer, from 1 to 600000 (default 60000) |
+| `output_limit_mib` {#config-agents.output_limit_mib} | The most output of a command that guru keeps, from 1 to 64 (default 1) |
 
 A project's configuration cannot set `[agents]`: an agent's command runs with your
 credentials ([project-config](#)). `:Config reload` applies `[agents]` to the sessions started

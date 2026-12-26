@@ -74,7 +74,7 @@ pub enum BufferKind {
     /// The transcript of an agent session (design §16.4): unlisted, and not modifiable.
     AgentTranscript,
     /// The prompt of an agent session (design §16.4): unlisted and without a file, edited
-    /// like any buffer; its text is never "modified", so that it never keeps vied from
+    /// like any buffer; its text is never "modified", so that it never keeps guru from
     /// quitting.
     AgentPrompt,
 }
@@ -166,7 +166,7 @@ impl Encoding {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::buffer::Encoding;
+    /// use guru::core::buffer::Encoding;
     ///
     /// assert_eq!(Encoding::from_name("UTF8"), Some(Encoding::Utf8));
     /// assert_eq!(Encoding::from_name("cp1252"), Some(Encoding::Named("windows-1252")));
@@ -319,6 +319,9 @@ pub struct Buffer {
     last_visual: Option<LastVisual>,
     /// The file is on the persistence skip list (G26).
     skip_listed: bool,
+    /// The undo history holds text of a file on the skip list: the buffer's file was on it
+    /// since its text was last read, even if the buffer was given another name since.
+    skip_listed_history: bool,
     /// The file service has said whether the buffer's current file is on the skip list.
     classified: bool,
     /// The file as last seen by a check, which can differ from the file as read once the
@@ -373,6 +376,7 @@ impl Buffer {
             marks: BufferMarks::default(),
             last_visual: None,
             skip_listed: false,
+            skip_listed_history: false,
             classified: false,
             seen: None,
             not_edited: false,
@@ -422,7 +426,7 @@ impl Buffer {
             .set(OptionId::ReadOnly, OptionValue::Bool(true));
     }
 
-    /// Makes the buffer show text that vied makes, of kind `kind` (a file tree, a list, or a
+    /// Makes the buffer show text that guru makes, of kind `kind` (a file tree, a list, or a
     /// job's output), named `name`: unlisted, without a file, and with 'modifiable' off.
     /// Called again, it replaces the text; there is no undo history to keep.
     pub(crate) fn set_listing(&mut self, kind: BufferKind, name: &str, text: Text) {
@@ -661,9 +665,19 @@ impl Buffer {
             )
     }
 
+    /// Returns `true` if the undo history may hold text of a file on the persistence skip
+    /// list: the buffer's file was on it, or may be, at some time since its text was last
+    /// read. A buffer renamed with `:file` keeps the history of the file it was read from, so
+    /// that history is never kept in an undo file (G26, review M9 H-4).
+    #[must_use]
+    pub fn has_skip_listed_history(&self) -> bool {
+        self.skip_listed_history || self.may_be_skip_listed()
+    }
+
     /// Records whether the file is on the persistence skip list.
     pub(crate) fn set_skip_listed(&mut self, skip_listed: bool) {
         self.skip_listed = skip_listed;
+        self.skip_listed_history |= skip_listed;
         self.classified = true;
     }
 
@@ -750,6 +764,8 @@ impl Buffer {
         self.revision = self.revision.next();
         self.syntax.reset();
         self.undo = UndoTree::new(time);
+        // The history starts again from the file just read.
+        self.skip_listed_history = self.skip_listed;
         self.marks = BufferMarks::default();
         self.last_visual = None;
         self.seen = file.fingerprint;
@@ -836,6 +852,7 @@ impl Buffer {
         self.revision = self.revision.next();
         self.syntax.reset();
         self.undo = UndoTree::default();
+        self.skip_listed_history = self.skip_listed;
         self.load = if self.location.is_some() {
             LoadState::NotLoaded
         } else {

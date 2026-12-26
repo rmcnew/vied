@@ -1,6 +1,6 @@
 //! Table-driven editing tests and the Vim differential runner (plan M1.3, design §23).
 //!
-//! Every case in `tests/editing/*.toml` runs in vied's core, with no terminal and no runtime.
+//! Every case in `tests/editing/*.toml` runs in guru's core, with no terminal and no runtime.
 //! Where `vim` is installed, each case also runs in Vim (`vim -Nu NONE -i NONE -n -es`),
 //! which must give the same result unless `tests/editing/vim_deviations.toml` lists the case as
 //! an intentional difference. A listed case must actually differ from Vim, so that the list
@@ -20,10 +20,10 @@
 //! registers = { '"' = "world " }         # expected register text (optional)
 //! values = { ts = "4", nu = "1" }        # expected option values, as Vim's `&ts` (optional)
 //! # registers = { a = { text = "x\n", type = "V" } } also checks the type: v, V, or b{width}
-//! mode = "Insert"                        # the expected mode, when not Normal (vied only)
-//! message = "3 fewer lines"              # the expected message (vied only)
+//! mode = "Insert"                        # the expected mode, when not Normal (guru only)
+//! message = "3 fewer lines"              # the expected message (guru only)
 //! marker = "#"                           # another cursor marker, for text with `|` (optional)
-//! vim = false                            # vied only: Vim cannot run the case (optional)
+//! vim = false                            # guru only: Vim cannot run the case (optional)
 //! quickfix = [{ line = 2, col = 3, text = "x" }]  # a quickfix list in the file (optional)
 //! loclist = [{ line = 2, type = "E", text = "y" }] # the window's location list (optional)
 //! qfidx = 2                              # the expected current quickfix entry (optional)
@@ -51,22 +51,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-use vied::core::buffer::FileMetadata;
-use vied::core::clock::ManualClock;
-use vied::core::editor::{ClipboardAccess, Editor, EditorConfig};
-use vied::core::event::{
+use guru::core::buffer::FileMetadata;
+use guru::core::clock::ManualClock;
+use guru::core::editor::{ClipboardAccess, Editor, EditorConfig};
+use guru::core::event::{
     ClipboardSelection, ClipboardText, Effect, Event, LoadedFile, ServiceMessage, ShellJob,
     ShellMode, ShellOutcome, TerminalEvent, TimerId,
 };
-use vied::core::keymap::{NotationContext, parse_keys};
-use vied::core::location::{EnvPath, Location};
-use vied::core::options::{
+use guru::core::keymap::{NotationContext, parse_keys};
+use guru::core::location::{EnvPath, Location};
+use guru::core::options::{
     OptionContext, OptionId, OptionKind, OptionScope, OptionStore, OptionValue, RawOptionValue,
 };
-use vied::core::quickfix::{Entry, EntryKind};
-use vied::core::registers::{RegisterKind, RegisterName};
-use vied::core::text::{ByteCol, LineIdx, Position, Text};
+use guru::core::quickfix::{Entry, EntryKind};
+use guru::core::registers::{RegisterKind, RegisterName};
+use guru::core::text::{ByteCol, LineIdx, Position, Text};
+use serde::Deserialize;
 
 /// The terminal size both engines use: 22 text rows, a status line, and the command line.
 const WIDTH: u16 = 80;
@@ -171,7 +171,7 @@ struct ListEntry {
 }
 
 impl ListEntry {
-    /// The entry as vied's list holds it, in `location`.
+    /// The entry as guru's list holds it, in `location`.
     fn entry(&self, location: &Location) -> Entry {
         if !self.valid {
             return Entry::text_only(self.text.clone());
@@ -514,14 +514,14 @@ fn register_type(kind: RegisterKind) -> String {
     }
 }
 
-/// The result of running a case in vied, with what only vied reports.
-struct ViedRun {
+/// The result of running a case in guru, with what only guru reports.
+struct GuruRun {
     outcome: Outcome,
     mode: String,
     message: Option<String>,
 }
 
-fn run_vied(case: &Case) -> Result<ViedRun, String> {
+fn run_guru(case: &Case) -> Result<GuruRun, String> {
     let (text, (line, col)) = case.split_marker(&case.before)?;
     let mut options = OptionStore::default();
     for (id, value) in parse_options(&case.options)? {
@@ -616,9 +616,9 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
     }
     let mut values = BTreeMap::new();
     for name in case.values.keys() {
-        values.insert(name.clone(), vied_option_value(&editor, name)?);
+        values.insert(name.clone(), guru_option_value(&editor, name)?);
     }
-    Ok(ViedRun {
+    Ok(GuruRun {
         outcome: Outcome {
             text,
             cursor: (cursor.line.get(), cursor.col.get()),
@@ -647,7 +647,7 @@ fn run_vied(case: &Case) -> Result<ViedRun, String> {
     })
 }
 
-/// The file a case's `other` text is in, in vied.
+/// The file a case's `other` text is in, in guru.
 const OTHER_FILE: &str = "/test/other.txt";
 
 /// The text of the buffer of [`OTHER_FILE`].
@@ -663,7 +663,7 @@ fn other_text(editor: &Editor) -> String {
 }
 
 /// An option's value as Vim's `&name`, `&l:name`, or `&g:name` gives it.
-fn vied_option_value(editor: &Editor, name: &str) -> Result<String, String> {
+fn guru_option_value(editor: &Editor, name: &str) -> Result<String, String> {
     let (scope, bare) = match name.split_once(':') {
         Some((scope, bare)) => (scope, bare),
         None => ("", name),
@@ -701,7 +701,7 @@ fn vied_option_value(editor: &Editor, name: &str) -> Result<String, String> {
     })
 }
 
-/// The outside world of a vied run: zero-delay timers fire at once, other timers when
+/// The outside world of a guru run: zero-delay timers fire at once, other timers when
 /// [`World::fire_timers`] is called, and the clipboard is a map from selection to text.
 #[derive(Default)]
 struct World {
@@ -781,7 +781,7 @@ impl World {
                 }
                 // Comparisons run at once, as the diff worker would run them.
                 Effect::Diff(job) => Event::Service(ServiceMessage::DiffDone(Box::new(
-                    vied::core::diff::run_job(&job),
+                    guru::core::diff::run_job(&job),
                 ))),
                 _ => continue,
             };
@@ -838,7 +838,7 @@ fn selection_key(selection: ClipboardSelection) -> u8 {
 }
 
 #[test]
-fn editing_cases_pass_in_vied() {
+fn editing_cases_pass_in_guru() {
     let cases = load_cases().expect("readable case files");
     assert!(!cases.is_empty(), "tests/editing holds cases");
     let mut names = std::collections::BTreeSet::new();
@@ -850,7 +850,7 @@ fn editing_cases_pass_in_vied() {
             case.name
         );
         let result = case.expected().and_then(|expected| {
-            let run = run_vied(case)?;
+            let run = run_guru(case)?;
             let mut problems = differences(&expected, &run.outcome, case.marker);
             let mode = case.mode.as_deref().unwrap_or("Normal");
             if run.mode != mode {
@@ -950,7 +950,7 @@ fn vim_keys(notation: &str) -> String {
     out
 }
 
-/// `:let` commands that give Vim vied's option defaults.
+/// `:let` commands that give Vim guru's option defaults.
 fn vim_defaults() -> String {
     let mut script = String::new();
     for id in OptionId::ALL {
@@ -1037,7 +1037,7 @@ fn other_path(out: &Path) -> PathBuf {
     out.with_extension("other.txt")
 }
 
-/// Turns Vim's `winlayout()` into the form vied's `Layout::describe` gives:
+/// Turns Vim's `winlayout()` into the form guru's `Layout::describe` gives:
 /// `col(1, row(2, 3))`, with window numbers.
 const VIM_LAYOUT_FUNCTION: &str = "function! VLayout(l)
   if a:l[0] ==# 'leaf'

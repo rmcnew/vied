@@ -11,7 +11,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// A register name (`:help registers`). The expression register `=` does not exist, because
-/// vied has no expression language (design §6.8).
+/// guru has no expression language (design §6.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RegisterName {
     /// `"`: the unnamed register, which refers to the register written last.
@@ -51,7 +51,7 @@ impl RegisterName {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::registers::RegisterName;
+    /// use guru::core::registers::RegisterName;
     ///
     /// assert_eq!(
     ///     RegisterName::from_char('A'),
@@ -312,7 +312,7 @@ pub enum ClipboardOption {
 /// # Examples
 ///
 /// ```
-/// use vied::core::registers::{RegisterName, RegisterValue, Registers, WriteReason};
+/// use guru::core::registers::{RegisterName, RegisterValue, Registers, WriteReason};
 ///
 /// let mut registers = Registers::default();
 /// registers.write(None, RegisterValue::linewise("one\n"), WriteReason::Yank);
@@ -383,6 +383,28 @@ impl Registers {
             | RegisterName::BlackHole => None,
         };
         slot.is_some_and(RegisterValue::is_sensitive)
+    }
+
+    /// Puts a register kept by an earlier session (design §18) into its slot if the slot is
+    /// empty: `a`–`z`, `0`–`9`, or `-`. Returns `false`, storing nothing, for a slot that holds
+    /// a value already or another register.
+    pub fn restore(&mut self, name: RegisterName, value: RegisterValue) -> bool {
+        let slot = match name {
+            RegisterName::Numbered(n) => self.numbered.get_mut(usize::from(n)),
+            RegisterName::Named {
+                letter,
+                append: false,
+            } => letter_index(letter).and_then(|i| self.named.get_mut(i)),
+            RegisterName::SmallDelete => Some(&mut self.small_delete),
+            _ => None,
+        };
+        match slot {
+            Some(slot @ None) => {
+                *slot = Some(value);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Returns the register the unnamed register refers to.

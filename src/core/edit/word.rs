@@ -139,7 +139,7 @@ const EMOJI_RANGES: &[(u32, u32)] = &[
 /// # Examples
 ///
 /// ```
-/// use vied::core::edit::word::Keywords;
+/// use guru::core::edit::word::Keywords;
 ///
 /// let keywords = Keywords::parse("@,48-57,_,192-255");
 /// assert!(keywords.contains('a'));

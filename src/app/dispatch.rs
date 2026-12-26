@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc as std_mpsc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::sync::{mpsc, watch};
@@ -26,8 +27,9 @@ use crate::clipboard::ClipboardRequest;
 use crate::core::buffer::BufferId;
 use crate::core::event::{
     Effect, Event, ExitStatus, JournalBatch, LoadFailure, LoadFailureKind, ServiceMessage,
-    ServiceName, ShellMode, TimerId, WriteFailure,
+    ServiceName, ShellMode, TimerId, UndoLoad, UndoRead, WriteFailure,
 };
+use crate::core::location::Location;
 use crate::core::picker::PickerResults;
 use crate::files::FileRequest;
 use crate::persist::{PersistRequest, RecoveryRegistry};
@@ -215,7 +217,7 @@ fn remote_busy(
 /// # Examples
 ///
 /// ```
-/// use vied::app::dispatch::LatestSlot;
+/// use guru::app::dispatch::LatestSlot;
 ///
 /// let (slot, receiver) = LatestSlot::new();
 /// slot.publish(1);
@@ -239,6 +241,23 @@ impl<T> LatestSlot<T> {
     pub fn publish(&self, value: T) {
         self.sender.send_replace(Some(value));
     }
+}
+
+/// The most requests that wait for room in the journal writer's queue before undo file
+/// requests are dropped (review M9 M-5).
+pub const BACKLOG_LIMIT: usize = crate::persist::QUEUE;
+
+/// How long the event loop waits before it tries again to send what waits for the journal
+/// writer, when nothing else happens.
+pub const BACKLOG_RETRY: Duration = Duration::from_millis(50);
+
+/// The answer to an undo file request that is not sent: there is no undo file.
+fn no_undo_file(load: &UndoLoad) -> Event {
+    Event::Service(ServiceMessage::UndoRead {
+        buffer: load.buffer,
+        revision: load.revision,
+        result: UndoRead::None,
+    })
 }
 
 /// Carries out the core's effects.
@@ -456,25 +475,91 @@ impl Dispatcher {
         }
     }
 
-    /// Queues a find or remove request behind any backlog.
+    /// Queues a find, remove, or undo file request behind any backlog.
+    ///
+    /// The backlog is bounded (review M9 M-5): an undo file written while an older write of the
+    /// same file still waits replaces that write, and past [`BACKLOG_LIMIT`] requests an undo
+    /// file is not written (the file itself was) and an undo file asked for is answered as
+    /// missing. Finds and removes are never dropped: they are small, and their order matters.
     fn persist_in_order(&mut self, request: PersistRequest, feedback: &mut Vec<Event>) {
         if self.persist.is_none() {
-            if let PersistRequest::Find {
-                buffer,
-                explicit: true,
-                ..
-            } = request
-            {
-                feedback.push(Event::Service(ServiceMessage::RecoveryFound {
+            match request {
+                PersistRequest::Find {
+                    buffer,
+                    explicit: true,
+                    ..
+                } => feedback.push(Event::Service(ServiceMessage::RecoveryFound {
                     buffer,
                     explicit: true,
                     found: None,
-                }));
+                })),
+                PersistRequest::LoadUndo(load) => feedback.push(no_undo_file(&load)),
+                _ => {}
             }
             return;
         }
-        self.backlog.push_back(request);
+        let request = match request {
+            PersistRequest::SaveUndo(save) => match self.superseded_save(&save.location) {
+                Some(waiting) => {
+                    *waiting = PersistRequest::SaveUndo(save);
+                    let _ = self.flush_backlog();
+                    return;
+                }
+                None => PersistRequest::SaveUndo(save),
+            },
+            other => other,
+        };
+        if self.backlog.len() >= BACKLOG_LIMIT {
+            match request {
+                PersistRequest::SaveUndo(save) => {
+                    tracing::warn!(
+                        path = %save.location,
+                        "the journal writer is busy; undo file not written"
+                    );
+                    return;
+                }
+                PersistRequest::LoadUndo(load) => {
+                    tracing::warn!(
+                        path = %load.location,
+                        "the journal writer is busy; undo file not read"
+                    );
+                    feedback.push(no_undo_file(&load));
+                    return;
+                }
+                other => self.backlog.push_back(other),
+            }
+        } else {
+            self.backlog.push_back(request);
+        }
         let _ = self.flush_backlog();
+    }
+
+    /// The waiting write of `location`'s undo file that a newer write replaces: the backlog's
+    /// last request about that undo file, if it is a write.
+    fn superseded_save(&mut self, location: &Location) -> Option<&mut PersistRequest> {
+        self.backlog
+            .iter_mut()
+            .rev()
+            .find(|request| match request {
+                PersistRequest::SaveUndo(save) => save.location == *location,
+                PersistRequest::LoadUndo(load) => load.location == *location,
+                _ => false,
+            })
+            .filter(|request| matches!(request, PersistRequest::SaveUndo(_)))
+    }
+
+    /// Sends what waits for room in the journal writer's queue (review M9 M-5). The event loop
+    /// calls it as it goes round, and again after [`BACKLOG_RETRY`] while anything waits.
+    pub fn flush_persist_backlog(&mut self) {
+        if !self.backlog.is_empty() {
+            let _ = self.flush_backlog();
+        }
+    }
+
+    /// Returns `true` while requests wait for room in the journal writer's queue.
+    #[must_use]
+    pub fn has_persist_backlog(&self) -> bool {
+        !self.backlog.is_empty()
     }
 
     /// Waits for the state file's writes to finish, so that the last write at exit comes
@@ -832,6 +917,14 @@ impl Dispatcher {
                 self.persist_in_order(request, feedback);
                 None
             }
+            Effect::SaveUndo(save) => {
+                self.persist_in_order(PersistRequest::SaveUndo(save), feedback);
+                None
+            }
+            Effect::LoadUndo(load) => {
+                self.persist_in_order(PersistRequest::LoadUndo(load), feedback);
+                None
+            }
             Effect::RemoveRecovery { buffer, found } => {
                 self.persist_in_order(PersistRequest::Remove { buffer, found }, feedback);
                 None
@@ -880,7 +973,7 @@ impl Dispatcher {
                     (Some(jobs), ShellMode::Captured { .. }) => jobs.start(*job),
                     _ => feedback.push(Event::Service(ServiceMessage::ShellDone {
                         id: job.id,
-                        result: Err("vied: shell commands cannot run here".to_string()),
+                        result: Err("guru: shell commands cannot run here".to_string()),
                     })),
                 }
                 None
@@ -896,7 +989,7 @@ impl Dispatcher {
                     Some(jobs) => jobs.start(*job),
                     None => feedback.push(Event::Service(ServiceMessage::JobDone {
                         id: job.id,
-                        result: Err("vied: jobs cannot run here".to_string()),
+                        result: Err("guru: jobs cannot run here".to_string()),
                     })),
                 }
                 None
@@ -912,7 +1005,7 @@ impl Dispatcher {
                     feedback.push(Event::Service(ServiceMessage::PickerResults(Box::new(
                         PickerResults {
                             id,
-                            note: Some("vied: the picker service is not available".to_string()),
+                            note: Some("guru: the picker service is not available".to_string()),
                             ..PickerResults::default()
                         },
                     ))));
@@ -1069,7 +1162,7 @@ mod tests {
         let store = crate::persist::StateStore::new(dir.path());
         let approved = crate::core::trust::ProjectConfigFile {
             root: EnvPath::new("/p")?,
-            path: EnvPath::new("/p/.vied/config.toml")?,
+            path: EnvPath::new("/p/.guru/config.toml")?,
             text: "[editor]\ntabstop = 4\n".into(),
             hash: "abc123".into(),
             commands: Vec::new(),
@@ -1100,7 +1193,7 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, dir.path().join("trust/abc.toml"))?;
         let approved = crate::core::trust::ProjectConfigFile {
             root: EnvPath::new("/p")?,
-            path: EnvPath::new("/p/.vied/config.toml")?,
+            path: EnvPath::new("/p/.guru/config.toml")?,
             text: "[editor]\n".into(),
             hash: "abc".into(),
             commands: Vec::new(),
@@ -1326,6 +1419,8 @@ mod tests {
                 )
             }
             PersistRequest::Find { .. } => "find".to_string(),
+            PersistRequest::SaveUndo(_) => "save undo".to_string(),
+            PersistRequest::LoadUndo(_) => "load undo".to_string(),
             PersistRequest::Remove { .. } => "remove".to_string(),
             PersistRequest::Shutdown { clean } => format!("shutdown {clean}"),
         })
@@ -1394,6 +1489,127 @@ mod tests {
         assert_eq!(sent(&requests).as_deref(), Some("journal 4 resync"));
         dispatcher.stop_persist(true);
         assert_eq!(sent(&requests).as_deref(), Some("shutdown true"));
+    }
+
+    fn undo_save(path: &str, nodes: usize) -> Effect {
+        let mut tree = crate::core::undo::UndoTree::default();
+        let mut text = crate::core::text::Text::from("");
+        for i in 0..nodes {
+            let edit = crate::core::text::Edit::insert(crate::core::text::ByteIdx::new(i), "x");
+            let change = text
+                .apply(&crate::core::text::Transaction::single(edit))
+                .expect("applies");
+            tree.record(
+                &change,
+                crate::core::text::Position::default(),
+                Duration::ZERO,
+            );
+            tree.commit(1000);
+        }
+        Effect::SaveUndo(Box::new(crate::core::event::UndoSave {
+            location: Location::local(EnvPath::new(path).expect("absolute path")),
+            hash: [0; 32],
+            tree,
+        }))
+    }
+
+    fn undo_load(path: &str) -> Effect {
+        Effect::LoadUndo(Box::new(crate::core::event::UndoLoad {
+            buffer: BufferId::default(),
+            revision: crate::core::buffer::Revision::default(),
+            location: Location::local(EnvPath::new(path).expect("absolute path")),
+            hash: [0; 32],
+            text: crate::core::text::Text::from(""),
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_newer_undo_file_write_replaces_one_that_waits() {
+        // Regression (review M9 M-5): every write waited with its own copy of the tree.
+        let (tx, _rx) = mpsc::channel(1);
+        let (persist, requests) = std_mpsc::sync_channel(1);
+        let mut dispatcher = Dispatcher::new(tx).with_persist(persist, RecoveryRegistry::new());
+        let mut feedback = Vec::new();
+        let _ = dispatcher.dispatch(journal_effect(1), &mut feedback);
+        for nodes in 1..=3 {
+            let _ = dispatcher.dispatch(undo_save("/a", nodes), &mut feedback);
+        }
+        let _ = dispatcher.dispatch(undo_save("/b", 1), &mut feedback);
+        // A read of /a's undo file comes between: the write after it is a write of its own.
+        let _ = dispatcher.dispatch(undo_load("/a"), &mut feedback);
+        let _ = dispatcher.dispatch(undo_save("/a", 5), &mut feedback);
+        assert!(feedback.is_empty());
+        assert!(dispatcher.has_persist_backlog());
+        let mut sent_in_order = Vec::new();
+        while let Ok(request) = requests.recv_timeout(Duration::from_millis(100)) {
+            sent_in_order.push(match request {
+                PersistRequest::Journal(_) => "journal".to_string(),
+                PersistRequest::SaveUndo(save) => {
+                    format!("save {} {}", save.location, save.tree.len())
+                }
+                PersistRequest::LoadUndo(load) => format!("load {}", load.location),
+                _ => "other".to_string(),
+            });
+            dispatcher.flush_persist_backlog();
+        }
+        assert_eq!(
+            sent_in_order,
+            ["journal", "save /a 4", "save /b 2", "load /a", "save /a 6"]
+        );
+        assert!(!dispatcher.has_persist_backlog());
+    }
+
+    #[tokio::test]
+    async fn past_the_limit_undo_requests_are_answered_or_dropped_but_finds_wait() {
+        let (tx, _rx) = mpsc::channel(1);
+        let (persist, requests) = std_mpsc::sync_channel(1);
+        let mut dispatcher = Dispatcher::new(tx).with_persist(persist, RecoveryRegistry::new());
+        let mut feedback = Vec::new();
+        let _ = dispatcher.dispatch(journal_effect(1), &mut feedback);
+        for i in 0..BACKLOG_LIMIT {
+            let _ = dispatcher.dispatch(undo_save(&format!("/f{i}"), 1), &mut feedback);
+        }
+        assert!(feedback.is_empty());
+        let _ = dispatcher.dispatch(undo_save("/over", 1), &mut feedback);
+        assert!(feedback.is_empty(), "a write is dropped");
+        let _ = dispatcher.dispatch(undo_load("/over"), &mut feedback);
+        assert!(matches!(
+            feedback.as_slice(),
+            [Event::Service(ServiceMessage::UndoRead {
+                result: UndoRead::None,
+                ..
+            })]
+        ));
+        let find = Effect::FindRecovery {
+            buffer: BufferId::default(),
+            location: Location::local(EnvPath::new("/f").expect("absolute path")),
+            explicit: false,
+            skip_listed: false,
+        };
+        let _ = dispatcher.dispatch(find, &mut feedback);
+        let mut finds = 0;
+        let mut sent = 0;
+        while let Ok(request) = requests.recv_timeout(Duration::from_millis(100)) {
+            sent += 1;
+            finds += usize::from(matches!(request, PersistRequest::Find { .. }));
+            dispatcher.flush_persist_backlog();
+        }
+        assert_eq!((sent, finds), (BACKLOG_LIMIT + 2, 1));
+    }
+
+    #[tokio::test]
+    async fn without_a_journal_writer_an_undo_file_is_answered_as_missing() {
+        let (tx, _rx) = mpsc::channel(1);
+        let mut dispatcher = Dispatcher::new(tx);
+        let mut feedback = Vec::new();
+        let _ = dispatcher.dispatch(undo_load("/a"), &mut feedback);
+        assert!(matches!(
+            feedback.as_slice(),
+            [Event::Service(ServiceMessage::UndoRead {
+                result: UndoRead::None,
+                ..
+            })]
+        ));
     }
 
     #[tokio::test]

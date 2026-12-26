@@ -87,7 +87,7 @@ pub enum FileRequest {
         /// The approved project configuration, applied over it.
         project: Option<Box<crate::core::trust::ProjectConfigFile>>,
     },
-    /// Look for `.vied/config.toml` at or above a directory (design §17.1).
+    /// Look for `.guru/config.toml` at or above a directory (design §17.1).
     FindProjectConfig {
         /// Where to start.
         dir: EnvPath,

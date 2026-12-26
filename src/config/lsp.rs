@@ -1,4 +1,4 @@
-//! `[language_servers.<name>]` (design §11.1, §17.2, plan M5.2): how vied starts each language
+//! `[language_servers.<name>]` (design §11.1, §17.2, plan M5.2): how guru starts each language
 //! server. The servers of each language are named by `language_servers` in
 //! `[languages.<name>]`, read with the other language keys.
 
@@ -108,7 +108,7 @@ fn server(name: &str, value: &toml::Value) -> Result<ServerOverride, (String, St
                 key.clone(),
                 format!(
                     "unknown field `{key}`, expected one of {}",
-                    SERVER_FIELDS.join(", ")
+                    super::quoted_list(SERVER_FIELDS)
                 ),
             ));
         }

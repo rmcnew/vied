@@ -39,7 +39,7 @@ pub use validate::{Construct, PatternInfo, validate};
 /// # Examples
 ///
 /// ```
-/// use vied::core::search::find_delimiter;
+/// use guru::core::search::find_delimiter;
 ///
 /// assert_eq!(find_delimiter("ab/c", '/'), Some(2));
 /// assert_eq!(find_delimiter(r"a\/b/c", '/'), Some(4));

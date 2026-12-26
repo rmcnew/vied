@@ -112,6 +112,23 @@ pub fn create_dir(dir: &Path) -> io::Result<()> {
     check_private(&opened, 0o700)
 }
 
+/// Checks a private directory that may not exist yet: if it exists, it must be a directory of
+/// the user's and not a symbolic link, and it is given mode 0700. Returns `false` if it does
+/// not exist. Nothing is created.
+///
+/// # Errors
+///
+/// Returns the I/O error if the directory cannot be opened or changed (a symbolic link in its
+/// place cannot be opened), and one of kind [`io::ErrorKind::PermissionDenied`] if it belongs
+/// to another user.
+pub fn check_dir(dir: &Path) -> io::Result<bool> {
+    match open(dir, OFlags::RDONLY | OFlags::DIRECTORY) {
+        Ok(opened) => check_private(&opened, 0o700).map(|()| true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Takes the lock on a recovery directory, creating the directory and its lock file if needed.
 /// Returns `None` if another process holds it.
 ///
@@ -207,6 +224,35 @@ pub fn write_snapshot(
     Ok(tmp)
 }
 
+/// Writes `bytes` to the file `name` in the private directory `dir`, with mode 0600: to a
+/// temporary file named for this process, synced, then renamed into place and the directory
+/// synced, so that a crash never leaves a partial file and two processes never write the
+/// same temporary file.
+///
+/// # Errors
+///
+/// Returns the I/O error if the file cannot be written or renamed.
+pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let written = (|| {
+        let mut file = open(&tmp, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL)?;
+        check_private(&file, 0o600)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, dir.join(name))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written?;
+    sync_dir(dir)
+}
+
 /// Renames a prepared snapshot into place.
 ///
 /// # Errors
@@ -225,7 +271,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     open(dir, OFlags::RDONLY | OFlags::DIRECTORY)?.sync_all()
 }
 
-/// Removes a recovery directory and the files vied puts in it. A directory that holds other
+/// Removes a recovery directory and the files guru puts in it. A directory that holds other
 /// files is left in place.
 ///
 /// # Errors
@@ -296,7 +342,7 @@ pub fn has_snapshot(dir: &Path) -> bool {
     fs::symlink_metadata(dir.join(SNAPSHOT)).is_ok_and(|m| m.is_file())
 }
 
-/// Recovery data found on disk, for `vied -r`.
+/// Recovery data found on disk, for `guru -r`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryListing {
     /// Its directory.
@@ -458,7 +504,24 @@ mod tests {
         let linked = tmp.path().join("linked");
         std::os::unix::fs::symlink(&dir, &linked)?;
         assert!(create_dir(&linked).is_err());
+        assert!(check_dir(&linked).is_err());
         assert_eq!(fs::read_to_string(&target)?, "keep");
+        Ok(())
+    }
+
+    #[test]
+    fn checking_a_directory_creates_nothing_and_makes_it_private() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("undo");
+        assert!(!check_dir(&dir)?);
+        assert!(!dir.exists());
+        fs::create_dir(&dir)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+        assert!(check_dir(&dir)?);
+        assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+        let file = tmp.path().join("file");
+        fs::write(&file, "")?;
+        assert!(check_dir(&file).is_err());
         Ok(())
     }
 

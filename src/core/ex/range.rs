@@ -165,7 +165,7 @@ impl Range {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::ex::range::{Range, RangeItem};
+    /// use guru::core::ex::range::{Range, RangeItem};
     ///
     /// let (range, rest) = Range::parse("'a,.+2d")?;
     /// assert_eq!(range.items().len(), 2);

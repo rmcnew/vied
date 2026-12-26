@@ -224,7 +224,7 @@ impl Editor {
                 self.agent_reply(
                     session,
                     id,
-                    Reply::Error(format!("vied could not read {path}")),
+                    Reply::Error(format!("guru could not read {path}")),
                 );
             }
         }
@@ -247,7 +247,7 @@ impl Editor {
             self.agent_reply(
                 session,
                 id,
-                Reply::Error(format!("vied could not read {path}")),
+                Reply::Error(format!("guru could not read {path}")),
             );
             return;
         };
@@ -256,7 +256,7 @@ impl Editor {
             self.agent_reply(
                 session,
                 id,
-                Reply::Error(format!("vied could not read {path}")),
+                Reply::Error(format!("guru could not read {path}")),
             );
             return;
         }
@@ -428,7 +428,7 @@ impl Editor {
                         self.agent_reply(
                             session,
                             id,
-                            Reply::Error(format!("vied could not read {path}")),
+                            Reply::Error(format!("guru could not read {path}")),
                         );
                     }
                 }
@@ -484,7 +484,7 @@ impl Editor {
             if !self.is_writing(buffer) && !self.formatting_before_write(buffer) {
                 // Refused at once; the message says why.
                 let reason = self.message.as_ref().map_or_else(
-                    || "vied could not write the file".to_string(),
+                    || "guru could not write the file".to_string(),
                     |m| m.text().to_string(),
                 );
                 if let Some(save) = self.agents.edits.saving.take() {
@@ -549,7 +549,7 @@ impl Editor {
                 };
                 if ready && let Some(start) = self.agents.edits.clean_starts.remove(&session) {
                     if start.failed {
-                        self.error("vied: not sent: a buffer could not be written");
+                        self.error("guru: not sent: a buffer could not be written");
                     } else {
                         self.agent_send_now(session);
                     }
@@ -605,7 +605,7 @@ impl Editor {
     /// comparing it in diff mode with its content from before the turn.
     pub(super) fn agent_review(&mut self, session: SessionId, turn: Option<u64>) {
         let Some(record) = self.agent_turn_record(session, turn) else {
-            self.info("vied: no changes of the agent's to review");
+            self.info("guru: no changes of the agent's to review");
             return;
         };
         let Some(root) = self.agents.session(session).map(|s| s.root.clone()) else {
@@ -644,7 +644,7 @@ impl Editor {
             self.open_diff_base(&name, Text::from(before));
         }
         self.info(format!(
-            "vied: turn {}: {} file(s); :Agent accept {} or :Agent reject {}",
+            "guru: turn {}: {} file(s); :Agent accept {} or :Agent reject {}",
             record.turn,
             record.files.len(),
             record.turn,
@@ -667,19 +667,19 @@ impl Editor {
             keep
         });
         if before == s.turns.len() || accepted.is_empty() {
-            self.info("vied: no changes of the agent's to accept");
+            self.info("guru: no changes of the agent's to accept");
             return;
         }
         let list: Vec<String> = accepted.iter().map(u64::to_string).collect();
         self.agent_note(session, format!("you accepted turn {}", list.join(", ")));
-        self.info(format!("vied: accepted turn {}", list.join(", ")));
+        self.info(format!("guru: accepted turn {}", list.join(", ")));
     }
 
     /// `:Agent reject [turn]`: puts each file the turn changed back as it was before the
     /// turn, and deletes the files it created.
     pub(super) fn agent_reject(&mut self, session: SessionId, turn: Option<u64>) {
         let Some(record) = self.agent_turn_record(session, turn) else {
-            self.info("vied: no changes of the agent's to reject");
+            self.info("guru: no changes of the agent's to reject");
             return;
         };
         let running = self
@@ -687,7 +687,7 @@ impl Editor {
             .session(session)
             .is_some_and(|s| s.turn == Some(record.turn));
         if running {
-            self.error("vied: the turn is still running; :Agent cancel stops it");
+            self.error("guru: the turn is still running; :Agent cancel stops it");
             return;
         }
         self.agent_note(session, format!("rejecting turn {}", record.turn));
@@ -896,7 +896,7 @@ impl Editor {
         match result {
             Ok(()) => {
                 // The user chose to delete it: its buffer goes too, with changes made after
-                // the agent's, which would otherwise keep vied from quitting (review M8 M-4).
+                // the agent's, which would otherwise keep guru from quitting (review M8 M-4).
                 if let Some(buffer) = self.agent_buffer_of(&location) {
                     self.remove_buffer(buffer, Removal::Delete, true);
                     self.agents.edits.agent_changed.remove(&buffer);

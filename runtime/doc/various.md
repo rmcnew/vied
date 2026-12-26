@@ -88,12 +88,18 @@ Any other key closes the view and is then used as typed, as at Vim's hit-enter p
 
 #### `:mes[sages]` {#:messages} {#:mes}
 
-Lists the messages shown since vied started, the last 200 at most. `:{count}messages` lists
+Lists the messages shown since guru started, the last 200 at most. `:{count}messages` lists
 the last `{count}`; `:messages clear` forgets them.
 
 #### `:ve[rsion]` {#:version} {#:ve}
 
-Shows vied's version and license.
+Shows guru's version and license, then:
+
+- the platform the binary was built for, and whether it is a release build, whose contract
+  checks are compiled out, or a debug build, which checks them;
+- the languages whose grammars are built in ([syntax](#syntax));
+- the configuration file ([guru-config](#guru-config)) and the state directory, which holds
+  the state file, undo files, and recovery data (none with `--clean`).
 
 ## Running Normal-mode commands {#normal-commands}
 
@@ -108,7 +114,7 @@ of the line is `{commands}`, so `:normal` cannot be followed by `|` and another 
 ## Shell commands {#shell-commands}
 
 Shell commands run in the directory of the window (see [:cd](#)). While one runs, the keys
-typed wait for it, and vied neither draws nor reads files; after it, vied checks whether
+typed wait for it, and guru neither draws nor reads files; after it, guru checks whether
 files changed (see [timestamp](#)). A shell command run by [`:global`](#), [`:normal`](#),
 or [`:cdo`](#) runs as any other command does there: they wait for it and go on once it has
 ended.
@@ -176,7 +182,7 @@ output.
 
 #### `:sh[ell]` {#:shell} {#:sh}
 
-Starts ['shell'](#) with the terminal; vied comes back when the shell exits.
+Starts ['shell'](#) with the terminal; guru comes back when the shell exits.
 
 #### `[count]K` {#K}
 
@@ -185,17 +191,17 @@ fails with E349 when there is none. For `man`, `[count]` is the manual section.
 
 #### `CTRL-Z` {#CTRL-Z} {#suspend}
 
-Suspends vied and gives the terminal back to the shell that started it; `fg` resumes it,
-after which vied draws the screen again and checks whether files changed. Where the shell
-has no job control, vied goes on at once.
+Suspends guru and gives the terminal back to the shell that started it; `fg` resumes it,
+after which guru draws the screen again and checks whether files changed. Where the shell
+has no job control, guru goes on at once.
 
 #### `:st[op][!]` {#:stop} {#:st} {#:sus[pend][!]} {#:suspend} {#:sus}
 
-Suspend vied, as `CTRL-Z` does. `!` is accepted and changes nothing.
+Suspend guru, as `CTRL-Z` does. `!` is accepted and changes nothing.
 
-## Commands vied does not run {#not-supported}
+## Commands guru does not run {#not-supported}
 
 #### `:a[ppend]` {#:append} {#:a}
 
-Recognized so that `:a` means `:append` as in Vim, and fails with "vied: :append is not
+Recognized so that `:a` means `:append` as in Vim, and fails with "guru: :append is not
 supported"; use `o`, `:put`, or `:normal o` to add lines.
