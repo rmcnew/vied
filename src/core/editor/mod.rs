@@ -1678,6 +1678,9 @@ impl Editor {
                 self.state_loaded(&state, notice);
                 self.trust_state_loaded(&state.trust);
             }
+            ServiceMessage::StateSaveFailed { message } => {
+                self.set_message(MessageKind::Error, message);
+            }
             ServiceMessage::Lsp(event) => self.lsp_event(*event),
             ServiceMessage::Remote(event) => self.remote_event(*event),
             ServiceMessage::Agent(event) => self.agent_event(*event),

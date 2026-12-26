@@ -193,6 +193,14 @@ impl Drop for Server {
 impl Server {
     /// Starts `sshd`; `passphrase` protects the user's key, so that `ssh` asks for it.
     fn start(passphrase: Option<&str>) -> Result<Self, Box<dyn Error>> {
+        Self::start_for_user(passphrase, None)
+    }
+
+    /// Starts `sshd` allowing `target_user` (or the current user when `None`) to sign in.
+    fn start_for_user(
+        passphrase: Option<&str>,
+        target_user: Option<&str>,
+    ) -> Result<Self, Box<dyn Error>> {
         let dir = tempfile::tempdir()?;
         let path = |name: &str| dir.path().join(name);
         run(Command::new("ssh-keygen")
@@ -205,12 +213,24 @@ impl Server {
         let port = std::net::TcpListener::bind("127.0.0.1:0")?
             .local_addr()?
             .port();
-        let user = run(Command::new("id").arg("-un"))?.trim().to_owned();
+        let current_user = run(Command::new("id").arg("-un"))?.trim().to_owned();
+        let user = target_user.unwrap_or(&current_user);
+        if target_user.is_some() {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))?;
+            std::fs::set_permissions(
+                path("authorized_keys"),
+                std::fs::Permissions::from_mode(0o644),
+            )?;
+        }
+        // Locked accounts (password `!` in /etc/shadow, such as `ubuntu`) can only sign in
+        // with public keys when PAM handles the account check.
+        let use_pam = if target_user.is_some() { "yes" } else { "no" };
         std::fs::write(
             path("sshd_config"),
             format!(
                 "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
-                 PidFile {}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n\
+                 PidFile {}\nStrictModes no\nUsePAM {use_pam}\nPasswordAuthentication no\n\
                  KbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n\
                  Subsystem sftp internal-sftp\nLogLevel ERROR\n",
                 path("host").display(),
@@ -528,6 +548,77 @@ async fn an_ssh_file_in_a_folder_the_user_cannot_write_is_backed_up_in_the_home(
     let report = result?;
     assert_eq!(report.method, guru::env::WriteMethod::InPlace);
     assert_eq!(std::fs::read_to_string(file.to_local())?, "new\n");
+    env.disconnect().await;
+    Ok(())
+}
+
+/// An unprivileged user from `/etc/passwd`.
+struct UnprivilegedUser {
+    name: String,
+    gid: u32,
+}
+
+/// Finds an unprivileged user in `/etc/passwd`.
+fn unprivileged_user() -> Result<Option<UnprivilegedUser>, Box<dyn Error>> {
+    let passwd = std::fs::read_to_string("/etc/passwd")?;
+    for line in passwd.lines() {
+        let mut fields = line.split(':');
+        let (Some(name), Some(_), Some(uid), Some(gid)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if let (Ok(uid), Ok(gid)) = (uid.parse::<u32>(), gid.parse::<u32>())
+            && (1000..65000).contains(&uid)
+        {
+            return Ok(Some(UnprivilegedUser {
+                name: name.to_owned(),
+                gid,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires sshd, ssh, root, and an unprivileged account"]
+async fn saving_another_users_ssh_file_keeps_its_owner_and_group() -> TestResult {
+    use std::os::unix::fs::MetadataExt;
+    if run(Command::new("id").arg("-u"))?.trim() != "0" {
+        eprintln!("notice: skipped: requires root");
+        return Ok(());
+    }
+    let Some(UnprivilegedUser { name, gid }) = unprivileged_user()? else {
+        eprintln!("notice: skipped: no unprivileged account in /etc/passwd");
+        return Ok(());
+    };
+    let server = Server::start_for_user(None, Some(&name))?;
+    let env = EnvHandle::new(Arc::new(SshEnv::new(Server::host()?, server.options())));
+    let dir = server.workdir("shared")?;
+    let dir_local = dir.to_local();
+    let mode = |m: u32| std::os::unix::fs::PermissionsExt::from_mode(m);
+    std::os::unix::fs::chown(&dir_local, Some(0), Some(gid))?;
+    std::fs::set_permissions(&dir_local, mode(0o775))?;
+    let file = dir.join(b"f.txt")?;
+    let file_local = file.to_local();
+    std::fs::write(&file_local, "shared\n")?;
+    std::os::unix::fs::chown(&file_local, Some(0), Some(gid))?;
+    std::fs::set_permissions(&file_local, mode(0o664))?;
+    let before = std::fs::metadata(&file_local)?;
+
+    let options = guru::env::WriteOptions {
+        backup_dir: Some(dir.clone()),
+    };
+    let report = env
+        .write_bytes(&file, bytes::Bytes::from_static(b"edited\n"), &options)
+        .await?;
+    let after = std::fs::metadata(&file_local)?;
+    assert_eq!(report.method, guru::env::WriteMethod::InPlace);
+    assert_eq!(std::fs::read_to_string(&file_local)?, "edited\n");
+    assert_eq!(after.uid(), 0);
+    assert_eq!(after.gid(), gid);
+    assert_eq!(after.mode() & 0o7777, 0o664);
+    assert_eq!(after.ino(), before.ino());
     env.disconnect().await;
     Ok(())
 }

@@ -184,16 +184,16 @@ document; they stand unless changed during review. Items still needing a decisio
 | D24 | Where agents run | In the same environment as the project, with the project root as working directory | Decided (M8) |
 | D25 | Agent edits | Applied to the buffer and saved to disk once permitted; rejecting a turn restores buffer and disk from the pre-turn snapshot | Decided |
 | D26 | Crash recovery | Per-buffer snapshot plus append-only edit journal, outside the edited file's directory | Decided |
-| D27 | Option defaults | Vim semantics with modernized defaults (as Neovim chose), including `mouse=nvi` | Proposed (`mouse=nvi` decided) |
-| D28 | guru-specific commands | Capitalized ex commands with subcommands (`:Lsp restart`, `:Git blame`) | Proposed |
+| D27 | Option defaults | Vim semantics with modernized defaults (as Neovim chose), including `mouse=nvi` | Decided |
+| D28 | guru-specific commands | Capitalized ex commands with subcommands (`:Lsp restart`, `:Git blame`) | Decided |
 | D29 | Project trust | One trust decision per project root gates language servers and project config; config approval is tied to the file's content hash | Decided |
 | D30 | `:make` error formats | Regex patterns with named groups instead of Vim's `errorformat`, with optional continuation patterns for messages on several lines | Decided (M4) |
 | D31 | Crate layout | One library crate plus a thin binary, per `AGENTS.md` §3 | Decided (M3, Q9) |
 | D32 | Line endings in memory | LF is the only line break in buffer text; CRLF files get their CRs back on write; a stray `\r` is ordinary text | Decided |
 | D33 | Binary files and hex mode | `binary` option in 1.0; hex editing mode in a 1.x release | Decided |
 | D34 | Contracts in release builds | `contracts` is declared with `override_debug`: contracts panic in debug and test builds and are compiled out of every release build, however it is built; boundaries that could crash or corrupt data check in their bodies and fail safely | Decided (`AGENTS.md` §7.1) |
-| D35 | Effect dispatch | The event loop never awaits a service: `watch` channels for latest-wins work, `try_send` with overflow policies for ordered streams | Proposed |
-| D36 | Search execution | Searches that are part of a command run synchronously in the core; previews and counts run in background workers | Proposed |
+| D35 | Effect dispatch | The event loop never awaits a service: `watch` channels for latest-wins work, `try_send` with overflow policies for ordered streams | Decided |
+| D36 | Search execution | Searches that are part of a command run synchronously in the core; previews and counts run in background workers | Decided |
 | D37 | Stable hashing | BLAKE3 (`blake3` crate) for content fingerprints and persistent file names | Decided |
 | D38 | Sensitive paths | A skip list (temporary and shared-memory directories) for undo files and history; recovery data for those paths stays in the runtime directory | Decided |
 | D39 | Container engine | Podman by default; Docker configurable | Decided |

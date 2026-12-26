@@ -69,9 +69,10 @@ Perl's are rejected with a message that names them (`:help perl-patterns`).
 ### Saving and changes made by others
 
 A file is written to a temporary file in its directory, synced, and renamed over the original,
-which keeps its permissions; if anything fails, the original is left as it was. Files with
-several hard links, or in a directory guru may not write to, are written in place after a
-backup copy is made; if that write fails, the original is restored from the backup. An in-place
+keeping its owner, group, and permissions; if anything fails, the original is left as it was.
+Files with several hard links, whose owner, group, or permissions cannot be set on a new file,
+or in a directory guru may not write to, are written in place after a backup copy is made; if
+that write fails, the original is restored from the backup. An in-place
 write opens the file once, without following a symbolic link, and stops if the path no longer
 names the file it examined.
 
