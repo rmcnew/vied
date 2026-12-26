@@ -127,6 +127,7 @@ impl Editor {
                     if let Some(slot) = self.file_marks.get_mut(i) {
                         *slot = None;
                     }
+                    self.global_mark_deleted(c);
                 }
                 _ => {
                     let Some(buf) = self.buffers.get_mut(current) else {

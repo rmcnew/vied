@@ -649,6 +649,7 @@ impl Editor {
         if self.window.buffer() == buffer {
             let col = self.byte_column(position.line, position.col.get(), units);
             self.set_cursor_position(Position::new(position.line, ByteCol::new(col)));
+            self.cursor_placed();
         }
     }
 

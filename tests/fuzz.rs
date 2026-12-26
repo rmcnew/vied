@@ -372,10 +372,14 @@ proptest! {
         }
         tree.mark_restored();
         let mut text = text;
+        let (start, original) = (tree.current(), text.clone());
         let last = tree.last_seq().get();
         for seq in (0..=last.min(64)).rev().chain([last.saturating_add(1), u64::MAX]) {
             travel(&mut tree, &mut text, UndoSeq::new(seq))?;
         }
+        // Each state's text is the same whichever way it is reached (review M9 H-2).
+        travel(&mut tree, &mut text, start)?;
+        prop_assert!(text == original, "back at the file's state, the text is the file's");
         let _ = tree.leaves();
         for plan in [tree.undo(usize::MAX), tree.redo(usize::MAX)] {
             for step in plan.steps {
@@ -384,6 +388,14 @@ proptest! {
                 }
             }
         }
+        // A change made after restoring never makes a state its own parent (review M9 H-1).
+        let change = text
+            .apply(&Transaction::single(Edit::insert(ByteIdx::ZERO, "x")))
+            .map_err(|e| TestCaseError::fail(e.to_string()))?;
+        tree.record(&change, Position::default(), Duration::from_secs(3));
+        tree.commit(1000);
+        let _ = tree.leaves();
+        travel(&mut tree, &mut text, UndoSeq::ORIGIN)?;
     }
 
     /// Recovery journals and snapshots: damaged records are lost edits, never a panic.

@@ -563,6 +563,7 @@ impl Editor {
         };
         if self.window.buffer() == buffer {
             self.go_to_entry_line(position.line, position.col, position.units);
+            self.cursor_placed();
             self.info(position.message);
         }
     }

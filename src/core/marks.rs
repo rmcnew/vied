@@ -5,6 +5,7 @@
 //! line leaves marks on that line where they are, as in Vim. A lowercase mark on a deleted
 //! line is removed.
 
+use contracts::*;
 use serde::{Deserialize, Serialize};
 
 use crate::core::text::{ByteCol, ChangeRecord, ChangeSet, LineIdx, Position};
@@ -146,6 +147,8 @@ impl BufferMarks {
 
     /// Puts the change list an earlier session kept (design §18) before this session's
     /// changes, keeping the newest [`CHANGE_LIST_SIZE`].
+    #[ensures(self.changes.len() <= CHANGE_LIST_SIZE, "the change list stays within its size")]
+    #[ensures(self.change_index.is_none(), "g; starts from the newest change")]
     pub fn restore_changes(&mut self, older: &[Position]) {
         let mut changes = older.to_vec();
         changes.append(&mut self.changes);
@@ -302,6 +305,8 @@ impl JumpList {
     /// Puts the jumps an earlier session kept (design §18) before this window's: an older jump
     /// to a line this list has already is dropped, and the newest [`JUMP_LIST_SIZE`] are kept.
     /// The list is past its newest entry afterwards.
+    #[ensures(self.entries.len() <= JUMP_LIST_SIZE, "the jump list stays within its size")]
+    #[ensures(self.index == self.entries.len(), "the list is past its newest entry")]
     pub fn restore(&mut self, older: &[Jump]) {
         let mut entries: Vec<Jump> = Vec::with_capacity(older.len() + self.entries.len());
         for jump in older.iter().chain(&self.entries).rev() {

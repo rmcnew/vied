@@ -18,7 +18,7 @@ jobs:
   publish:
     needs: check
     if: github.repository == 'rmcnew/guru'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     environment: crates-io
     permissions:
       contents: read

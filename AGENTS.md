@@ -100,7 +100,7 @@ shortcoming.
 
 ### 2.4 Project status
 
-The project is at an early stage. Milestones M0 (foundations), M1 (core editing), M2 (ex
+Milestones M0 (foundations), M1 (core editing), M2 (ex
 commands and layout), M3 (presentation and navigation), M4 (quickfix and jobs), M5 (language
 server protocol), M6 (Git and diff mode), M7 (remote environments), M8 (AI agent pane), and M9
 (persistence and 1.0) of the [implementation plan](plans/implementation_plan_2026-12-16.md) are
@@ -144,6 +144,7 @@ Consequences for agents:
 
 | Path | Purpose |
 |------|---------|
+| [`README.md`](README.md) | The project's introduction: features, installation, and use. |
 | [`AGENTS.md`](AGENTS.md) | This guide. |
 | [`rust-instructions.md`](rust-instructions.md) | Mandatory Rust coding conventions. |
 | [`Cargo.toml`](Cargo.toml) / [`Cargo.lock`](Cargo.lock) | Crate manifest and locked dependency graph (edition 2024). `Cargo.lock` is committed. |
@@ -157,6 +158,7 @@ Consequences for agents:
 | [`git-hooks/`](git-hooks/) | Version-controlled git hooks and the script that installs them. |
 | [`designs/`](designs/) | Design documents, named `<topic>_<YYYY-MM-DD>.md`. The current architecture is in [`initial_design_2026-12-13.md`](designs/initial_design_2026-12-13.md); the 1.0 security review, which ties each threat to its tests, is [`security_review_2026-12-25.md`](designs/security_review_2026-12-25.md). |
 | [`.github/workflows/`](.github/workflows/) | CI (`build-and-test.yml`), the weekly fuzzing job (`fuzz.yml`), the release binaries built from a version tag into a draft GitHub release (`release.yml`), and publishing to crates.io (`publish.yml`). |
+| [`code_reviews/`](code_reviews/) | Code reviews of milestone branches, named `<branch>.md`, with their findings. |
 | [`plans/`](plans/) | Implementation plans, named `<topic>_<YYYY-MM-DD>.md`. The current plan is [`implementation_plan_2026-12-16.md`](plans/implementation_plan_2026-12-16.md). |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting policy. |
 | [`CODEOWNERS`](CODEOWNERS) | Required reviewers for all paths. |
@@ -937,13 +939,14 @@ AI providers. Treat every boundary as hostile.
   `[dev-dependencies]`) instead of real sleeps.
 - **Benchmarks** live in [`benches/`](benches/) and use `divan` (`harness = false` in
   `Cargo.toml`); run them with `cargo bench --locked --bench baseline`. `cargo test
-  --all-targets` runs each benchmark once as a test. Like integration-test helpers, they
-  follow the production rules (no `unwrap` or `expect`). Startup time, keystroke-to-frame
-  latency, and resident memory are measured through the pseudo-terminal by an ignored test,
-  `measure_startup_latency_and_memory` in [`tests/pty.rs`](tests/pty.rs); run it in release
-  mode with `--ignored --nocapture`. The baseline is recorded in the implementation plan, with
-  the M3 measurements of highlighting, typing in a highlighted 1,000,000-line file, and the
-  picker's first results from 100,000 files.
+  --all-targets` runs each benchmark once as a test, in a debug build, where the ex-command
+  benchmarks run on buffers a tenth of their release size (`EX_LINES`). Like integration-test
+  helpers, they follow the production rules (no `unwrap` or `expect`). Startup time,
+  keystroke-to-frame latency, and resident memory are measured through the pseudo-terminal by
+  an ignored test, `measure_startup_latency_and_memory` in [`tests/pty.rs`](tests/pty.rs); run
+  it in release mode with `--ignored --nocapture`. The baseline is recorded in the
+  implementation plan, with the M3 measurements of highlighting, typing in a highlighted
+  1,000,000-line file, and the picker's first results from 100,000 files.
 - **Fuzz targets.** Every parser of input from outside guru has a fuzz target in
   [`tests/fuzz.rs`](tests/fuzz.rs): a property test over arbitrary bytes, text made of the
   parser's special characters, and valid inputs damaged at random. Files guru reads back from

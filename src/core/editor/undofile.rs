@@ -8,12 +8,15 @@
 //! was changed meanwhile.
 //!
 //! No undo file is kept for a buffer whose 'undofile' is off, for a file on the persistence
-//! skip list (D38, G26), or for a file too large to be hashed (`[files] hash_limit_mib`).
+//! skip list (D38, G26), for a buffer whose history holds text of a file on the skip list (it
+//! was read from one and renamed with `:file`), or for a file too large to be hashed
+//! (`[files] hash_limit_mib`).
 
 use super::{Editor, MessageKind};
 use crate::core::buffer::{Buffer, BufferId, BufferKind, Revision};
 use crate::core::event::{Effect, UndoLoad, UndoRead, UndoSave};
 use crate::core::options::{OptionContext, OptionId};
+use crate::core::undo::UndoTree;
 
 impl Editor {
     /// Returns `true` if `buf`'s history may be kept in an undo file: a file's buffer that is
@@ -62,8 +65,10 @@ impl Editor {
         if !self.keeps_undo_file(buf) {
             return;
         }
+        // The tree always leads to the text: a change it did not record ('undolevels' below
+        // 0) dropped the history before it (review M9 H-3).
         let tree = buf.undo_tree();
-        if tree.has_pending() || tree.has_unrecorded() || tree.is_modified() {
+        if tree.has_pending() || tree.is_modified() {
             return;
         }
         let (Some(location), Some(hash)) = (
@@ -72,11 +77,17 @@ impl Editor {
         ) else {
             return;
         };
-        // An empty tree removes an older undo file, which would no longer match.
+        // An empty tree removes an older undo file, which would no longer match. A history
+        // with text of a file on the skip list is never kept (review M9 H-4).
+        let tree = if buf.has_skip_listed_history() {
+            UndoTree::new(self.undo_clock())
+        } else {
+            tree.clone()
+        };
         self.effects.push(Effect::SaveUndo(Box::new(UndoSave {
             location,
             hash,
-            tree: tree.clone(),
+            tree,
         })));
     }
 
@@ -127,7 +138,6 @@ mod tests {
     use crate::core::event::{Event, LoadedFile, ServiceMessage, WrittenFile};
     use crate::core::location::{EnvPath, Location};
     use crate::core::text::Text;
-    use crate::core::undo::UndoTree;
 
     const PATH: &str = "/test/file.txt";
 
@@ -146,8 +156,18 @@ mod tests {
     /// Opens `PATH` holding `text`, read with hash `[hash; 32]`; returns the editor, the
     /// buffer, and the effects of reading the file.
     fn open(text: &str, hash: Option<u8>, skip: bool) -> (Editor, BufferId, Vec<Effect>) {
+        open_with(EditorConfig::default(), text, hash, skip)
+    }
+
+    /// [`open`] with `config`.
+    fn open_with(
+        config: EditorConfig,
+        text: &str,
+        hash: Option<u8>,
+        skip: bool,
+    ) -> (Editor, BufferId, Vec<Effect>) {
         let clock = Arc::new(ManualClock::default());
-        let mut editor = Editor::new(EditorConfig::default(), clock);
+        let mut editor = Editor::new(config, clock);
         let effects = editor.open(vec![location()]);
         let buffer = effects
             .iter()
@@ -272,6 +292,87 @@ mod tests {
     }
 
     #[test]
+    fn a_change_with_negative_undolevels_keeps_no_stale_history() {
+        // Regression (review M9 H-3): the steps from before the change stayed, so `u` undid
+        // into text they were not made for, and `:w` wrote them to the undo file with the hash
+        // of text they do not lead to.
+        let (mut editor, buffer, _) = open("abc\n", Some(1), false);
+        keys(&mut editor, "xx:set undolevels=-1<CR>x");
+        let text = |editor: &Editor| editor.buffer(buffer).map(|b| b.text().contents());
+        assert_eq!(text(&editor).as_deref(), Some("\n"));
+        keys(&mut editor, "u");
+        assert_eq!(text(&editor).as_deref(), Some("\n"), "nothing to undo");
+        keys(&mut editor, ":set undolevels=1000<CR>");
+        let save = save_request(&write(&mut editor, 2))
+            .expect("the old undo file is removed")
+            .clone();
+        assert!(save.tree.is_empty(), "{:?}", save.tree);
+        assert!(!editor.buffer(buffer).is_some_and(Buffer::is_modified));
+    }
+
+    #[test]
+    fn recovering_without_asking_keeps_the_files_undo_history() {
+        // Regression (review M9 M-4): `guru -r` recovered the text before the undo file was
+        // answered, which then no longer fitted and was dropped.
+        let (mut first, _, _) = open("abc\n", Some(1), false);
+        keys(&mut first, "xx");
+        let tree = save_request(&write(&mut first, 2))
+            .expect("kept")
+            .tree
+            .clone();
+        let config = EditorConfig {
+            recover: true,
+            ..EditorConfig::default()
+        };
+        let (mut editor, buffer, effects) = open_with(config, "c\n", Some(2), false);
+        let order: Vec<&str> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::LoadUndo(_) => Some("undo"),
+                Effect::FindRecovery { explicit, .. } => {
+                    assert!(explicit, "-r recovers without asking");
+                    Some("recovery")
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["undo", "recovery"], "answered in the order asked");
+        let load = load_request(&effects).expect("asked for").clone();
+        // The persist service answers in order.
+        editor.handle(Event::Service(ServiceMessage::UndoRead {
+            buffer,
+            revision: load.revision,
+            result: UndoRead::Restored(Box::new(tree)),
+        }));
+        editor.handle(Event::Service(ServiceMessage::RecoveryFound {
+            buffer,
+            explicit: true,
+            found: Some(Box::new(crate::core::event::FoundRecovery {
+                pid: 7,
+                host: "box".to_string(),
+                in_use: false,
+                text: Some(Text::from("recovered\n")),
+                fingerprint: Some(fingerprint(2)),
+                lost: None,
+                problem: None,
+            })),
+        }));
+        let text = |editor: &Editor| editor.buffer(buffer).map(|b| b.text().contents());
+        assert_eq!(text(&editor).as_deref(), Some("recovered\n"));
+        let message = editor.message().map(|m| m.text.clone()).unwrap_or_default();
+        assert!(message.starts_with("Recovery completed"), "{message}");
+        keys(&mut editor, "u");
+        assert_eq!(text(&editor).as_deref(), Some("c\n"));
+        assert!(!editor.buffer(buffer).is_some_and(Buffer::is_modified));
+        keys(&mut editor, "u");
+        assert_eq!(
+            text(&editor).as_deref(),
+            Some("bc\n"),
+            "the earlier session's"
+        );
+    }
+
+    #[test]
     fn a_tree_that_arrives_after_a_change_is_not_used() {
         let (mut editor, buffer, effects) = open("abc\n", Some(1), false);
         let load = load_request(&effects).expect("asked for").clone();
@@ -304,6 +405,55 @@ mod tests {
         assert!(load_request(&effects).is_none());
         keys(&mut editor, "x");
         assert!(save_request(&write(&mut editor, 2)).is_none());
+    }
+
+    #[test]
+    fn a_skip_listed_files_history_stays_out_after_a_rename() {
+        // Regression (review M9 H-4): `:file` to a name off the skip list, then `:w`, kept the
+        // history, with the text deleted from the skip-listed file, in an undo file.
+        let (mut editor, buffer, _) = open("password\nrest\n", Some(1), true);
+        keys(&mut editor, "dd");
+        let effects = keys(&mut editor, ":file /test/notes.txt<CR>");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::ClassifyFile { .. }))
+        );
+        let notes = Location::local(EnvPath::new("/test/notes.txt").expect("path"));
+        let _ = editor.handle(Event::Service(ServiceMessage::FileClassified {
+            buffer,
+            location: notes.clone(),
+            skip_listed: false,
+        }));
+        assert!(editor.buffer(buffer).is_some_and(|b| !b.is_skip_listed()));
+        let effects = keys(&mut editor, ":w!<CR>");
+        let request = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::WriteFile(request) => Some(request.clone()),
+                _ => None,
+            })
+            .expect("a write");
+        let effects = editor.handle(Event::Service(ServiceMessage::FileWritten {
+            buffer: request.buffer,
+            revision: request.revision,
+            location: request.location.clone(),
+            result: Ok(WrittenFile {
+                fingerprint: fingerprint(2),
+                bytes: 5,
+                created: false,
+                read_only: false,
+            }),
+        }));
+        let save = save_request(&effects).expect("an older undo file of the name is removed");
+        assert_eq!(save.location, notes);
+        assert!(save.tree.is_empty(), "{:?}", save.tree);
+        // The history still holds the deleted text until the file is read again.
+        assert!(
+            editor
+                .buffer(buffer)
+                .is_some_and(Buffer::has_skip_listed_history)
+        );
     }
 
     #[test]
@@ -342,7 +492,8 @@ mod tests {
     /// Replaces numbers in `value` with extreme ones, as a damaged or hostile undo file could
     /// hold: the `pick`s choose which numbers change and to what. With `all` false, only the
     /// numbers that validation cannot check against the text change: cursor positions, times,
-    /// and write numbers.
+    /// and write numbers; and the highest sequence number, which a tree whose numbers ran out
+    /// once had at `u64::MAX` (review M9 H-1).
     fn tamper(
         value: &mut serde_json::Value,
         picks: &mut impl Iterator<Item = (bool, usize)>,
@@ -363,7 +514,10 @@ mod tests {
             }
             serde_json::Value::Object(fields) => {
                 for (key, field) in fields.iter_mut() {
-                    let unchecked = matches!(key.as_str(), "cursor" | "time" | "save_nr");
+                    let unchecked = matches!(
+                        key.as_str(),
+                        "cursor" | "time" | "save_nr" | "save_nr_last" | "last_seq"
+                    );
                     tamper(field, picks, all || unchecked);
                 }
             }

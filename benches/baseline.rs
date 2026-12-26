@@ -409,26 +409,34 @@ mod ex {
             });
     }
 
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    /// The buffer sizes of the commands below. `cargo test --all-targets` (and the
+    /// `pre-commit` hook) runs each benchmark once in a debug build, where a command over
+    /// 100,000 lines takes minutes, so a debug build uses smaller buffers (review M9 L-5).
+    #[cfg(not(debug_assertions))]
+    const EX_LINES: [usize; 2] = [10_000, 100_000];
+    #[cfg(debug_assertions)]
+    const EX_LINES: [usize; 2] = [1_000, 10_000];
+
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn global_substitute(bencher: Bencher, n: usize) {
         type_keys(bencher, &lines(n), ":g/fox/s/quick/slow/<CR>");
     }
 
     /// A pattern that can match line breaks, so every search may look past its line.
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn trailing_blanks(bencher: Bencher, n: usize) {
         type_keys(bencher, &lines_with_blanks(n), ":%s/\\s+$//<CR>");
     }
 
     /// A negated class matches line breaks too: from every line, a search for `[^#]*#` could
     /// run to the end of the buffer, which has no `#`.
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn pathological_pattern(bencher: Bencher, n: usize) {
         type_keys(bencher, &lines(n), ":%s/[^#]*#//<CR>");
     }
 
     /// A macro that runs `:s` on one line and moves down, repeated over the buffer.
-    #[divan::bench(args = [10_000, 100_000], sample_count = 10)]
+    #[divan::bench(args = EX_LINES, sample_count = 10)]
     fn macro_substitute_per_line(bencher: Bencher, n: usize) {
         let count = n.saturating_sub(2);
         type_keys(

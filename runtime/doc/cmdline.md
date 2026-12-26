@@ -53,9 +53,12 @@ guru keeps in `$XDG_STATE_HOME/guru/state.json` (`~/.local/state/guru/state.json
 - the registers `a`–`z`, `0`–`9`, and `-`, each of at most 50 lines and 10 KiB (and a block
   at most 10240 columns wide), as Neovim's default 'shada' keeps them; never the clipboard registers `+` and `*`, and never text
   yanked or deleted from a file on the persistence skip list. With `[persist] registers =
-  false` in the configuration no register is kept. {#persist-registers}
+  false` in the configuration no register is kept, and those that earlier sessions kept are
+  removed from the file. {#persist-registers}
 - the global marks `A`–`Z`, and where guru exited: `'0` the last time, `'1` the time before,
-  up to `'9` ([mark-motions](#));
+  up to `'9` ([mark-motions](#)). A global mark deleted with [:delmarks](#) stays deleted in
+  later sessions, unless it is set again; as in Vim, an exit mark `'0`–`'9` deleted with
+  `:delmarks` comes back in the next session;
 - the jump list of the window that is current at exit, at most 100 jumps;
 - for each of the last 100 files edited: its marks `a`–`z`, its change list (at most 100
   places), and where the cursor was when it was left (`'"`);
@@ -66,8 +69,9 @@ position, jumps, or registers taken from it, and no history typed while it was e
 
 When a file is opened, the cursor goes to where it was when the file was last left, if that
 line is still in the file, as the autocommand of Vim's `defaults.vim` does; not in a commit
-message (a file type with `commit` in its name), and not when a mark, a jump, or an earlier
-visit in this session says where the cursor goes. {#restore-cursor} {#last-position-jump}
+message (a file type with `commit` in its name), and not when a `+{command}` argument, a mark,
+a jump, or an earlier visit in this session says where the cursor goes. Every window opened at
+startup (`-o`, `-O`, `-p`) goes to its file's last position. {#restore-cursor} {#last-position-jump}
 
 guru reads the file in the background when it starts, so what is set before it has been read
 wins: lines typed before come after the saved ones, a register already set keeps its text,

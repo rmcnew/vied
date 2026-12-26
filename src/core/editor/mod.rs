@@ -863,6 +863,9 @@ impl Editor {
             }
             self.failed = false;
             let waiting = self.pending_connections();
+            // A `+{command}` decides where the cursor goes, as in Vim, where it runs after the
+            // cursor is put back at the last position: the state arriving later leaves it.
+            self.cursor_placed();
             self.run_ex(&command);
             if self.failed || self.exit.is_some() || self.prompt.is_some() {
                 return;
@@ -1816,8 +1819,11 @@ impl Editor {
             // a warning that highlighting is off shows.
             self.detect_filetype(buffer);
             self.restore_file_state(buffer, placed);
-            self.find_recovery(buffer);
+            // The undo file before the recovery data: the persist service answers in order,
+            // so the history is in place when recovering without asking (`guru -r`) adds the
+            // recovered text as one more undo step (review M9 M-4).
             self.load_undo_file(buffer);
+            self.find_recovery(buffer);
             self.remember_recent(buffer);
             self.go_to_picked_position(buffer);
             self.go_to_entry_position(buffer);

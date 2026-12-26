@@ -21,6 +21,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use contracts::*;
 use serde::{Deserialize, Serialize};
 
 use super::format::location_key;
@@ -130,6 +131,11 @@ pub struct DecodedUndo {
 /// # Ok(())
 /// # }
 /// ```
+#[ensures(
+    ret.as_ref().map_or(true, |bytes| bytes.starts_with(UNDO_MAGIC)
+        && u64::try_from(bytes.len()).is_ok_and(|len| len <= limit)),
+    "an encoded undo file starts with the magic number and is within the limit"
+)]
 pub fn encode(
     location: &crate::core::location::Location,
     hash: &[u8; 32],
@@ -192,7 +198,11 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedUndo, UndoFileError> {
 /// [`UndoFileError::Io`] if the directory or file cannot be written.
 pub fn save(dir: &Path, save: &UndoSave, limit: u64) -> Result<(), UndoFileError> {
     if save.tree.is_empty() {
-        // Nothing to undo: an older undo file would no longer match the file.
+        // Nothing to undo: an older undo file would no longer match the file. Never removed
+        // through a directory that is a link or another user's (review M9 H-4).
+        if !store::check_dir(dir).map_err(io_error("open the undo directory"))? {
+            return Ok(());
+        }
         return match fs::remove_file(dir.join(location_key(&save.location))) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 Err(io_error("remove the undo file")(error))
@@ -207,14 +217,27 @@ pub fn save(dir: &Path, save: &UndoSave, limit: u64) -> Result<(), UndoFileError
 }
 
 /// Reads a buffer's undo file from `dir` and checks it against the text just read. An undo
-/// file that cannot be used is removed, unless a newer guru wrote it.
+/// file that cannot be used is removed, unless a newer guru wrote it. Nothing is read through
+/// a directory that is a symbolic link or another user's.
 #[must_use]
 pub fn load(dir: &Path, load: &UndoLoad, limit: u64) -> UndoRead {
+    match store::check_dir(dir) {
+        Ok(true) => {}
+        Ok(false) => return UndoRead::None,
+        Err(error) => {
+            return UndoRead::Unusable(io_error("open the undo directory")(error).to_string());
+        }
+    }
     let path = dir.join(location_key(&load.location));
     let bytes = match store::read(&path, limit) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return UndoRead::None,
         Err(error) => {
+            // A file over the limit is a regular file of the user's (the read checked): it is
+            // removed like any other that cannot be used, so that it is not read again.
+            if error.kind() == io::ErrorKind::FileTooLarge {
+                remove(&path);
+            }
             return UndoRead::Unusable(io_error("read the undo file")(error).to_string());
         }
     };
@@ -235,13 +258,19 @@ pub fn load(dir: &Path, load: &UndoLoad, limit: u64) -> UndoRead {
         Err(UndoFileError::Newer { .. }) => return UndoRead::Newer,
         Err(error) => UndoRead::Unusable(error.to_string()),
     };
-    if !matches!(read, UndoRead::Restored(_))
-        && let Err(error) = fs::remove_file(&path)
+    if !matches!(read, UndoRead::Restored(_)) {
+        remove(&path);
+    }
+    read
+}
+
+/// Removes an undo file that cannot be used.
+fn remove(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
         && error.kind() != io::ErrorKind::NotFound
     {
         tracing::warn!(path = %path.display(), %error, "could not remove an undo file");
     }
-    read
 }
 
 /// Lowercase hexadecimal.
@@ -408,6 +437,82 @@ mod tests {
         let (tree, _) = history();
         let error = encode(&location("/a"), &[1; 32], &tree, 16).expect_err("too large");
         assert!(matches!(error, UndoFileError::TooLarge { limit: 16 }));
+    }
+
+    #[test]
+    fn a_linked_undo_directory_is_never_used() -> Result<(), UndoFileError> {
+        // Regression (review M9 H-4): reads and removals followed a link in the undo
+        // directory's place.
+        let tmp = tempfile::tempdir().map_err(io_error("make a directory"))?;
+        let elsewhere = tmp.path().join("elsewhere");
+        let (tree, text) = history();
+        let file = location("/a");
+        let entry = UndoSave {
+            location: file.clone(),
+            hash: [1; 32],
+            tree,
+        };
+        save(&elsewhere, &entry, UNDO_FILE_LIMIT)?;
+        let dir = tmp.path().join("undo");
+        std::os::unix::fs::symlink(&elsewhere, &dir).map_err(io_error("link"))?;
+        let read = load(&dir, &request(&file, [1; 32], &text), UNDO_FILE_LIMIT);
+        assert!(matches!(read, UndoRead::Unusable(_)), "{read:?}");
+        let read = load(&dir, &request(&file, [2; 32], &text), UNDO_FILE_LIMIT);
+        assert!(matches!(read, UndoRead::Unusable(_)), "{read:?}");
+        let empty = UndoSave {
+            tree: UndoTree::new(Duration::ZERO),
+            ..entry.clone()
+        };
+        assert!(save(&dir, &empty, UNDO_FILE_LIMIT).is_err());
+        assert!(save(&dir, &entry, UNDO_FILE_LIMIT).is_err());
+        assert!(elsewhere.join(location_key(&file)).exists(), "left alone");
+        Ok(())
+    }
+
+    #[test]
+    fn a_loose_undo_directory_is_made_private_and_a_missing_one_is_not_made() {
+        let tmp = tempfile::tempdir().expect("a directory");
+        let dir = tmp.path().join("undo");
+        let (_, text) = history();
+        let file = location("/a");
+        assert_eq!(
+            load(&dir, &request(&file, [1; 32], &text), UNDO_FILE_LIMIT),
+            UndoRead::None
+        );
+        let empty = UndoSave {
+            location: file.clone(),
+            hash: [1; 32],
+            tree: UndoTree::new(Duration::ZERO),
+        };
+        assert!(save(&dir, &empty, UNDO_FILE_LIMIT).is_ok());
+        assert!(!dir.exists());
+        fs::create_dir(&dir).expect("made");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("loosened");
+        assert_eq!(
+            load(&dir, &request(&file, [1; 32], &text), UNDO_FILE_LIMIT),
+            UndoRead::None
+        );
+        let mode = fs::metadata(&dir).map(|m| m.permissions().mode() & 0o777);
+        assert_eq!(mode.ok(), Some(0o700));
+    }
+
+    #[test]
+    fn an_undo_file_over_the_limit_is_removed() -> Result<(), UndoFileError> {
+        // Regression (review M9 H-4): it stayed, and every read of the file reported it again.
+        let tmp = tempfile::tempdir().map_err(io_error("make a directory"))?;
+        let dir = tmp.path().join("undo");
+        let (tree, text) = history();
+        let file = location("/a");
+        let entry = UndoSave {
+            location: file.clone(),
+            hash: [1; 32],
+            tree,
+        };
+        save(&dir, &entry, UNDO_FILE_LIMIT)?;
+        let read = load(&dir, &request(&file, [1; 32], &text), 16);
+        assert!(matches!(read, UndoRead::Unusable(_)), "{read:?}");
+        assert!(!dir.join(location_key(&file)).exists());
+        Ok(())
     }
 
     #[test]

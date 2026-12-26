@@ -692,17 +692,22 @@ which may hold secrets. Undo files start with a magic number and a format versio
 format can change later without losing users' history.
 
 As built (M9.1): an undo file is `GURUUNDO`, a four-byte big-endian format version (1), then
-JSON holding the location, the hash, and the tree (Q5). It is written by the persistence
-writer after each successful write that the buffer did not change meanwhile, and only for a
-tree with no pending group and no unrecorded changes; a tree with nothing to undo removes the
-file. It is asked for when the file is first read and is used only if the buffer is still
-unchanged when it arrives. Before use, the tree is checked against the text read: links,
-reachability from the origin, and every state's transactions replayed (`UndoTree::validate`).
-A file whose hash does not match, or that is damaged, is removed with a message
-(`:help undo-persistence`); a file of a later version is left for the newer guru. Undo files
-are 0600 in a 0700 directory, larger than 256 MiB are not written, and `--clean` neither reads
-nor writes them. Node times are wall-clock time (the session's start time plus the editor's
-clock), so `:earlier 10m` and the undo messages' ages hold across sessions.
+JSON holding the location, the hash, and the tree (Q5). It is written by the persistence writer
+after each successful write that the buffer did not change meanwhile, and only for a tree with
+no pending group; a change the tree cannot record (a negative `undolevels`, an abandoned group,
+sequence numbers used up) replaces the history with one origin, so a written tree always leads
+to the text. A tree with nothing to undo removes the file, and so does the history of a buffer
+that was on the skip list before `:file` renamed it. It is asked for when the file is first
+read and is used only if the buffer is still unchanged when it arrives. Before use, the tree is
+checked against the text read: links, reachability from the origin, sequence numbers that grow
+from parent to child, and every edge replayed in both directions, each recorded inverse
+compared with the one its transaction computes (`UndoTree::validate`). A file whose hash does
+not match, or that is damaged, is removed with a message (`:help undo-persistence`); a file of
+a later version is left for the newer guru. Undo files are 0600 in a 0700 directory that is
+never a symbolic link; larger than 256 MiB they are not written, and one that large is removed
+when read; `--clean` neither reads nor writes them. Node times are wall-clock time (the
+session's start time plus the editor's clock), so `:earlier 10m` and the undo messages' ages
+hold across sessions.
 
 ### 5.5 Marks, jump list, change list
 

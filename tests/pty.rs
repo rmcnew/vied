@@ -498,6 +498,107 @@ fn history_is_kept_for_the_next_session_unless_clean() -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// The rows of the screen whose text, after the sign column, is exactly `text`.
+fn rows_holding(guru: &Guru, text: &str) -> usize {
+    guru.screen()
+        .iter()
+        .filter(|row| row.split_whitespace().last() == Some(text))
+        .count()
+}
+
+#[test]
+fn a_restart_keeps_undo_marks_registers_and_positions_unless_clean() -> Result<(), Box<dyn Error>> {
+    // Plan M9.1 and M9.2, through the real binary (review M9 L-2). The test's file is in the
+    // temporary directory, on the skip list, so the configuration empties the list.
+    let home = home_with_file("r.txt", &numbered(20))?;
+    let dir = home.path().to_path_buf();
+    let config_dir = dir.join("config/guru");
+    std::fs::create_dir_all(&config_dir)?;
+    std::fs::write(config_dir.join("config.toml"), "[persist]\nskip = []\n")?;
+    let state_dir = dir.join("state/guru");
+    let state = || guru::persist::StateStore::new(&state_dir).load(100).state;
+
+    // Mark line 7 as `A`, yank it into `a`, change line 12, write, and leave on line 15.
+    let mut guru = Guru::start(home, &["r.txt"], false)?;
+    guru.wait_for("r.txt\" 20L")?;
+    guru.type_keys("7GmA\"ayy12Gx")?;
+    guru.wait_for_gone("row12")?;
+    guru.type_keys(":w\r")?;
+    guru.wait_for("written")?;
+    guru.type_keys("15G")?;
+    guru.wait_for("15,1")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    let home = guru.into_home()?;
+
+    // The next session starts where the file was left, undoes the first session's change, and
+    // has its mark, exit mark, and register.
+    let mut guru = Guru::start(home, &["r.txt"], false)?;
+    guru.wait_for("15,1")?;
+    guru.type_keys("u")?;
+    guru.wait_for("row12")?;
+    guru.wait_for("12,1")?;
+    guru.type_keys("'A")?;
+    guru.wait_for("7,1")?;
+    guru.type_keys("'0")?;
+    guru.wait_for("15,1")?;
+    guru.type_keys("'A\"ap")?;
+    guru.wait_for("8,1")?;
+    assert_eq!(
+        rows_holding(&guru, "row7"),
+        2,
+        "{}",
+        guru.screen().join("\n")
+    );
+    guru.type_keys(":q!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    let home = guru.into_home()?;
+    let saved = std::fs::read(state_dir.join("state.json"))?;
+
+    // `--clean` reads no undo file and no state, and writes neither.
+    let mut guru = Guru::start(home, &["--clean", "r.txt"], false)?;
+    guru.wait_for("r.txt\" 20L")?;
+    guru.type_keys("u")?;
+    guru.wait_for("Already at oldest change")?;
+    guru.type_keys("'A")?;
+    guru.wait_for("E20: Mark not set")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    let home = guru.into_home()?;
+    assert_eq!(std::fs::read(state_dir.join("state.json"))?, saved);
+
+    // A deleted global mark stays deleted, and with `registers = false` the kept registers are
+    // removed from the state file (review M9 M-1).
+    assert!(
+        state()
+            .registers
+            .iter()
+            .any(|register| register.name == 'a')
+    );
+    assert!(state().marks.iter().any(|mark| mark.name == 'A'));
+    std::fs::write(
+        config_dir.join("config.toml"),
+        "[persist]\nskip = []\nregisters = false\n",
+    )?;
+    let mut guru = Guru::start(home, &["r.txt"], false)?;
+    guru.wait_for("8,1")?;
+    guru.type_keys(":delmarks A\r:q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    let home = guru.into_home()?;
+    assert!(state().registers.is_empty());
+    assert!(!state().marks.iter().any(|mark| mark.name == 'A'));
+
+    let mut guru = Guru::start(home, &["r.txt"], false)?;
+    guru.wait_for("8,1")?;
+    guru.type_keys("'A")?;
+    guru.wait_for("E20: Mark not set")?;
+    guru.type_keys("\"ap")?;
+    guru.wait_for("E353: Nothing in register a")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    Ok(())
+}
+
 #[test]
 fn plus_arguments_run_after_the_file_is_read() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("hundred.txt", &numbered(100))?;

@@ -381,7 +381,8 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         ..PersistConfig::default()
     };
     // `--clean` neither reads nor writes the state of other sessions, as Vim's `-i NONE`.
-    let state = (!args.clean).then(|| StateStore::new(&dirs.state));
+    let state = (!args.clean)
+        .then(|| StateStore::new(&dirs.state).with_registers(editor_config.persist_registers));
     let services = Services {
         envs: registry,
         remote,

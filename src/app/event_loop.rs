@@ -144,6 +144,9 @@ pub async fn run(
                 tracing::warn!(%error, "could not write to the terminal");
             }
         }
+        // Requests that waited for room in the journal writer's queue go as it drains, not
+        // only when the next one is made (review M9 M-5).
+        dispatcher.flush_persist_backlog();
         if let Some(effects) = startup.take() {
             for effect in effects {
                 let mut out = Outlet {
@@ -180,6 +183,8 @@ pub async fn run(
                     pending.push_back(Event::Timer(id));
                 }
                 () = sleep_until(redraw_at.unwrap_or(now)), if redraw_at.is_some() => {}
+                () = sleep_until(now + super::dispatch::BACKLOG_RETRY),
+                    if dispatcher.has_persist_backlog() => {}
                 else => pending.push_back(Event::Shutdown(ShutdownReason::Hangup)),
             }
         }

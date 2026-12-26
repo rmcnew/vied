@@ -21,18 +21,19 @@
 //! the newest (design §18). Nothing from a file on the persistence skip list is kept, nor a
 //! register holding text from one (G26), nor any register with `[persist] registers = false`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::Editor;
 use crate::core::buffer::{BufferId, BufferKind, LoadState};
+use crate::core::layout::{Window, WindowId};
 use crate::core::marks::Jump;
 use crate::core::options::{OptionContext, OptionId, OptionValue};
 use crate::core::registers::{RegisterKind, RegisterName, RegisterValue};
 use crate::core::state::{
-    EXITS_LIMIT, SavedFile, SavedMark, SavedPlace, SavedPosition, SavedRegister, SavedRegisterKind,
-    SavedState, is_kept_register, location_text, parse_location,
+    EXITS_LIMIT, SavedDeletion, SavedFile, SavedMark, SavedPlace, SavedPosition, SavedRegister,
+    SavedRegisterKind, SavedState, is_kept_register, location_text, parse_location,
 };
-use crate::core::text::{ByteCol, ByteIdx, Position, Text};
+use crate::core::text::{ByteCol, ByteIdx, LineIdx, Position, Text};
 
 /// The file marks: `A`–`Z`, then `0`–`9`.
 pub(super) const FILE_MARKS: usize = 36;
@@ -67,12 +68,19 @@ pub(super) struct Restored {
     registers: HashMap<char, SavedRegister>,
     marks: HashMap<char, SavedMark>,
     exits: Vec<SavedPlace>,
-    /// The times of the jumps, by file and line.
-    jumps: HashMap<(String, u64), u64>,
-    files: HashMap<String, SavedFile>,
-    /// A buffer read before the state arrived, and where the read put the cursor: if the
-    /// cursor is still there, it goes to the file's last position.
-    awaiting: Option<(BufferId, Position)>,
+    /// The jumps by file and line, with their times, in the order of the jump list (oldest
+    /// first).
+    jumps: Vec<((String, u64), u64)>,
+    /// What is kept of each file: from earlier sessions, or from this one for a buffer that
+    /// was unloaded (review M9 M-2).
+    files: BTreeMap<String, SavedFile>,
+    /// The windows that showed a buffer read before the state arrived, and where the read put
+    /// their cursors: a cursor still there goes to the file's last position. A startup
+    /// command, the picker, or a list entry that places the cursor takes its window out.
+    awaiting: Vec<(WindowId, BufferId, Position)>,
+    /// The global marks this session deleted with `:delmarks`: they stay deleted in the state
+    /// file unless set again (review M9 M-1).
+    deleted_marks: BTreeSet<char>,
 }
 
 impl Editor {
@@ -82,11 +90,13 @@ impl Editor {
             return;
         }
         self.restored.loaded = true;
-        self.restored.files = state
-            .files
-            .iter()
-            .map(|f| (f.file.clone(), f.clone()))
-            .collect();
+        // What this session kept of a buffer it unloaded before the state arrived is newer.
+        for file in &state.files {
+            self.restored
+                .files
+                .entry(file.file.clone())
+                .or_insert_with(|| file.clone());
+        }
         if self.persist_registers {
             for saved in state.registers.iter().filter(|r| r.is_valid()) {
                 let Some(name) = RegisterName::from_char(saved.name) else {
@@ -102,7 +112,10 @@ impl Editor {
             else {
                 continue;
             };
-            if self.file_marks.get(index).is_some_and(Option::is_some) {
+            // Set or deleted in this session before the state arrived: this session's wins.
+            if self.file_marks.get(index).is_some_and(Option::is_some)
+                || self.restored.deleted_marks.contains(&mark.name)
+            {
                 continue;
             }
             let Some(buffer) = self.buffer_for_saved(&mark.file) else {
@@ -132,11 +145,11 @@ impl Editor {
             });
             self.restored
                 .jumps
-                .insert((place.file.clone(), place.pos.line), place.time);
+                .push(((place.file.clone(), place.pos.line), place.time));
         }
         self.window.jumps_mut().restore(&jumps);
         // Files read before the state arrived.
-        let awaiting = self.restored.awaiting.take();
+        let awaiting = std::mem::take(&mut self.restored.awaiting);
         let loaded: Vec<BufferId> = self
             .buffers
             .iter()
@@ -144,12 +157,83 @@ impl Editor {
             .map(|(id, _)| id)
             .collect();
         for buffer in loaded {
-            let unmoved = awaiting.is_some_and(|(b, pos)| {
-                b == buffer && self.window.buffer() == buffer && self.window.cursor() == pos
-            });
-            self.apply_saved_file(buffer, unmoved);
+            // The windows whose cursors are still where the read put them.
+            let unmoved: Vec<WindowId> = awaiting
+                .iter()
+                .filter(|(id, b, pos)| {
+                    *b == buffer
+                        && self
+                            .window_anywhere(*id)
+                            .is_some_and(|w| w.buffer() == buffer && w.cursor() == *pos)
+                })
+                .map(|(id, _, _)| *id)
+                .collect();
+            self.apply_saved_file(buffer, &unmoved);
         }
         self.redraw = true;
+    }
+
+    /// The cursor of the current window was placed on purpose (a startup command, the picker,
+    /// a list entry): the state arriving later does not move it (review M9 M-4).
+    pub(super) fn cursor_placed(&mut self) {
+        let current = self.window_id();
+        self.restored.awaiting.retain(|(id, _, _)| *id != current);
+    }
+
+    /// The window `id`, in any tab page.
+    fn window_anywhere(&self, id: WindowId) -> Option<&Window> {
+        if id == self.window_id() {
+            return Some(&self.window);
+        }
+        self.tab
+            .windows
+            .get(&id)
+            .or_else(|| self.other_tabs.iter().find_map(|tab| tab.windows.get(&id)))
+    }
+
+    /// The window `id`, in any tab page, other than the current window.
+    fn other_window_anywhere_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        if let Some(window) = self.tab.windows.get_mut(&id) {
+            return Some(window);
+        }
+        self.other_tabs
+            .iter_mut()
+            .find_map(|tab| tab.windows.get_mut(&id))
+    }
+
+    /// The windows showing `buffer` whose cursors go to its file's last position when it has
+    /// been read: the current window unless something placed its cursor (`placed`), and the
+    /// other windows that showed it before it was read, as `-o`, `-O`, and `-p` open them.
+    fn unplaced_windows(&self, buffer: BufferId, placed: bool) -> Vec<(WindowId, Position)> {
+        let current = self.window_id();
+        let mut windows = Vec::new();
+        if placed {
+            return windows;
+        }
+        if self.window.buffer() == buffer {
+            windows.push((current, self.window.cursor()));
+        }
+        let others = self
+            .tab
+            .windows
+            .iter()
+            .chain(self.other_tabs.iter().flat_map(|tab| tab.windows.iter()));
+        for (&id, window) in others {
+            if id != current && window.buffer() == buffer {
+                windows.push((id, window.cursor()));
+            }
+        }
+        windows
+    }
+
+    /// Records that `:delmarks` deleted the global mark `name` (`A`–`Z`), so that the state
+    /// file forgets it too, as Vim's viminfo does. A numbered mark deleted this way comes back
+    /// from the places earlier sessions exited at, as in Vim (checked with Vim 9.1), whose
+    /// viminfo fills a deleted `'0`–`'9` from its file.
+    pub(super) fn global_mark_deleted(&mut self, name: char) {
+        if name.is_ascii_uppercase() {
+            self.restored.deleted_marks.insert(name);
+        }
     }
 
     /// Gives a buffer whose file was just read what the state keeps for the file. Before the
@@ -158,17 +242,22 @@ impl Editor {
     /// (`'A`, `CTRL-O`) or by an earlier visit to the buffer, as in Vim, where `do_ecmd()`
     /// sets the line after the autocommands that restore the cursor.
     pub(super) fn restore_file_state(&mut self, buffer: BufferId, placed: bool) {
-        let shown = buffer == self.window.buffer() && !placed;
+        let windows = self.unplaced_windows(buffer, placed);
         if self.restored.loaded {
-            self.apply_saved_file(buffer, shown);
-        } else if shown {
-            self.restored.awaiting = Some((buffer, self.window.cursor()));
+            let ids: Vec<WindowId> = windows.iter().map(|(id, _)| *id).collect();
+            self.apply_saved_file(buffer, &ids);
+        } else {
+            self.restored.awaiting.retain(|(_, b, _)| *b != buffer);
+            self.restored
+                .awaiting
+                .extend(windows.into_iter().map(|(id, pos)| (id, buffer, pos)));
         }
     }
 
     /// Gives `buffer` the marks, change list, and last position kept for its file, each only
-    /// where the buffer has none yet, and moves the cursor to the last position if `jump`.
-    fn apply_saved_file(&mut self, buffer: BufferId, jump: bool) {
+    /// where the buffer has none yet, and moves the cursors of the windows `jump` to the last
+    /// position.
+    fn apply_saved_file(&mut self, buffer: BufferId, jump: &[WindowId]) {
         let commit = self.is_commit_message(buffer);
         let Some(buf) = self.buffers.get_mut(buffer) else {
             return;
@@ -206,13 +295,30 @@ impl Editor {
             marks.last_exit = last;
         }
         // `:help restore-cursor`: to the last position if it is in the file.
-        if jump
-            && !commit
-            && let Some(pos) = last.filter(|pos| pos.line <= text.last_line())
-        {
-            self.set_cursor(pos);
-            self.clamp_cursor();
-            self.scroll_to_cursor();
+        let Some(pos) = last.filter(|pos| pos.line <= text.last_line() && !commit) else {
+            return;
+        };
+        let current = self.window_id();
+        for &id in jump {
+            if id == current {
+                self.set_cursor(pos);
+                self.clamp_cursor();
+                self.scroll_to_cursor();
+            } else if let Some(window) = self.other_window_anywhere_mut(id) {
+                // Drawn as it is when shown: it scrolls just enough to show the cursor.
+                let pos = clamp_to_line(&text, pos);
+                window.set_cursor_keep_curswant(pos);
+                let (line, top, height) = (
+                    pos.line.get(),
+                    window.top_line().get(),
+                    window.height().max(1),
+                );
+                if line < top {
+                    window.set_top_line(pos.line);
+                } else if line >= top.saturating_add(height) {
+                    window.set_top_line(LineIdx::new(line + 1 - height));
+                }
+            }
         }
     }
 
@@ -292,21 +398,70 @@ impl Editor {
             }
             state.marks.push(mark);
         }
+        for &name in &self.restored.deleted_marks {
+            let unset = file_mark_index(name)
+                .and_then(|index| self.file_marks.get(index))
+                .is_some_and(Option::is_none);
+            if unset {
+                state.deleted_marks.push(SavedDeletion { name, time: now });
+            }
+        }
         state.exits.clone_from(&self.restored.exits);
+        state.jumps = self.saved_jumps(now);
+        // Before the state arrives, a file's record holds only this session's first places
+        // and cannot be compared with what earlier sessions kept: it counts as the oldest, so
+        // that it never replaces their record (review M9 M-2).
+        state.files = self.saved_files(if self.restored.loaded { now } else { 0 });
+    }
+
+    /// The jump list, each jump with its time: the earlier session's for a jump it left that
+    /// this session did not make again, the save's for the others (review M9 M-3).
+    ///
+    /// The restored jumps come first in the list, in their order; a jump made again moves to
+    /// the end, after this session's. So the jumps that keep their time are those that match
+    /// the restored ones in order, up to the first that does not: from there on, every jump is
+    /// this session's.
+    fn saved_jumps(&self, now: u64) -> Vec<SavedPlace> {
+        let mut jumps = Vec::new();
+        let mut restored = self.restored.jumps.iter();
+        let mut fresh = false;
         for jump in self.window.jumps().entries() {
             let Some(file) = self.persistable_file(jump.buffer) else {
                 continue;
             };
             let pos = SavedPosition::from(jump.pos);
-            let time = self
-                .restored
-                .jumps
-                .get(&(file.clone(), pos.line))
-                .copied()
-                .unwrap_or(now);
-            state.jumps.push(SavedPlace { file, pos, time });
+            let earlier = if fresh {
+                None
+            } else {
+                restored
+                    .by_ref()
+                    .find(|((f, line), _)| *f == file && *line == pos.line)
+                    .map(|(_, time)| *time)
+            };
+            fresh |= earlier.is_none();
+            jumps.push(SavedPlace {
+                file,
+                pos,
+                time: earlier.unwrap_or(now),
+            });
         }
-        state.files = self.saved_files(now);
+        jumps
+    }
+
+    /// Keeps what the state keeps of a buffer's file when the buffer is unloaded: its marks,
+    /// change list, and last position stay for the rest of the session, for when it is read
+    /// again and for the state file (review M9 M-2).
+    pub(super) fn keep_file_state(&mut self, buffer: BufferId) {
+        let loaded = self
+            .buffers
+            .get(buffer)
+            .is_some_and(|b| b.load_state() == LoadState::Loaded);
+        if !loaded {
+            return;
+        }
+        if let Some(record) = self.file_record(buffer, self.wall_time()) {
+            self.restored.files.insert(record.file.clone(), record);
+        }
     }
 
     /// What is kept at exit: [`Editor::saved_state`] and where the cursor is, which becomes
@@ -370,43 +525,71 @@ impl Editor {
         registers
     }
 
+    /// What is kept of each file: the loaded buffers' records, then the records of earlier
+    /// sessions and of buffers unloaded in this one, for files no loaded buffer has, unless a
+    /// buffer of the file may not be kept (it is on the skip list).
     fn saved_files(&self, now: u64) -> Vec<SavedFile> {
         let mut files = Vec::new();
+        let mut covered: HashSet<String> = HashSet::new();
+        let mut excluded: HashSet<String> = HashSet::new();
         for (id, buf) in &self.buffers {
+            if buf.kind() != BufferKind::File {
+                continue;
+            }
+            let Some(key) = buf.location().and_then(location_text) else {
+                continue;
+            };
+            if self.persistable_file(id).is_none() {
+                excluded.insert(key);
+                continue;
+            }
             if buf.load_state() != LoadState::Loaded {
                 continue;
             }
-            let Some(file) = self.persistable_file(id) else {
-                continue;
-            };
-            let last = self
-                .window_cursor(id)
-                .or_else(|| buf.last_cursor())
-                .or(buf.marks().last_exit);
-            let marks = buf.marks();
-            let mut record = SavedFile {
-                file,
-                time: now,
-                last: last.map(SavedPosition::from),
-                marks: ('a'..='z')
-                    .filter_map(|c| Some((c, SavedPosition::from(marks.get(c)?))))
-                    .collect(),
-                changes: marks
-                    .changes()
-                    .iter()
-                    .map(|&p| SavedPosition::from(p))
-                    .collect(),
-            };
-            if let Some(old) = self.restored.files.get(&record.file)
-                && old.same_places(&record)
-            {
-                record.time = old.time;
-            }
-            if !record.is_empty() {
+            covered.insert(key);
+            if let Some(record) = self.file_record(id, now) {
                 files.push(record);
             }
         }
+        files.extend(
+            self.restored
+                .files
+                .values()
+                .filter(|f| !covered.contains(&f.file) && !excluded.contains(&f.file))
+                .cloned(),
+        );
         files
+    }
+
+    /// The record of a loaded buffer's file, stamped `now` unless it holds what the record
+    /// kept for it did; `None` if nothing of it may be kept, or there is nothing to keep.
+    fn file_record(&self, id: BufferId, now: u64) -> Option<SavedFile> {
+        let file = self.persistable_file(id)?;
+        let buf = self.buffers.get(id)?;
+        let last = self
+            .window_cursor(id)
+            .or_else(|| buf.last_cursor())
+            .or(buf.marks().last_exit);
+        let marks = buf.marks();
+        let mut record = SavedFile {
+            file,
+            time: now,
+            last: last.map(SavedPosition::from),
+            marks: ('a'..='z')
+                .filter_map(|c| Some((c, SavedPosition::from(marks.get(c)?))))
+                .collect(),
+            changes: marks
+                .changes()
+                .iter()
+                .map(|&p| SavedPosition::from(p))
+                .collect(),
+        };
+        if let Some(old) = self.restored.files.get(&record.file)
+            && old.same_places(&record)
+        {
+            record.time = old.time;
+        }
+        (!record.is_empty()).then_some(record)
     }
 
     /// The cursor of a window showing `buffer`: the current window first.
@@ -430,6 +613,20 @@ fn register_value(saved: &SavedRegister) -> RegisterValue {
         },
     };
     RegisterValue::new(saved.lines.clone(), kind)
+}
+
+/// Keeps a position, on a character boundary of its line, off the line's end, as a Normal mode
+/// cursor is: on the line's last character, or at 0 on an empty line.
+fn clamp_to_line(text: &Text, pos: Position) -> Position {
+    let len = text.line_len(pos.line).unwrap_or(0);
+    let Ok(start) = text.line_to_byte(pos.line) else {
+        return pos;
+    };
+    let mut col = pos.col.get().min(len.saturating_sub(1));
+    while col > 0 && !text.is_char_boundary(ByteIdx::new(start.get().saturating_add(col))) {
+        col -= 1;
+    }
+    Position::new(pos.line, ByteCol::new(col))
 }
 
 /// Moves a position read from the state file back onto a character boundary of its line,
@@ -456,11 +653,10 @@ mod tests {
     use super::*;
     use crate::core::buffer::{FileMetadata, Fingerprint};
     use crate::core::clock::ManualClock;
-    use crate::core::editor::EditorConfig;
     use crate::core::editor::tests::{classify, keys, printed};
+    use crate::core::editor::{Arrangement, EditorConfig, Startup, StartupFile};
     use crate::core::event::{Effect, Event, LoadedFile, ServiceMessage};
     use crate::core::location::{EnvPath, Location};
-    use crate::core::text::LineIdx;
 
     const TEXT: &str = "one\ntwo\nthree\nfour\nfive";
 
@@ -679,6 +875,73 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_global_mark_stays_deleted_in_the_state_file() {
+        // Regression (review M9 M-1): the merge with the file brought `'A` back.
+        let mut first = editor(1000);
+        open(&mut first, "/a.txt");
+        run(&mut first, "2GmA3GmB");
+        let earlier = first.exit_state();
+        let mut second = editor(2000);
+        give_state(&mut second, earlier.clone());
+        open(&mut second, "/a.txt");
+        run(&mut second, ":delmarks A<CR>");
+        let state = second.exit_state();
+        assert!(state.marks.iter().all(|m| m.name != 'A'));
+        assert_eq!(
+            state
+                .deleted_marks
+                .iter()
+                .map(|d| d.name)
+                .collect::<Vec<_>>(),
+            ['A']
+        );
+        // What the state file holds after the write merges the two.
+        let mut on_disk = earlier.clone();
+        on_disk.merge(&state, 100);
+        let names: Vec<char> = on_disk.marks.iter().map(|m| m.name).collect();
+        assert_eq!(names, ['B']);
+        // A mark deleted before the state arrives is not restored.
+        let mut third = editor(3000);
+        open(&mut third, "/a.txt");
+        run(&mut third, ":delmarks A<CR>");
+        give_state(&mut third, earlier);
+        assert!(third.file_marks.first().is_some_and(Option::is_none));
+        // Set again, it is kept, and the deletion is not.
+        run(&mut third, "4GmA");
+        let state = third.exit_state();
+        assert!(state.marks.iter().any(|m| m.name == 'A'));
+        assert!(state.deleted_marks.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_exit_mark_comes_back_in_the_next_session_as_in_vim() {
+        // Vim 9.1 keeps `'0`-`'9` in the viminfo file when `:delmarks` deletes them, so a
+        // deleted exit mark comes back in the next session; guru does the same (review M9 M-1).
+        let mut first = editor(1000);
+        open(&mut first, "/a.txt");
+        run(&mut first, "4G");
+        let earlier = first.exit_state();
+        let mut second = editor(2000);
+        give_state(&mut second, earlier);
+        open(&mut second, "/a.txt");
+        run(&mut second, ":delmarks 0<CR>");
+        assert!(second.file_marks.get(26).is_some_and(Option::is_none));
+        run(&mut second, "2G");
+        let state = second.exit_state();
+        assert!(state.deleted_marks.is_empty());
+        let lines: Vec<u64> = state.exits.iter().map(|e| e.pos.line).collect();
+        assert_eq!(lines, [4, 2]);
+        let mut third = editor(3000);
+        give_state(&mut third, state);
+        open(&mut third, "/b.txt");
+        run(&mut third, "'1");
+        assert_eq!(current_file(&third), "/a.txt");
+        assert_eq!(line(&third), 4);
+        run(&mut third, "'0");
+        assert_eq!(line(&third), 2);
+    }
+
+    #[test]
     fn the_jump_list_and_change_list_come_back() {
         let mut first = editor(1000);
         open(&mut first, "/a.txt");
@@ -702,6 +965,7 @@ mod tests {
     #[test]
     fn unchanged_values_keep_the_earlier_sessions_time() {
         let mut first = editor(1000);
+        give_state(&mut first, SavedState::default());
         open(&mut first, "/a.txt");
         run(&mut first, "\"ayy2Gma");
         let state = first.exit_state();
@@ -716,6 +980,182 @@ mod tests {
         run(&mut second, "4Gma");
         let changed = second.exit_state();
         assert_eq!(changed.files.first().map(|f| f.time), Some(5000));
+    }
+
+    /// The earlier session's state: `/a.txt` with mark `a` on line 2 and its last position on
+    /// line 3, made at 1000.
+    fn earlier_marks() -> SavedState {
+        let mut first = editor(1000);
+        give_state(&mut first, SavedState::default());
+        open(&mut first, "/a.txt");
+        run(&mut first, "2Gma3G");
+        first.exit_state()
+    }
+
+    fn mark_line(editor: &Editor, name: char) -> Option<usize> {
+        editor
+            .current_buffer()
+            .and_then(|b| b.marks().get(name))
+            .map(|p| p.line.get() + 1)
+    }
+
+    #[test]
+    fn an_unloaded_buffer_keeps_this_sessions_marks() {
+        // Regression (review M9 M-2): unloading a buffer lost the marks and last position set
+        // in this session, at exit and when the file was read again.
+        let mut editor = editor(2000);
+        give_state(&mut editor, earlier_marks());
+        open(&mut editor, "/a.txt");
+        assert_eq!(mark_line(&editor, 'a'), Some(2));
+        run(&mut editor, "4Gma5G");
+        // 'nohidden': editing another file unloads this one.
+        run(&mut editor, ":set nohidden<CR>:e /b.txt<CR>");
+        let a = editor
+            .buffers
+            .iter()
+            .find(|(_, b)| b.location() == Some(&location("/a.txt")))
+            .map(|(_, b)| b.load_state());
+        assert_eq!(a, Some(LoadState::NotLoaded));
+        let state = editor.exit_state();
+        let record = state.files.iter().find(|f| f.file == "/a.txt");
+        assert_eq!(
+            record.and_then(|f| f.marks.get(&'a')).map(|p| p.line),
+            Some(4)
+        );
+        assert_eq!(record.and_then(|f| f.last).map(|p| p.line), Some(5));
+        assert_eq!(record.map(|f| f.time), Some(2000));
+        // Read again, it has this session's marks, not the earlier session's.
+        run(&mut editor, ":e /a.txt<CR>");
+        assert_eq!(current_file(&editor), "/a.txt");
+        assert_eq!(mark_line(&editor, 'a'), Some(4));
+    }
+
+    #[test]
+    fn a_state_saved_before_the_earlier_one_arrives_never_replaces_its_records() {
+        // Regression (review M9 M-2): a write before the state arrived (a trust decision) put
+        // a record of the first line and no marks over the file's record.
+        let earlier = earlier_marks();
+        let mut editor = editor(2000);
+        open(&mut editor, "/a.txt");
+        let early = editor.saved_state();
+        assert!(early.files.iter().all(|f| f.time == 0), "{:?}", early.files);
+        let mut on_disk = earlier.clone();
+        on_disk.merge(&early, 100);
+        assert_eq!(on_disk.files, earlier.files);
+    }
+
+    #[test]
+    fn a_jump_made_again_gets_this_sessions_time_and_place() {
+        // Regression (review M9 M-3): a jump made again from a line the earlier session's
+        // list held kept that session's time, and sorting by time put it back among the old.
+        let mut first = editor(1000);
+        give_state(&mut first, SavedState::default());
+        open(&mut first, "/a.txt");
+        run(&mut first, "2G4GG");
+        let state = first.exit_state();
+        let lines = |s: &SavedState| s.jumps.iter().map(|j| j.pos.line).collect::<Vec<_>>();
+        assert_eq!(lines(&state), [1, 2, 4]);
+        let mut second = editor(5000);
+        give_state(&mut second, state);
+        open(&mut second, "/a.txt");
+        assert_eq!(line(&second), 5);
+        // A new jump from line 5, then from line 3, then again from line 1.
+        run(&mut second, "3Ggg4G");
+        let again = second.exit_state();
+        assert_eq!(lines(&again), [2, 4, 5, 3, 1]);
+        let times: Vec<u64> = again.jumps.iter().map(|j| j.time).collect();
+        assert_eq!(times, [1000, 1000, 5000, 5000, 5000]);
+    }
+
+    /// Opens `/a.txt` and runs the startup `commands`, reading the file before the earlier
+    /// sessions' state arrives.
+    fn start_before_the_state(commands: &[&str]) -> Editor {
+        let mut editor = editor(2000);
+        let mut effects = editor.open(vec![location("/a.txt")]);
+        effects.extend(
+            editor.run_startup_commands(commands.iter().map(ToString::to_string).collect()),
+        );
+        read_files(&mut editor, &effects);
+        editor
+    }
+
+    #[test]
+    fn a_startup_command_keeps_its_cursor_when_the_state_arrives_late() {
+        // Regression (review M9 M-4): `guru +1 file` went to the last position when the state
+        // arrived after the file was read, as if the cursor had not been placed.
+        let earlier = earlier_marks();
+        let mut late = start_before_the_state(&["1"]);
+        give_state(&mut late, earlier.clone());
+        assert_eq!(line(&late), 1);
+        // Without a command, the cursor goes to the last position.
+        let mut late = start_before_the_state(&[]);
+        give_state(&mut late, earlier.clone());
+        assert_eq!(line(&late), 3);
+        // The same when the state arrives first.
+        let mut early = editor(2000);
+        give_state(&mut early, earlier);
+        let mut effects = early.open(vec![location("/a.txt")]);
+        effects.extend(early.run_startup_commands(vec!["1".to_string()]));
+        read_files(&mut early, &effects);
+        assert_eq!(line(&early), 1);
+    }
+
+    /// The lines of the cursors of every window, in every tab page, by file.
+    fn cursor_lines(editor: &Editor) -> Vec<(String, usize)> {
+        let mut lines: Vec<(String, usize)> = editor
+            .all_windows()
+            .map(|w| {
+                let file = editor
+                    .buffer(w.buffer())
+                    .and_then(|b| b.location())
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                (file, w.cursor().line.get() + 1)
+            })
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    #[test]
+    fn every_window_opened_at_startup_goes_to_its_files_last_position() {
+        // Regression (review M9 M-4): with `-o`, `-O`, and `-p`, only the current window's
+        // cursor went to the last position.
+        let mut first = editor(1000);
+        give_state(&mut first, SavedState::default());
+        open(&mut first, "/a.txt");
+        run(&mut first, "3G:e /b.txt<CR>4G");
+        let earlier = first.exit_state();
+        for arrangement in [
+            Arrangement::Stacked,
+            Arrangement::SideBySide,
+            Arrangement::TabPages,
+        ] {
+            for early in [true, false] {
+                let mut started = editor(2000);
+                if early {
+                    give_state(&mut started, earlier.clone());
+                }
+                let effects = started.start(Startup {
+                    files: vec![
+                        StartupFile::Located(location("/a.txt")),
+                        StartupFile::Located(location("/b.txt")),
+                    ],
+                    arrangement: Some((arrangement, None)),
+                    diff: false,
+                    commands: Vec::new(),
+                });
+                read_files(&mut started, &effects);
+                if !early {
+                    give_state(&mut started, earlier.clone());
+                }
+                assert_eq!(
+                    cursor_lines(&started),
+                    [("/a.txt".to_string(), 3), ("/b.txt".to_string(), 4)],
+                    "{arrangement:?}, state first: {early}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -778,7 +1218,8 @@ mod tests {
                 name(),
                 0usize..3,
                 proptest::option::of(number()),
-                proptest::collection::vec(".{0,4}", 0..4),
+                // Line breaks inside a line are not a register's text (review M9 M-5).
+                proptest::collection::vec("(.|\n){0,4}", 0..4),
                 number(),
             )
                 .prop_map(|(name, kind, width, lines, time)| SavedRegister {

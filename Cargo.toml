@@ -7,6 +7,18 @@ description = "A terminal text editor with Vim key bindings and grammar"
 license = "AGPL-3.0-only"
 readme = "README.md"
 repository = "https://github.com/rmcnew/guru"
+keywords = ["editor", "vim", "terminal", "text-editor", "tui"]
+categories = ["text-editors", "command-line-utilities"]
+# Development files stay out of the published crate (review M9 L-3).
+exclude = [
+    ".devcontainer/",
+    ".github/",
+    "code_reviews/",
+    "designs/",
+    "git-hooks/",
+    "plans/",
+    "proptest-regressions/",
+]
 #documentation = "https://docs.rs/guru"  # uncomment after initial publishing to crates.io
 rust-version = "1.97.1"
 

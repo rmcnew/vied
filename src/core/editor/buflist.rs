@@ -699,6 +699,7 @@ impl Editor {
     /// Unloads a buffer: with its text go the watch on its file, its recovery data, and the
     /// copy of its text kept for searching, which may hold a skip-listed file (G26).
     pub(super) fn unload_buffer(&mut self, buffer: BufferId) {
+        self.keep_file_state(buffer);
         let Some(buf) = self.buffers.get_mut(buffer) else {
             return;
         };

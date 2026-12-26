@@ -112,6 +112,23 @@ pub fn create_dir(dir: &Path) -> io::Result<()> {
     check_private(&opened, 0o700)
 }
 
+/// Checks a private directory that may not exist yet: if it exists, it must be a directory of
+/// the user's and not a symbolic link, and it is given mode 0700. Returns `false` if it does
+/// not exist. Nothing is created.
+///
+/// # Errors
+///
+/// Returns the I/O error if the directory cannot be opened or changed (a symbolic link in its
+/// place cannot be opened), and one of kind [`io::ErrorKind::PermissionDenied`] if it belongs
+/// to another user.
+pub fn check_dir(dir: &Path) -> io::Result<bool> {
+    match open(dir, OFlags::RDONLY | OFlags::DIRECTORY) {
+        Ok(opened) => check_private(&opened, 0o700).map(|()| true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Takes the lock on a recovery directory, creating the directory and its lock file if needed.
 /// Returns `None` if another process holds it.
 ///
@@ -487,7 +504,24 @@ mod tests {
         let linked = tmp.path().join("linked");
         std::os::unix::fs::symlink(&dir, &linked)?;
         assert!(create_dir(&linked).is_err());
+        assert!(check_dir(&linked).is_err());
         assert_eq!(fs::read_to_string(&target)?, "keep");
+        Ok(())
+    }
+
+    #[test]
+    fn checking_a_directory_creates_nothing_and_makes_it_private() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("undo");
+        assert!(!check_dir(&dir)?);
+        assert!(!dir.exists());
+        fs::create_dir(&dir)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+        assert!(check_dir(&dir)?);
+        assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+        let file = tmp.path().join("file");
+        fs::write(&file, "")?;
+        assert!(check_dir(&file).is_err());
         Ok(())
     }
 

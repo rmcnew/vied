@@ -68,6 +68,11 @@ pub struct SavedState {
     /// The global marks `A`–`Z`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<SavedMark>,
+    /// The global marks deleted with `:delmarks`, each with when it was deleted, so that a
+    /// mark set before that time, in the file or by another instance, is not brought back by
+    /// merging (as Vim's viminfo keeps the time a mark was deleted).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deleted_marks: Vec<SavedDeletion>,
     /// Where the cursor was when guru exited, oldest first: the newest is `'0`, the one
     /// before it `'1`, up to `'9`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -82,7 +87,23 @@ pub struct SavedState {
 
 impl SavedState {
     /// Merges `other` into this state, keeping at most `limit` entries in each history (see
-    /// [`merge_history`]).
+    /// [`merge_history`]), and the other lists within their limits.
+    #[ensures(
+        self.command_history.len() <= limit && self.search_history.len() <= limit,
+        "at most `limit` entries are kept in each history"
+    )]
+    #[ensures(
+        self.files.len() <= FILES_LIMIT
+            && self.exits.len() <= EXITS_LIMIT
+            && self.jumps.len() <= JUMPS_LIMIT
+            && self.files.iter().all(|f| f.changes.len() <= CHANGES_LIMIT),
+        "the files, exits, jumps, and change lists are within their limits"
+    )]
+    #[ensures(
+        self.registers.iter().all(SavedRegister::is_valid)
+            && self.marks.iter().all(|m| m.name.is_ascii_uppercase()),
+        "only registers and marks that may be kept are kept"
+    )]
     pub fn merge(&mut self, other: &SavedState, limit: usize) {
         self.command_history = merge_history(&self.command_history, &other.command_history, limit);
         self.search_history = merge_history(&self.search_history, &other.search_history, limit);
@@ -104,6 +125,25 @@ impl SavedState {
             |m| m.name,
             |m| m.time,
         );
+        let deleted = |d: &&SavedDeletion| d.name.is_ascii_uppercase();
+        let deletions = merge_by_time(
+            &filtered(&self.deleted_marks, deleted),
+            &filtered(&other.deleted_marks, deleted),
+            usize::MAX,
+            |d| d.name,
+            |d| d.time,
+        );
+        // A deletion removes the mark of its name set before it, or in the same second; a
+        // mark set after it leaves nothing to remember about the deletion.
+        self.marks.retain(|m| {
+            !deletions
+                .iter()
+                .any(|d| d.name == m.name && d.time >= m.time)
+        });
+        self.deleted_marks = deletions
+            .into_iter()
+            .filter(|d| !self.marks.iter().any(|m| m.name == d.name))
+            .collect();
         let place = |p: &SavedPlace| (p.file.clone(), p.pos.line);
         self.exits = merge_by_time(&self.exits, &other.exits, EXITS_LIMIT, place, |p| p.time);
         self.jumps = merge_by_time(&self.jumps, &other.jumps, JUMPS_LIMIT, place, |p| p.time);
@@ -128,6 +168,7 @@ impl SavedState {
             && self.trust.is_empty()
             && self.registers.is_empty()
             && self.marks.is_empty()
+            && self.deleted_marks.is_empty()
             && self.exits.is_empty()
             && self.jumps.is_empty()
             && self.files.is_empty()
@@ -212,13 +253,16 @@ impl std::fmt::Debug for SavedRegister {
 }
 
 impl SavedRegister {
-    /// Returns `true` if the register may be kept: a kept name, within
-    /// [`REGISTER_LINES_LIMIT`] lines and [`REGISTER_BYTES_LIMIT`] bytes, and a block no
-    /// wider than [`REGISTER_BYTES_LIMIT`] columns.
+    /// Returns `true` if the register may be kept: a kept name, at least one line and at
+    /// most [`REGISTER_LINES_LIMIT`], no line break inside a line (a register's lines carry
+    /// none), at most [`REGISTER_BYTES_LIMIT`] bytes, and a block no wider than
+    /// [`REGISTER_BYTES_LIMIT`] columns.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         is_kept_register(self.name)
+            && !self.lines.is_empty()
             && self.lines.len() <= REGISTER_LINES_LIMIT
+            && self.lines.iter().all(|line| !line.contains('\n'))
             && self
                 .lines
                 .iter()
@@ -253,6 +297,15 @@ pub struct SavedMark {
     #[serde(flatten)]
     pub pos: SavedPosition,
     /// When it was set, in seconds since the Unix epoch.
+    pub time: u64,
+}
+
+/// A global mark deleted with `:delmarks` (see [`SavedState::deleted_marks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct SavedDeletion {
+    /// The mark's name, `A`–`Z`.
+    pub name: char,
+    /// When it was deleted, in seconds since the Unix epoch.
     pub time: u64,
 }
 
@@ -695,6 +748,78 @@ mod tests {
         let names: Vec<char> = state.registers.iter().map(|r| r.name).collect();
         assert_eq!(names, ['c']);
         assert!(state.marks.is_empty());
+    }
+
+    #[test]
+    fn registers_with_line_breaks_inside_lines_or_no_lines_are_dropped() {
+        // Regression (review M9 M-5): a hostile state file's register put line breaks inside
+        // a line, which every put and `:registers` assume never happens.
+        let mut state = SavedState {
+            registers: vec![
+                register('a', "one\ntwo", 1),
+                SavedRegister {
+                    lines: Vec::new(),
+                    ..register('b', "", 1)
+                },
+                register('c', "kept", 1),
+                register('d', "", 1),
+            ],
+            ..SavedState::default()
+        };
+        state.merge(&SavedState::default(), 10);
+        let names: Vec<char> = state.registers.iter().map(|r| r.name).collect();
+        assert_eq!(names, ['c', 'd']);
+    }
+
+    fn mark(name: char, file: &str, time: u64) -> SavedMark {
+        SavedMark {
+            name,
+            file: file.to_string(),
+            time,
+            ..SavedMark::default()
+        }
+    }
+
+    #[test]
+    fn a_deleted_mark_stays_deleted_until_set_again() {
+        // Regression (review M9 M-1): merging with the file brought back a mark deleted with
+        // `:delmarks`.
+        let deletion = |name, time| SavedDeletion { name, time };
+        let mut on_disk = SavedState {
+            marks: vec![mark('A', "/old", 10), mark('B', "/b", 10)],
+            ..SavedState::default()
+        };
+        let mine = SavedState {
+            deleted_marks: vec![deletion('A', 20)],
+            ..SavedState::default()
+        };
+        on_disk.merge(&mine, 10);
+        let names: Vec<char> = on_disk.marks.iter().map(|m| m.name).collect();
+        assert_eq!(names, ['B']);
+        assert_eq!(on_disk.deleted_marks, [deletion('A', 20)]);
+        // Another instance that still has the old mark does not bring it back.
+        let theirs = SavedState {
+            marks: vec![mark('A', "/old", 10)],
+            ..SavedState::default()
+        };
+        on_disk.merge(&theirs, 10);
+        assert!(on_disk.marks.iter().all(|m| m.name != 'A'));
+        // A mark set after the deletion wins, and the deletion is forgotten.
+        let later = SavedState {
+            marks: vec![mark('A', "/new", 30)],
+            ..SavedState::default()
+        };
+        on_disk.merge(&later, 10);
+        let a = on_disk.marks.iter().find(|m| m.name == 'A');
+        assert_eq!(a.map(|m| m.file.as_str()), Some("/new"));
+        assert!(on_disk.deleted_marks.is_empty());
+        // Deletions of names that are not global marks are dropped.
+        let mut odd = SavedState {
+            deleted_marks: vec![deletion('a', 1), deletion('0', 1)],
+            ..SavedState::default()
+        };
+        odd.merge(&SavedState::default(), 10);
+        assert!(odd.deleted_marks.is_empty());
     }
 
     #[test]
