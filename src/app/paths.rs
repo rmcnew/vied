@@ -234,25 +234,41 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
 /// [`io::ErrorKind::InvalidInput`] carrying an [`UnsafePath`] if the path is a symbolic link
 /// or not a regular file.
 pub fn open_private_file(path: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    match std::fs::symlink_metadata(path) {
-        // Checked before opening, so that a FIFO or device is never opened.
-        Ok(named) if named.file_type().is_symlink() => {
-            return Err(unsafe_path(UnsafePath::Symlink));
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let fd = match rustix::fs::open(
+        path,
+        OFlags::WRONLY
+            | OFlags::CREATE
+            | OFlags::APPEND
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::LOOP) => return Err(unsafe_path(UnsafePath::Symlink)),
+        Err(rustix::io::Errno::ISDIR | rustix::io::Errno::NXIO) => {
+            return Err(unsafe_path(UnsafePath::NotAFile));
         }
-        Ok(named) if !named.is_file() => return Err(unsafe_path(UnsafePath::NotAFile)),
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)?;
+        Err(errno) => {
+            // BSDs return EMLINK or EFTYPE for O_NOFOLLOW on a symbolic link.
+            if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(unsafe_path(UnsafePath::Symlink));
+            }
+            return Err(io::Error::from(errno));
+        }
+    };
+    let file = std::fs::File::from(fd);
     let opened = file.metadata()?;
     if !opened.is_file() {
         return Err(unsafe_path(UnsafePath::NotAFile));
+    }
+    if opened.uid() != rustix::process::geteuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the private file belongs to another user",
+        ));
     }
     check_same(&opened, path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
@@ -378,6 +394,41 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target)?, "keep");
 
         let error = open_private_file(tmp.path()).err();
+        assert_eq!(
+            error.as_ref().and_then(unsafe_kind),
+            Some(UnsafePath::NotAFile)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn private_files_refuse_dangling_links_and_fifos() -> io::Result<()> {
+        use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+        let tmp = tempfile::tempdir()?;
+        let missing = tmp.path().join("missing-target");
+        let dangling = tmp.path().join("dangling.log");
+        std::os::unix::fs::symlink(&missing, &dangling)?;
+        let error = open_private_file(&dangling).err();
+        assert_eq!(
+            error.as_ref().and_then(unsafe_kind),
+            Some(UnsafePath::Symlink)
+        );
+        assert!(
+            !missing.exists(),
+            "opening a dangling link must not create its target"
+        );
+
+        let fifo = tmp.path().join("pipe.log");
+        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR)?;
+        // No reader: must fail immediately with NotAFile instead of blocking.
+        let error = open_private_file(&fifo).err();
+        assert_eq!(
+            error.as_ref().and_then(unsafe_kind),
+            Some(UnsafePath::NotAFile)
+        );
+        // With a reader open: must still refuse the FIFO without writing to it.
+        let _reader = open(&fifo, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty())?;
+        let error = open_private_file(&fifo).err();
         assert_eq!(
             error.as_ref().and_then(unsafe_kind),
             Some(UnsafePath::NotAFile)

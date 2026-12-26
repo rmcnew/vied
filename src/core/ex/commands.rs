@@ -883,7 +883,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("DoMatchParen", 3, C::MatchParen(true), TRLBAR),
     CommandSpec::new("NoMatchParen", 3, C::MatchParen(false), TRLBAR),
     #[cfg(feature = "test-util")]
-    CommandSpec::new("DebugPanic", 10, C::DebugPanic, TRLBAR),
+    CommandSpec::new("DebugPanic", 10, C::DebugPanic, EXTRA | TRLBAR),
 ];
 
 /// Returns every registered command.

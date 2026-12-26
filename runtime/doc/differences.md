@@ -43,6 +43,9 @@ on purpose, and the Vim features it does not have.
   says so.
 - A buffer emptied by editing is written as an empty file. Vim writes a single line break
   when one empty line is left.
+- A file written by renaming a temporary file over it keeps the original's owner, group, and
+  mode (or is written in place when it cannot), but access-control lists and extended
+  attributes are not copied ([safe-write](#)).
 - The undo message gives the age of a change in seconds. Vim shows the time of day for
   changes older than 100 seconds.
 - Text yanked or deleted in a file on the persistence skip list is not copied to the system

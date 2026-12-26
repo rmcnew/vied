@@ -43,38 +43,33 @@ fn keep_approved_copy(
     store: &crate::persist::StateStore,
     approved: &crate::core::trust::ProjectConfigFile,
 ) -> std::io::Result<()> {
-    use rustix::fs::{Mode, OFlags};
-    use std::io::Write as _;
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+    use std::os::unix::fs::MetadataExt as _;
     let state_file = store.path();
-    let dir = state_file
+    let state_dir = state_file
         .parent()
-        .ok_or_else(|| std::io::Error::other("the state file has no directory"))?
-        .join("trust");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+        .ok_or_else(|| std::io::Error::other("the state file has no directory"))?;
+    crate::app::paths::make_private_dir(state_dir)?;
+    let dir = state_dir.join("trust");
+    crate::persist::store::create_dir(&dir)?;
     // The hash is hex digits only, so the name is safe.
-    if !approved.hash.chars().all(|c| c.is_ascii_hexdigit()) {
+    if approved.hash.is_empty() || !approved.hash.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(std::io::Error::other("the hash is not hex"));
     }
-    // Not following a link, nor waiting for a reader of a FIFO; truncated only once it is
-    // known to be the user's own file.
-    let fd = rustix::fs::open(
-        dir.join(format!("{}.toml", approved.hash)),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?;
-    let mut file = std::fs::File::from(fd);
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() {
-        return Err(std::io::Error::other(
-            "the approved copy's place holds something else",
-        ));
+    let name = format!("{}.toml", approved.hash);
+    let path = dir.join(&name);
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata)
+            if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() =>
+        {
+            return Err(std::io::Error::other(
+                "the approved copy's place holds something else",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
-    file.set_len(0)?;
-    file.write_all(approved.text.as_bytes())
+    crate::persist::store::write_private(&dir, &name, approved.text.as_bytes())
 }
 
 /// The answer the core gets when the Git service cannot take a command, so that it does not
@@ -300,6 +295,8 @@ pub struct Dispatcher {
     /// The latest write of the state file. Each write waits for the one before, so that
     /// they reach the file in the order they were made.
     state_write: Option<tokio::task::JoinHandle<()>>,
+    /// Reports background state-save failures back to the editor.
+    services: Option<mpsc::Sender<ServiceMessage>>,
 }
 
 impl Dispatcher {
@@ -328,7 +325,15 @@ impl Dispatcher {
             remote: None,
             state: None,
             state_write: None,
+            services: None,
         }
+    }
+
+    /// Reports background state-save errors back to the editor through `services`.
+    #[must_use]
+    pub fn with_services(mut self, services: mpsc::Sender<ServiceMessage>) -> Self {
+        self.services = Some(services);
+        self
     }
 
     /// Runs background jobs (`:grep`, `:make`) with `jobs`.
@@ -1073,13 +1078,19 @@ impl Dispatcher {
                     // Written in the background, after the writes before; the write at exit
                     // waits for them and merges again.
                     let before = self.state_write.take();
+                    let services = self.services.clone();
                     self.state_write = Some(tokio::spawn(async move {
                         if let Some(before) = before {
                             let _ = before.await;
                         }
                         let write = tokio::task::spawn_blocking(move || {
+                            let mut errors = Vec::new();
                             if let Err(error) = store.save(&state, limit) {
                                 tracing::warn!(%error, "the state file was not written");
+                                errors.push(format!(
+                                    "guru: the state file was not written: {}",
+                                    crate::core::text::make_visible(&error.to_string())
+                                ));
                             }
                             if let Some(approved) = approved
                                 && let Err(error) = keep_approved_copy(&store, &approved)
@@ -1088,9 +1099,21 @@ impl Dispatcher {
                                     %error,
                                     "the approved project configuration was not kept"
                                 );
+                                errors.push(format!(
+                                    "guru: the approved project configuration was not kept: {}",
+                                    crate::core::text::make_visible(&error.to_string())
+                                ));
                             }
+                            errors
                         });
-                        let _ = write.await;
+                        if let Ok(errors) = write.await
+                            && let Some(services) = services
+                        {
+                            for message in errors {
+                                let _ =
+                                    services.try_send(ServiceMessage::StateSaveFailed { message });
+                            }
+                        }
                     }));
                 }
                 None
@@ -1129,6 +1152,13 @@ impl Dispatcher {
                 {
                     feedback.push(Event::Service(ServiceMessage::Remote(Box::new(event))));
                 }
+                None
+            }
+            #[cfg(feature = "test-util")]
+            Effect::DebugPanicTask => {
+                drop(tokio::spawn(async {
+                    panic!("DebugPanic: background task crash requested by a test");
+                }));
                 None
             }
             Effect::Exit(status) => Some(status),
@@ -1200,6 +1230,67 @@ mod tests {
         };
         assert!(keep_approved_copy(&store, &approved).is_err());
         assert_eq!(std::fs::read_to_string(&elsewhere)?, "kept");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_linked_trust_directory_is_refused_and_existing_copies_are_replaced_whole()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir()?;
+        let store = crate::persist::StateStore::new(dir.path());
+        let first = crate::core::trust::ProjectConfigFile {
+            root: EnvPath::new("/p")?,
+            path: EnvPath::new("/p/.guru/config.toml")?,
+            text: "[editor]\ntabstop = 2\n".into(),
+            hash: "abc123".into(),
+            commands: Vec::new(),
+        };
+        keep_approved_copy(&store, &first)?;
+        let updated = crate::core::trust::ProjectConfigFile {
+            text: "[editor]\ntabstop = 8\n".into(),
+            ..first
+        };
+        keep_approved_copy(&store, &updated)?;
+        let trust_dir = dir.path().join("trust");
+        let copy = trust_dir.join("abc123.toml");
+        assert_eq!(std::fs::read_to_string(&copy)?, updated.text);
+        assert_eq!(
+            std::fs::metadata(&copy)?.permissions().mode() & 0o777,
+            0o600
+        );
+        let entries: Vec<_> = std::fs::read_dir(&trust_dir)?
+            .map(|e| e.map(|entry| entry.file_name()))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(entries, ["abc123.toml"], "no temporary file should remain");
+
+        let linked_root = tempfile::tempdir()?;
+        let elsewhere = linked_root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere)?;
+        std::os::unix::fs::symlink(&elsewhere, linked_root.path().join("trust"))?;
+        let linked_store = crate::persist::StateStore::new(linked_root.path());
+        assert!(keep_approved_copy(&linked_store, &updated).is_err());
+
+        let (tx, _rx) = mpsc::channel(1);
+        let (service_tx, mut service_rx) = mpsc::channel(4);
+        let mut dispatcher = Dispatcher::new(tx)
+            .with_state(linked_store)
+            .with_services(service_tx);
+        let mut feedback = Vec::new();
+        let _ = dispatcher.dispatch(
+            Effect::SaveState {
+                state: Box::default(),
+                limit: 100,
+                approved: Some(Box::new(updated)),
+            },
+            &mut feedback,
+        );
+        dispatcher.finish_state_writes().await;
+        let msg = service_rx.try_recv()?;
+        assert!(
+            matches!(&msg, ServiceMessage::StateSaveFailed { message } if message.contains("approved project configuration")),
+            "expected StateSaveFailed, got {msg:?}"
+        );
         Ok(())
     }
 

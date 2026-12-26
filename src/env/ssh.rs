@@ -320,6 +320,13 @@ fn mode_of(meta: &MetaData) -> u32 {
     meta.permissions().map_or(0o644, |p| p.as_raw().bits())
 }
 
+/// Returns `true` when `actual` preserves the owner, group, and permission bits of `expected`.
+fn sftp_attrs_match(expected: &MetaData, actual: &MetaData) -> bool {
+    expected.uid().is_none_or(|uid| actual.uid() == Some(uid))
+        && expected.gid().is_none_or(|gid| actual.gid() == Some(gid))
+        && (mode_of(expected) & 0o7777) == (mode_of(actual) & 0o7777)
+}
+
 /// File metadata from SFTP. Without `access(2)` on the host, 'readonly' follows the
 /// permission bits alone.
 fn stat_of(meta: &MetaData) -> FileStat {
@@ -818,7 +825,7 @@ impl SshEnv {
             match self.replace(&conn, &target, existing.as_ref(), data).await {
                 Ok(bytes) => (WriteMethod::Replaced, bytes),
                 Err(Replace::Failed(e)) => return Err(e),
-                Err(Replace::DirectoryLocked(data)) => {
+                Err(Replace::WriteInPlace(data)) => {
                     let bytes = self
                         .write_in_place(&conn, &target, existing.as_ref(), data, options)
                         .await?;
@@ -863,6 +870,7 @@ impl SshEnv {
         let mut file = match conn
             .sftp
             .options()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&temp_remote)
@@ -873,15 +881,35 @@ impl SshEnv {
                 let error = self.fail(conn, EnvOp::Write, Some(target), &e).await;
                 // A directory the user cannot write: an existing file is written in place.
                 if error.kind() == EnvErrorKind::PermissionDenied && existing.is_some() {
-                    return Err(Replace::DirectoryLocked(data));
+                    return Err(Replace::WriteInPlace(data));
                 }
                 return Err(Replace::Failed(error));
             }
         };
         let mut guard = TempGuard::new(Arc::clone(conn), temp_remote.clone());
-        if existing.is_some() {
+        if let Some(meta) = existing {
             // Private until the original's mode is copied at the end.
             let _ = file.set_permissions(Permissions::from(0o600)).await;
+            // Probe whether the temporary file can take the original's owner, group, and
+            // mode before consuming the stream.
+            if let (Some(uid), Some(gid)) = (meta.uid(), meta.gid()) {
+                let mut builder = openssh_sftp_client::metadata::MetaDataBuilder::new();
+                builder.id((uid, gid));
+                let _ = file.set_metadata(builder.create()).await;
+            }
+            let orig_mode = u16::try_from(mode_of(meta) & 0o7777).unwrap_or(0o644);
+            let _ = file.set_permissions(Permissions::from(orig_mode)).await;
+            let probed = self
+                .sftp(conn, EnvOp::Write, Some(target), file.metadata().await)
+                .await
+                .map_err(Replace::Failed)?;
+            let _ = file.set_permissions(Permissions::from(0o600)).await;
+            if !sftp_attrs_match(meta, &probed) {
+                let _ = file.close().await;
+                let _ = conn.sftp.fs().remove_file(&temp_remote).await;
+                guard.disarm();
+                return Err(Replace::WriteInPlace(data));
+            }
         }
         let mut bytes = 0u64;
         while let Some(chunk) = data.next().await {
@@ -1239,8 +1267,9 @@ impl SshEnv {
 
 /// How a replacing write failed.
 enum Replace {
-    /// The directory cannot be written: the data, untouched, is written in place instead.
-    DirectoryLocked(ByteStream),
+    /// The directory cannot be written or the temporary file cannot match the original's
+    /// owner, group, or mode: the data, untouched, is written in place instead.
+    WriteInPlace(ByteStream),
     Failed(EnvError),
 }
 
@@ -1879,5 +1908,43 @@ mod tests {
     fn ssh_options_hide_their_askpass() {
         let text = format!("{:?}", SshOptions::new(PathBuf::from("/x")));
         assert!(text.contains("askpass: false"), "{text}");
+    }
+
+    #[test]
+    fn sftp_replace_requires_matching_owner_group_and_mode() {
+        use openssh_sftp_client::metadata::MetaDataBuilder;
+        let expected = MetaDataBuilder::new()
+            .id((1000, 2000))
+            .permissions(Permissions::from(0o664))
+            .create();
+        let matching = MetaDataBuilder::new()
+            .id((1000, 2000))
+            .permissions(Permissions::from(0o664))
+            .create();
+        assert!(sftp_attrs_match(&expected, &matching));
+
+        let wrong_uid = MetaDataBuilder::new()
+            .id((1001, 2000))
+            .permissions(Permissions::from(0o664))
+            .create();
+        assert!(!sftp_attrs_match(&expected, &wrong_uid));
+
+        let wrong_gid = MetaDataBuilder::new()
+            .id((1000, 2001))
+            .permissions(Permissions::from(0o664))
+            .create();
+        assert!(!sftp_attrs_match(&expected, &wrong_gid));
+
+        let wrong_mode = MetaDataBuilder::new()
+            .id((1000, 2000))
+            .permissions(Permissions::from(0o644))
+            .create();
+        assert!(!sftp_attrs_match(&expected, &wrong_mode));
+
+        let no_ids = MetaDataBuilder::new()
+            .permissions(Permissions::from(0o664))
+            .create();
+        assert!(sftp_attrs_match(&no_ids, &matching));
+        assert!(!sftp_attrs_match(&expected, &no_ids));
     }
 }

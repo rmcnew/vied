@@ -2035,6 +2035,11 @@ blame with unsaved edits.
 
 **Exit.** Two weeks of daily use without data loss or blocking defects (design §25).
 
+**Status:** M7–M9 were implemented ahead of this checkpoint, as chosen by the maintainer. The
+beta release period (beginning 2026-12-26) serves as the two-week daily self-hosting
+checkpoint, including the real-usage review of the default skip list (Q13), prior to tagging
+the final `1.0.0` release.
+
 ---
 
 ## 12. M7: Remote Environments
@@ -2513,6 +2518,11 @@ scratch Git repository, and record the agent's version and the result in the pul
   (design §25).
 - Both presets are verified manually (design §25).
 
+**Status:** P1 (missing program) is verified by automated tests in `acp/tests.rs` and
+`core/editor/agent_tests.rs`. P2–P14 require live provider credentials for `claude-agent-acp`
+and `agy` (neither is installed in the devcontainer) and are to be completed and recorded with
+dates and agent versions during the beta period before tagging `1.0.0`.
+
 ---
 
 ## 14. M9: Persistence and 1.0
@@ -2660,6 +2670,10 @@ them.
 ### M9 exit criteria
 
 - All NFR targets met or revised; 1.0 released (design §25).
+
+**Status:** all NFR targets are met and the 1.0 implementation is complete. Tagging the final
+`1.0.0` release awaits completion of the beta self-hosting checkpoint (§11) and manual preset
+verification (M8.5).
 
 ---
 

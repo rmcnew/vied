@@ -569,12 +569,22 @@ impl Editor {
             #[cfg(feature = "test-util")]
             CommandId::DebugPanic => {
                 if self.test_hooks {
-                    // A deliberate crash for the forced-panic test (plan M0.8).
-                    panic!("DebugPanic: crash requested by a test");
+                    match call.command.args.trim() {
+                        "" => {
+                            // A deliberate crash for the forced-panic test (plan M0.8).
+                            panic!("DebugPanic: crash requested by a test");
+                        }
+                        "task" => {
+                            self.effects
+                                .push(crate::core::event::Effect::DebugPanicTask);
+                        }
+                        _ => self.ex_error(&ExError::InvalidArgument),
+                    }
+                } else {
+                    self.ex_error(&ExError::NotACommand {
+                        line: "DebugPanic".to_string(),
+                    });
                 }
-                self.ex_error(&ExError::NotACommand {
-                    line: "DebugPanic".to_string(),
-                });
             }
         }
         !self.failed

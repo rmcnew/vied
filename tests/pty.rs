@@ -363,6 +363,54 @@ fn a_forced_panic_restores_the_terminal_and_writes_a_crash_report() -> Result<()
 }
 
 #[test]
+fn a_background_task_panic_restores_the_terminal_and_saves_recovery() -> Result<(), Box<dyn Error>>
+{
+    let home = home_with_file("f.txt", "hello\n")?;
+    let state = home.path().join("state");
+    let mut guru = Guru::start(home, &["f.txt"], true)?;
+    guru.wait_for("hello")?;
+    guru.type_keys("A world\x1b")?;
+    guru.wait_for("hello world")?;
+    guru.type_keys(":DebugPanic task\r")?;
+    let code = guru.wait_exit()?;
+    assert_ne!(code, 0);
+    let output = guru.output();
+    let panic_at = output
+        .find("DebugPanic: background task crash requested")
+        .ok_or("no background panic message")?;
+    let restored_at = output
+        .rfind(LEAVE_ALTERNATE_SCREEN)
+        .ok_or("terminal not restored")?;
+    assert!(
+        restored_at < panic_at,
+        "the terminal is restored before the panic message"
+    );
+    let after_restore = output
+        .get(restored_at + LEAVE_ALTERNATE_SCREEN.len()..)
+        .unwrap_or("");
+    assert!(
+        !after_restore.contains(ENTER_ALTERNATE_SCREEN) && !after_restore.contains("\u{1b}[1;1H"),
+        "the event loop must not keep drawing after the terminal is restored"
+    );
+    let reports: Vec<_> = std::fs::read_dir(state.join("guru/crash"))?.collect::<Result<_, _>>()?;
+    assert_eq!(reports.len(), 1);
+    let report = std::fs::read_to_string(reports[0].path())?;
+    assert!(report.contains("message: DebugPanic: background task crash requested by a test"));
+    assert!(report.contains("backtrace:"));
+
+    let home = guru.into_home()?;
+    let file = home.path().join("f.txt");
+    let mut recovered = Guru::start(home, &["f.txt"], false)?;
+    recovered.wait_for("Found recovery data")?;
+    recovered.type_keys("R")?;
+    recovered.wait_for("hello world")?;
+    recovered.type_keys(":wq\r")?;
+    assert_eq!(recovered.wait_exit()?, 0);
+    assert_eq!(std::fs::read_to_string(&file)?, "hello world\n");
+    Ok(())
+}
+
+#[test]
 fn debug_panic_needs_test_hooks() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
     let mut guru = Guru::start(home, &["f.txt"], false)?;
@@ -1292,5 +1340,105 @@ fn measure_startup_latency_and_memory() -> Result<(), Box<dyn Error>> {
         kib(large_rss),
         kib(huge_rss)
     );
+    Ok(())
+}
+
+/// Finds an unprivileged user `(uid, gid)` in `/etc/passwd`.
+fn unprivileged_ids() -> Result<Option<(u32, u32)>, Box<dyn Error>> {
+    let passwd = std::fs::read_to_string("/etc/passwd")?;
+    for line in passwd.lines() {
+        let mut fields = line.split(':');
+        let (Some(_name), Some(_), Some(uid), Some(gid)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if let (Ok(uid), Ok(gid)) = (uid.parse::<u32>(), gid.parse::<u32>())
+            && (1000..65000).contains(&uid)
+        {
+            return Ok(Some((uid, gid)));
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+#[ignore = "requires root and an unprivileged account"]
+fn saving_another_users_file_keeps_its_owner_and_group() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::process::CommandExt;
+    if std::fs::metadata("/proc/self")?.uid() != 0 {
+        eprintln!("notice: skipped: requires root");
+        return Ok(());
+    }
+    let Some((uid, gid)) = unprivileged_ids()? else {
+        eprintln!("notice: skipped: no unprivileged account in /etc/passwd");
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755))?;
+    let home = root.path().join("home");
+    std::fs::create_dir(&home)?;
+    std::os::unix::fs::chown(&home, Some(uid), Some(gid))?;
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))?;
+
+    // Case 1: file owned by root in a group-writable directory (uid != euid).
+    let shared_dir = root.path().join("shared");
+    std::fs::create_dir(&shared_dir)?;
+    std::os::unix::fs::chown(&shared_dir, Some(0), Some(gid))?;
+    std::fs::set_permissions(&shared_dir, std::fs::Permissions::from_mode(0o775))?;
+    let by_root = shared_dir.join("by_root.txt");
+    std::fs::write(&by_root, "shared\n")?;
+    std::os::unix::fs::chown(&by_root, Some(0), Some(gid))?;
+    std::fs::set_permissions(&by_root, std::fs::Permissions::from_mode(0o664))?;
+
+    // Case 2: file owned by the user with group root (uid == euid, unowned gid).
+    let owned_dir = root.path().join("owned");
+    std::fs::create_dir(&owned_dir)?;
+    std::os::unix::fs::chown(&owned_dir, Some(uid), Some(gid))?;
+    std::fs::set_permissions(&owned_dir, std::fs::Permissions::from_mode(0o755))?;
+    let root_group = owned_dir.join("root_group.txt");
+    std::fs::write(&root_group, "shared\n")?;
+    std::os::unix::fs::chown(&root_group, Some(uid), Some(0))?;
+    std::fs::set_permissions(&root_group, std::fs::Permissions::from_mode(0o644))?;
+
+    let guru_bin = env!("CARGO_BIN_EXE_guru");
+    for file in [&by_root, &root_group] {
+        let before = std::fs::metadata(file)?;
+        let cmdline = format!(
+            "'{guru_bin}' --clean '+s/shared/edited/' +wq '{}'",
+            file.display()
+        );
+        let output = std::process::Command::new("script")
+            .args(["-qec", &cmdline, "/dev/null"])
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("XDG_RUNTIME_DIR", home.join("runtime"))
+            .env("TERM", "xterm-256color")
+            .env_remove("GURU_LOG")
+            .uid(uid)
+            .gid(gid)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "guru failed for {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let after = std::fs::metadata(file)?;
+        assert_eq!(std::fs::read_to_string(file)?, "edited\n");
+        assert_eq!(after.uid(), before.uid(), "owner of {}", file.display());
+        assert_eq!(after.gid(), before.gid(), "group of {}", file.display());
+        assert_eq!(
+            after.permissions().mode() & 0o7777,
+            before.permissions().mode() & 0o7777,
+            "mode of {}",
+            file.display()
+        );
+        assert_eq!(after.ino(), before.ino(), "inode of {}", file.display());
+    }
     Ok(())
 }

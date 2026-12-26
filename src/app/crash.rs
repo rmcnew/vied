@@ -17,12 +17,33 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::logging::RecentLines;
 use crate::core::text::make_visible;
 use crate::persist::RecoveryRegistry;
 use crate::ui::sanitize_lines;
+
+/// Set once any thread starts panicking so the event loop stops drawing into a terminal that
+/// ratatui's panic hook is restoring or has already restored.
+static PANICKING: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` after any thread has entered the panic hook.
+#[must_use]
+pub(super) fn is_panicking() -> bool {
+    PANICKING.load(Ordering::Acquire)
+}
+
+/// Wraps the current panic hook (after `ui::terminal::enter` installs ratatui's hook) so
+/// [`is_panicking`] turns `true` before ratatui restores the terminal.
+pub(super) fn gate_terminal_draws() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        PANICKING.store(true, Ordering::Release);
+        previous(info);
+    }));
+}
 
 /// What a crash report contains.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,9 +129,16 @@ pub fn on_panic(
 }
 
 /// Installs guru's panic hook. Call it before `ui::terminal::enter`.
+///
+/// When a background thread or task panics, this hook finishes writing recovery snapshots,
+/// disabling terminal modes, and writing the crash report, runs the previous hook, and then
+/// aborts the process so the event loop does not keep drawing into a cooked terminal and the
+/// next start offers recovery.
 pub fn install(dir: PathBuf, recent: RecentLines, registry: RecoveryRegistry) {
+    let main_thread = std::thread::current().id();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        PANICKING.store(true, Ordering::Release);
         let make_report = || CrashReport {
             message: info
                 .payload()
@@ -133,6 +161,11 @@ pub fn install(dir: PathBuf, recent: RecentLines, registry: RecoveryRegistry) {
             },
             || previous(info),
         );
+        if std::thread::current().id() != main_thread {
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            std::process::abort();
+        }
     }));
 }
 

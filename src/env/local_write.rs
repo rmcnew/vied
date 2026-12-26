@@ -293,6 +293,48 @@ async fn write_chunks(
 }
 
 /// Writes `path` from `data` as [`super::Environment::write_stream`] describes.
+/// Ownership and permission bits that a replacing write must preserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileAttrs {
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+impl FileAttrs {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self {
+            uid: meta.uid(),
+            gid: meta.gid(),
+            mode: meta.permissions().mode() & 0o7777,
+        }
+    }
+}
+
+/// Whether an existing file must be written in place without trying a temporary file.
+fn must_write_in_place(attrs: FileAttrs, nlink: u64, dir_writable: bool, euid: u32) -> bool {
+    nlink > 1 || !dir_writable || attrs.uid != euid
+}
+
+/// How a replacing write failed.
+enum Replace {
+    /// The temporary file could not be given the original's owner, group, or mode;
+    /// the untouched stream must be written in place instead.
+    WriteInPlace(ByteStream),
+    Failed(EnvError),
+}
+
+/// Tests on a newly created, empty, mode-0600 temporary file whether it can be given
+/// `expected`'s owner, group, and mode before any data is written to it. Restores mode 0600
+/// before returning so the data is written privately.
+fn probe_temp_attrs(file: &std::fs::File, expected: FileAttrs) -> io::Result<bool> {
+    let _ = std::os::unix::fs::fchown(file, Some(expected.uid), Some(expected.gid));
+    let _ = file.set_permissions(Permissions::from_mode(expected.mode));
+    let probed = FileAttrs::of(&file.metadata()?);
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(probed == expected)
+}
+
 pub(super) async fn write(
     path: &EnvPath,
     data: ByteStream,
@@ -337,15 +379,31 @@ pub(super) async fn write(
     })
     .await
     .unwrap_or(false);
+    let euid = rustix::process::geteuid().as_raw();
     let in_place = existing
         .as_ref()
-        .filter(|meta| meta.nlink() > 1 || !dir_writable);
+        .filter(|meta| must_write_in_place(FileAttrs::of(meta), meta.nlink(), dir_writable, euid));
     let (method, bytes) = if let Some(meta) = in_place {
         let bytes = write_in_place(&target, &target_local, meta, data, options).await?;
         (WriteMethod::InPlace, bytes)
     } else {
-        let bytes = replace(&target, &target_local, &dir, data, existing.as_ref()).await?;
-        (WriteMethod::Replaced, bytes)
+        let expected = existing.as_ref().map(FileAttrs::of);
+        match replace_with_expected(&target, &target_local, &dir, data, expected).await {
+            Ok(bytes) => (WriteMethod::Replaced, bytes),
+            Err(Replace::Failed(error)) => return Err(error),
+            Err(Replace::WriteInPlace(data)) => {
+                let Some(meta) = existing.as_ref() else {
+                    return Err(EnvError::new(
+                        EnvOp::Write,
+                        Some(&target),
+                        EnvErrorKind::PermissionDenied,
+                        "could not preserve file ownership or permissions",
+                    ));
+                };
+                let bytes = write_in_place(&target, &target_local, meta, data, options).await?;
+                (WriteMethod::InPlace, bytes)
+            }
+        }
     };
     let written = tokio::fs::metadata(&target_local)
         .await
@@ -364,15 +422,17 @@ pub(super) async fn write(
     })
 }
 
-/// Writes a temporary file and renames it over the target.
-async fn replace(
+/// Writes a temporary file and renames it over the target, returning
+/// [`Replace::WriteInPlace`] with the untouched `data` if `expected` attributes cannot be
+/// applied to the temporary file.
+async fn replace_with_expected(
     target: &EnvPath,
     target_local: &Path,
     dir: &Path,
     data: ByteStream,
-    existing: Option<&std::fs::Metadata>,
-) -> Result<u64, EnvError> {
-    let io_err = |e: io::Error| EnvError::io(EnvOp::Write, Some(target), e);
+    expected: Option<FileAttrs>,
+) -> Result<u64, Replace> {
+    let io_err = |e: io::Error| Replace::Failed(EnvError::io(EnvOp::Write, Some(target), e));
     let name = target_local
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -384,24 +444,69 @@ async fn replace(
     ));
     // A new file gets the usual 0666 less the umask; an existing file's mode is copied after
     // the data is written, so the temporary file starts private.
-    let mode = if existing.is_some() { 0o600 } else { 0o666 };
+    let mode = if expected.is_some() { 0o600 } else { 0o666 };
     // The guard comes first: a write cancelled while the file is being made removes it too.
     let mut guard = TempGuard::new(temp.clone());
     let (path, state) = (temp.clone(), Arc::clone(&guard.state));
     let file = blocking(move || make_temp(&path, mode, &state))
         .await
         .map_err(io_err)?;
-    let mut file = tokio::fs::File::from_std(file);
+    if let Some(expected) = expected {
+        let (file, matched) = blocking(move || {
+            let matched = probe_temp_attrs(&file, expected)?;
+            Ok((file, matched))
+        })
+        .await
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&temp);
+            guard.disarm();
+            io_err(e)
+        })?;
+        if !matched {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp).await;
+            guard.disarm();
+            return Err(Replace::WriteInPlace(data));
+        }
+        let file = tokio::fs::File::from_std(file);
+        return finish_replace(
+            target,
+            target_local,
+            dir,
+            &mut guard,
+            file,
+            data,
+            Some(expected),
+        )
+        .await;
+    }
+    let file = tokio::fs::File::from_std(file);
+    finish_replace(target, target_local, dir, &mut guard, file, data, None).await
+}
+
+async fn finish_replace(
+    target: &EnvPath,
+    target_local: &Path,
+    dir: &Path,
+    guard: &mut TempGuard,
+    mut file: tokio::fs::File,
+    data: ByteStream,
+    expected: Option<FileAttrs>,
+) -> Result<u64, Replace> {
+    let io_err = |e: io::Error| EnvError::io(EnvOp::Write, Some(target), e);
+    let temp = guard.path.clone();
     let result = async {
         let bytes = write_chunks(&mut file, data, target).await?;
         let std_file = file.into_std().await;
-        let original = existing.map(|m| (m.uid(), m.gid(), m.permissions().mode() & 0o7777));
         blocking(move || {
             std_file.sync_all()?;
-            if let Some((uid, gid, mode)) = original {
-                // Only root may give a file away; for others this fails, as expected.
-                let _ = std::os::unix::fs::fchown(&std_file, Some(uid), Some(gid));
-                std_file.set_permissions(Permissions::from_mode(mode))?;
+            if let Some(expected) = expected {
+                let _ =
+                    std::os::unix::fs::fchown(&std_file, Some(expected.uid), Some(expected.gid));
+                std_file.set_permissions(Permissions::from_mode(expected.mode))?;
+                if FileAttrs::of(&std_file.metadata()?) != expected {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
             }
             Ok(())
         })
@@ -419,13 +524,13 @@ async fn replace(
             let dir = dir.to_path_buf();
             blocking(move || std::fs::File::open(dir)?.sync_all())
                 .await
-                .map_err(io_err)?;
+                .map_err(|e| Replace::Failed(io_err(e)))?;
             Ok(bytes)
         }
         Err(error) => {
-            let _ = tokio::fs::remove_file(&temp).await;
+            let _ = tokio::fs::remove_file(&guard.path).await;
             guard.disarm();
-            Err(error)
+            Err(Replace::Failed(error))
         }
     }
 }
@@ -846,6 +951,54 @@ mod tests {
         assert!(temp.exists());
         drop(runtime);
         assert!(!temp.exists(), "the temporary file is removed");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn files_whose_owner_or_group_differs_choose_in_place_writes() -> TestResult {
+        let attrs = FileAttrs {
+            uid: 1000,
+            gid: 1000,
+            mode: 0o644,
+        };
+        assert!(!must_write_in_place(attrs, 1, true, 1000));
+        assert!(must_write_in_place(attrs, 2, true, 1000));
+        assert!(must_write_in_place(attrs, 1, false, 1000));
+        assert!(must_write_in_place(attrs, 1, true, 1001));
+
+        // Passing u32::MAX as uid makes fchown a no-op so probing detects a mismatch even as
+        // root: the temp file is removed and the stream is returned untouched.
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let file = root.join("owned.txt");
+        std::fs::write(&file, "original")?;
+        let target = env_path(&file)?;
+        let expected = FileAttrs {
+            uid: u32::MAX,
+            gid: FileAttrs::of(&std::fs::metadata(&file)?).gid,
+            mode: 0o644,
+        };
+        let result = replace_with_expected(
+            &target,
+            &file,
+            &root,
+            stream_of(vec![Ok("replacement")]),
+            Some(expected),
+        )
+        .await;
+        let Err(Replace::WriteInPlace(mut untouched)) = result else {
+            return Err("expected Replace::WriteInPlace fallback".into());
+        };
+        let first = untouched
+            .next()
+            .await
+            .ok_or("stream should be untouched")??;
+        assert_eq!(first.as_ref(), b"replacement");
+        assert_eq!(std::fs::read_to_string(&file)?, "original");
+        let names: Vec<_> = std::fs::read_dir(&root)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(names, ["owned.txt"], "no temporary file should remain");
         Ok(())
     }
 }

@@ -102,9 +102,10 @@ Writes every buffer with changes and quits.
 ## How files are written {#safe-write}
 
 A file is written to a temporary file in its directory, synced, and renamed over the
-original, which keeps its permissions; if anything fails, the original is left as it was.
-Files with several hard links, or in a directory guru may not write to, are written in place
-after a backup copy is made; if that write fails, the original is restored from the backup.
+original, keeping its owner, group, and permissions; if anything fails, the original is left
+as it was. Files with several hard links, whose owner, group, or permissions cannot be set on
+a new file, or in a directory guru may not write to, are written in place after a backup copy
+is made; if that write fails, the original is restored from the backup.
 The backup copy is readable by its owner only. For a remote file it is made beside the file,
 or in the remote home when guru may not write in the file's directory, and is removed once
 the write has succeeded.

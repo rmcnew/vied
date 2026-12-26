@@ -435,6 +435,11 @@ pub enum ServiceMessage {
         /// by a newer guru and is left alone.
         notice: Option<String>,
     },
+    /// The state file, or the approved copy of a project configuration, could not be saved.
+    StateSaveFailed {
+        /// A user-facing error message with control characters made visible.
+        message: String,
+    },
     /// The syntax worker parsed a buffer ([`Effect::Parse`]).
     Parsed(Box<crate::core::syntax::SyntaxResult>),
     /// The syntax worker highlighted lines that a frame had no time for
@@ -1077,6 +1082,9 @@ pub enum Effect {
     Remote(Box<crate::core::remote::RemoteCommand>),
     /// A command for the ACP service (design §16).
     Agent(Box<crate::core::agent::protocol::AgentCommand>),
+    /// A test-only hook that panics in a spawned background task.
+    #[cfg(feature = "test-util")]
+    DebugPanicTask,
     /// Shut down and exit.
     Exit(ExitStatus),
 }

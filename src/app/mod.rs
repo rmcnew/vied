@@ -305,6 +305,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
             return Err(AppError::Terminal(error).into());
         }
     };
+    crash::gate_terminal_draws();
     let size = terminal
         .size()
         .unwrap_or(ratatui::layout::Size::new(80, 24));
@@ -721,7 +722,7 @@ async fn run_editor(
     };
     let file_service = tokio::spawn(files::run_service(
         file_rx,
-        service_tx,
+        service_tx.clone(),
         Arc::new(registry.clone()),
         service_config,
         cancel.child_token(),
@@ -745,6 +746,7 @@ async fn run_editor(
     let (clipboard_tx, clipboard_thread) = clipboard_service.unzip();
     let (persist_tx, persist_done) = persist.unzip();
     let mut dispatcher = Dispatcher::new(file_tx)
+        .with_services(service_tx)
         .with_search(search_worker)
         .with_syntax(syntax_worker)
         .with_diff(diff_worker)

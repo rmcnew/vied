@@ -774,6 +774,9 @@ impl<'t> TerminalScreen<'t> {
 
 impl Screen for TerminalScreen<'_> {
     fn draw(&mut self, editor: &Editor) -> io::Result<()> {
+        if super::crash::is_panicking() {
+            return Ok(());
+        }
         Screen::draw(&mut *self.terminal, editor)?;
         let sequences = self.chrome.update(editor);
         if sequences.is_empty() {
@@ -783,6 +786,9 @@ impl Screen for TerminalScreen<'_> {
     }
 
     fn write_sequence(&mut self, sequence: &str) -> io::Result<()> {
+        if super::crash::is_panicking() {
+            return Ok(());
+        }
         Screen::write_sequence(&mut *self.terminal, sequence)
     }
 

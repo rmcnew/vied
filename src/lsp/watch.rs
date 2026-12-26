@@ -9,8 +9,9 @@
 //! rules leave it out. The walks run on blocking threads, off the async ones. Changes whose
 //! paths match the server's glob patterns go to it in batches, at most every [`BATCH_DELAY`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,6 +26,9 @@ use crate::core::lsp::uri::path_to_uri;
 
 /// The most directories one server's watch covers.
 pub const MAX_DIRECTORIES: usize = 4096;
+
+/// The most file-change events queued between the watcher thread and the batching task.
+pub const EVENT_QUEUE: usize = 4096;
 
 /// How long changes gather before they go to the server.
 pub const BATCH_DELAY: Duration = Duration::from_millis(100);
@@ -189,15 +193,28 @@ pub fn start(
     patterns: &Patterns,
     send: impl Fn(Vec<FileEvent>) + Send + 'static,
 ) -> Result<Watch, String> {
+    start_with_queue(root, patterns, EVENT_QUEUE, send)
+}
+
+fn start_with_queue(
+    root: &EnvPath,
+    patterns: &Patterns,
+    queue_capacity: usize,
+    send: impl Fn(Vec<FileEvent>) + Send + 'static,
+) -> Result<Watch, String> {
     let root = root.to_local();
     let matcher = patterns
         .matcher(&root)
         .ok_or("the watched patterns are invalid")?;
     // The handler runs on the watcher's own thread, where watching another directory could
     // wait for that same thread; new directories are watched from the batching task instead.
-    let (tx, mut rx) = mpsc::unbounded_channel::<(PathBuf, FileChangeType, bool)>();
+    let (tx, mut rx) = mpsc::channel::<(PathBuf, FileChangeType, bool)>(queue_capacity.max(1));
+    let overflow = Arc::new(AtomicBool::new(false));
     let watcher: Arc<Mutex<Option<RecommendedWatcher>>> = Arc::new(Mutex::new(None));
-    let watched = Arc::new(Mutex::new(0usize));
+    let watched = Arc::new(Mutex::new(HashSet::new()));
+    let handler_root = root.clone();
+    let handler_matcher = matcher.clone();
+    let handler_overflow = Arc::clone(&overflow);
     let handler = move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else {
             return;
@@ -212,7 +229,16 @@ pub fn start(
             _ => return,
         };
         for path in event.paths {
-            let _ = tx.send((path, change, folder));
+            if !folder
+                && (path.strip_prefix(&handler_root).is_err()
+                    || (!handler_matcher.matched(&path, false).is_whitelist()
+                        && !handler_matcher.matched(&path, true).is_whitelist()))
+            {
+                continue;
+            }
+            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send((path, change, folder)) {
+                handler_overflow.store(true, Ordering::Release);
+            }
         }
     };
     let created = notify::recommended_watcher(handler).map_err(|e| e.to_string())?;
@@ -225,6 +251,9 @@ pub fn start(
         add_dirs(&watcher, &watched, directories(&root));
     }));
     let batch_root = root.clone();
+    let root_uri = EnvPath::from_local(&batch_root)
+        .ok()
+        .and_then(|p| path_to_uri(&p));
     let weak = Arc::downgrade(&watcher);
     let batcher = tokio::spawn(async move {
         let add_new = |path: &Path, folder: bool| {
@@ -236,7 +265,11 @@ pub fn start(
                 }));
             }
         };
-        while let Some((path, change, folder)) = rx.recv().await {
+        loop {
+            let first = rx.recv().await;
+            let Some((path, change, folder)) = first else {
+                break;
+            };
             add_new(&path, folder);
             let mut changes = BTreeMap::new();
             changes.insert(path, change);
@@ -254,22 +287,18 @@ pub fn start(
                     },
                 }
             }
-            let events: Vec<FileEvent> = changes
-                .into_iter()
-                .filter(|(path, _)| {
-                    path.strip_prefix(&batch_root).is_ok()
-                        && matcher.matched(path, path.is_dir()).is_whitelist()
-                })
-                .filter_map(|(path, typ)| {
-                    let path = EnvPath::from_local(&path).ok()?;
-                    Some(FileEvent {
-                        uri: path_to_uri(&path)?,
-                        typ,
-                    })
-                })
-                .collect();
+            let dropped = overflow.swap(false, Ordering::AcqRel);
+            if dropped {
+                let (watcher, watched, root) =
+                    (weak.clone(), Arc::clone(&watched), batch_root.clone());
+                drop(tokio::task::spawn_blocking(move || {
+                    add_dirs(&watcher, &watched, directories(&root));
+                }));
+            }
+            let mut events =
+                build_batch_events(changes, &batch_root, &matcher, dropped, root_uri.as_ref());
             if !events.is_empty() {
-                send(events);
+                send(std::mem::take(&mut events));
             }
         }
     });
@@ -277,6 +306,41 @@ pub fn start(
         _watcher: watcher,
         _batcher: batcher,
     })
+}
+
+/// Converts a batch of raw paths into LSP events, adding a coarse root change when events
+/// were dropped because the bounded queue filled up.
+fn build_batch_events(
+    changes: BTreeMap<PathBuf, FileChangeType>,
+    batch_root: &Path,
+    matcher: &Override,
+    dropped: bool,
+    root_uri: Option<&lsp_types::Uri>,
+) -> Vec<FileEvent> {
+    let mut events: Vec<FileEvent> = changes
+        .into_iter()
+        .filter(|(path, _)| {
+            path.strip_prefix(batch_root).is_ok()
+                && matcher.matched(path, path.is_dir()).is_whitelist()
+        })
+        .filter_map(|(path, typ)| {
+            let path = EnvPath::from_local(&path).ok()?;
+            Some(FileEvent {
+                uri: path_to_uri(&path)?,
+                typ,
+            })
+        })
+        .collect();
+    if dropped
+        && let Some(uri) = root_uri
+        && events.iter().all(|e| &e.uri != uri)
+    {
+        events.push(FileEvent {
+            uri: uri.clone(),
+            typ: FileChangeType::CHANGED,
+        });
+    }
+    events
 }
 
 /// The directories of the tree at `dir` that are watched: those a walk finds, leaving out
@@ -311,24 +375,28 @@ fn created_directories(dir: &Path) -> Vec<PathBuf> {
 /// Watches each of `dirs` while the watch lasts and the limit allows.
 fn add_dirs(
     watcher: &std::sync::Weak<Mutex<Option<RecommendedWatcher>>>,
-    count: &Mutex<usize>,
+    watched: &Mutex<HashSet<PathBuf>>,
     dirs: impl Iterator<Item = PathBuf>,
 ) {
     for dir in dirs {
-        if *count.lock().unwrap_or_else(PoisonError::into_inner) >= MAX_DIRECTORIES {
+        if watched.lock().unwrap_or_else(PoisonError::into_inner).len() >= MAX_DIRECTORIES {
             return;
         }
         let Some(watcher) = watcher.upgrade() else {
             return;
         };
-        add_dir(&watcher, count, &dir);
+        add_dir(&watcher, watched, &dir);
     }
 }
 
-/// Watches one more directory, if the limit allows.
-fn add_dir(watcher: &Mutex<Option<RecommendedWatcher>>, count: &Mutex<usize>, dir: &Path) {
-    let mut count = count.lock().unwrap_or_else(PoisonError::into_inner);
-    if *count >= MAX_DIRECTORIES {
+/// Watches one more directory, if not already watched and the limit allows.
+fn add_dir(
+    watcher: &Mutex<Option<RecommendedWatcher>>,
+    watched: &Mutex<HashSet<PathBuf>>,
+    dir: &Path,
+) {
+    let mut watched = watched.lock().unwrap_or_else(PoisonError::into_inner);
+    if watched.len() >= MAX_DIRECTORIES || watched.contains(dir) {
         return;
     }
     if let Some(watcher) = watcher
@@ -337,7 +405,7 @@ fn add_dir(watcher: &Mutex<Option<RecommendedWatcher>>, count: &Mutex<usize>, di
         .as_mut()
         && watcher.watch(dir, RecursiveMode::NonRecursive).is_ok()
     {
-        *count += 1;
+        watched.insert(dir.to_path_buf());
     }
 }
 
@@ -530,5 +598,64 @@ mod tests {
             );
         }
         drop(watch);
+    }
+
+    #[tokio::test]
+    async fn unmatched_events_are_filtered_before_the_queue() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = EnvPath::from_local(dir.path()).expect("a path");
+        let root_uri = path_to_uri(&root).expect("uri");
+        let mut patterns = Patterns::default();
+        patterns.register(
+            &json!({ "registrations": [{ "id": "w", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [{ "globPattern": "**/*.rs" }] } }] }),
+            dir.path(),
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        // A queue much smaller than the burst of non-matching files below: if `.txt` events
+        // entered the queue before filtering, it would overflow and emit the root URI.
+        let watch = start_with_queue(&root, &patterns, 8, move |events| {
+            let _ = tx.send(events);
+        })
+        .expect("a watch");
+        // Establish that the watcher is running and let any extra events for warm.rs drain.
+        let _ = written_until_seen(&mut rx, &[dir.path().join("warm.rs")]).await;
+        tokio::time::sleep(BATCH_DELAY * 2).await;
+        while rx.try_recv().is_ok() {}
+        for i in 0..50 {
+            std::fs::write(dir.path().join(format!("noise-{i}.txt")), "x").expect("written");
+        }
+        std::fs::write(dir.path().join("real.rs"), "x").expect("written");
+        let events = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("events in time")
+            .expect("channel open");
+        assert!(events.iter().all(|e| e.uri != root_uri), "{events:?}");
+        assert!(
+            events.iter().any(|e| e.uri.as_str().ends_with("real.rs")),
+            "{events:?}"
+        );
+        drop(watch);
+    }
+
+    #[test]
+    fn a_full_event_queue_sends_a_coarse_root_change() {
+        let root = Path::new("/p");
+        let root_uri = path_to_uri(&EnvPath::from_local(root).expect("a path")).expect("uri");
+        let mut patterns = Patterns::default();
+        patterns.register(
+            &json!({ "registrations": [{ "id": "w", "method": "workspace/didChangeWatchedFiles",
+                "registerOptions": { "watchers": [{ "globPattern": "**/*.rs" }] } }] }),
+            root,
+        );
+        let matcher = patterns.matcher(root).expect("valid patterns");
+        let events = build_batch_events(BTreeMap::new(), root, &matcher, true, Some(&root_uri));
+        assert_eq!(
+            events,
+            vec![FileEvent {
+                uri: root_uri,
+                typ: FileChangeType::CHANGED,
+            }]
+        );
     }
 }
