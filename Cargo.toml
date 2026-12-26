@@ -1,6 +1,6 @@
 [package]
 name = "guru"
-version = "1.0.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["Richard Scott McNew"]
 description = "A terminal text editor with Vim key bindings and grammar"
@@ -19,7 +19,7 @@ exclude = [
     "plans/",
     "proptest-regressions/",
 ]
-#documentation = "https://docs.rs/guru"  # uncomment after initial publishing to crates.io
+documentation = "https://docs.rs/guru"  # uncomment after initial publishing to crates.io
 rust-version = "1.97.1"
 
 [dependencies]
