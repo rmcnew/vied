@@ -74,7 +74,7 @@ pub enum BufferKind {
     /// The transcript of an agent session (design §16.4): unlisted, and not modifiable.
     AgentTranscript,
     /// The prompt of an agent session (design §16.4): unlisted and without a file, edited
-    /// like any buffer; its text is never "modified", so that it never keeps vied from
+    /// like any buffer; its text is never "modified", so that it never keeps guru from
     /// quitting.
     AgentPrompt,
 }
@@ -166,7 +166,7 @@ impl Encoding {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::buffer::Encoding;
+    /// use guru::core::buffer::Encoding;
     ///
     /// assert_eq!(Encoding::from_name("UTF8"), Some(Encoding::Utf8));
     /// assert_eq!(Encoding::from_name("cp1252"), Some(Encoding::Named("windows-1252")));
@@ -422,7 +422,7 @@ impl Buffer {
             .set(OptionId::ReadOnly, OptionValue::Bool(true));
     }
 
-    /// Makes the buffer show text that vied makes, of kind `kind` (a file tree, a list, or a
+    /// Makes the buffer show text that guru makes, of kind `kind` (a file tree, a list, or a
     /// job's output), named `name`: unlisted, without a file, and with 'modifiable' off.
     /// Called again, it replaces the text; there is no undo history to keep.
     pub(crate) fn set_listing(&mut self, kind: BufferKind, name: &str, text: Text) {

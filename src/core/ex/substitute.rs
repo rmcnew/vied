@@ -45,7 +45,7 @@ const FLAGS: &str = "gceiInp#lr";
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::ex::substitute::{PatternSource, parse_substitute};
+/// use guru::core::ex::substitute::{PatternSource, parse_substitute};
 ///
 /// let args = parse_substitute(r"#a\#b#c\#d#g 3", true)?;
 /// let pattern = PatternSource::Typed(r"a\#b".to_string());
@@ -171,7 +171,7 @@ pub struct GlobalArgs {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::ex::substitute::{PatternSource, parse_global};
+/// use guru::core::ex::substitute::{PatternSource, parse_global};
 ///
 /// let args = parse_global("/a[/]b/s/x/y/")?;
 /// assert_eq!(args.pattern, PatternSource::Typed("a[/]b".to_string()));

@@ -29,16 +29,16 @@ impl fmt::Debug for Remote {
     }
 }
 
-/// Holds the environments vied uses: the local machine, and SSH hosts and containers created
+/// Holds the environments guru uses: the local machine, and SSH hosts and containers created
 /// on demand.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::sync::Arc;
-/// use vied::app::registry::EnvRegistry;
-/// use vied::core::location::EnvId;
-/// use vied::env::{EnvHandle, EnvResolver, LocalEnv};
+/// use guru::app::registry::EnvRegistry;
+/// use guru::core::location::EnvId;
+/// use guru::env::{EnvHandle, EnvResolver, LocalEnv};
 ///
 /// let registry = EnvRegistry::new(EnvHandle::new(Arc::new(LocalEnv::new())));
 /// assert!(registry.resolve(EnvId::Local).is_some());

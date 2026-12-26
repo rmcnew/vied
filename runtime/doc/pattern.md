@@ -1,6 +1,6 @@
 # Patterns and searching {#pattern} {#pattern.md} {#search-pattern} {#regexp}
 
-vied's patterns are Perl regular expressions, not Vim's: they are the part of Perl's syntax
+guru's patterns are Perl regular expressions, not Vim's: they are the part of Perl's syntax
 that the fancy-regex library supports with the same meaning as Perl. There are no "magic"
 modes and no translation from Vim's dialect. Every command that takes a pattern (`/`, `?`,
 `:s`, `:g`, `:sort`, and pattern addresses) checks it the same way.
@@ -148,7 +148,7 @@ extend at most `[search] lookahead_mib` (default 64 MiB) past its end. {#:s-look
 Perl's, but for backslashes: as in Perl, `\` before the delimiter makes it part of the
 replacement, and `\\` is one backslash, so `:s#/#\\#g` puts a backslash in place of each `/`.
 
-| Purpose | vied (fancy-regex) | Perl |
+| Purpose | guru (fancy-regex) | Perl |
 |---------|--------------------|------|
 | Numbered group | `$1`, `${1}` | `$1`, `${1}` |
 | Numbered group followed by a letter or `_` | `${1}x` only (`$1x` means a group named `1x`) | `${1}x` or `$1x` |
@@ -208,5 +208,5 @@ Sorts the lines of `[range]`, the whole buffer by default. With `!`, in reverse 
 | `u` | keeps only the first of lines that compare equal |
 | `/{pattern}/` | what follows the match of `{pattern}`; with `r`, the match itself |
 
-Text compares byte for byte; `l` is accepted and changes nothing, as vied does not sort by
+Text compares byte for byte; `l` is accepted and changes nothing, as guru does not sort by
 locale. Lines that compare equal keep their order.

@@ -16,8 +16,8 @@ pub use crate::core::editor::{
 /// # Examples
 ///
 /// ```
-/// use vied::core::event::ClipboardSelection;
-/// use vied::ui::osc52::sequence;
+/// use guru::core::event::ClipboardSelection;
+/// use guru::ui::osc52::sequence;
 ///
 /// assert_eq!(
 ///     sequence(ClipboardSelection::Clipboard, "hi").as_deref(),

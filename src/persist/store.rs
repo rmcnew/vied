@@ -254,7 +254,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     open(dir, OFlags::RDONLY | OFlags::DIRECTORY)?.sync_all()
 }
 
-/// Removes a recovery directory and the files vied puts in it. A directory that holds other
+/// Removes a recovery directory and the files guru puts in it. A directory that holds other
 /// files is left in place.
 ///
 /// # Errors
@@ -325,7 +325,7 @@ pub fn has_snapshot(dir: &Path) -> bool {
     fs::symlink_metadata(dir.join(SNAPSHOT)).is_ok_and(|m| m.is_file())
 }
 
-/// Recovery data found on disk, for `vied -r`.
+/// Recovery data found on disk, for `guru -r`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryListing {
     /// Its directory.

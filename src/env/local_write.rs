@@ -380,7 +380,7 @@ async fn replace(
     let temp = dir.join(fitted_name(
         ".",
         &name,
-        &format!(".vied-{}.tmp", unique_suffix()),
+        &format!(".guru-{}.tmp", unique_suffix()),
     ));
     // A new file gets the usual 0666 less the umask; an existing file's mode is copied after
     // the data is written, so the temporary file starts private.
@@ -570,9 +570,9 @@ mod tests {
     #[test]
     fn fitted_names_stay_within_name_max_at_a_character_boundary() {
         let long = "é".repeat(200);
-        let name = fitted_name(".", &long, ".vied-123.4.tmp");
+        let name = fitted_name(".", &long, ".guru-123.4.tmp");
         assert!(name.len() <= NAME_MAX, "{}", name.len());
-        assert!(name.starts_with(".é") && name.ends_with(".vied-123.4.tmp"));
+        assert!(name.starts_with(".é") && name.ends_with(".guru-123.4.tmp"));
         assert_eq!(fitted_name("", "short", ".bak"), "short.bak");
     }
 
@@ -830,7 +830,7 @@ mod tests {
     fn guards_clean_up_when_the_runtime_shuts_down() -> TestResult {
         // Regression: clean-up handed to the blocking pool during shutdown could never run.
         let dir = tempfile::tempdir()?;
-        let temp = dir.path().join(".file.vied-1.1.tmp");
+        let temp = dir.path().join(".file.guru-1.1.tmp");
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .build()?;

@@ -25,7 +25,7 @@ pub enum Injections {
     None,
     /// The languages named, by name or alias.
     Only(Vec<String>),
-    /// Any language vied has a grammar for (Markdown code fences).
+    /// Any language guru has a grammar for (Markdown code fences).
     Any,
 }
 
@@ -211,7 +211,7 @@ impl fmt::Display for DetectionRule {
     }
 }
 
-/// The languages vied knows: the built-in ones, changed and extended by configuration.
+/// The languages guru knows: the built-in ones, changed and extended by configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Languages {
     /// By name.
@@ -318,7 +318,7 @@ impl Languages {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::syntax::Languages;
+    /// use guru::core::syntax::Languages;
     ///
     /// let languages = Languages::default();
     /// let detect = |path, first| languages.detect(path, first).map(|l| l.name().to_string());
@@ -416,7 +416,7 @@ impl Languages {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::syntax::{Grammar, Injections, LanguageConfig, Languages};
+    /// use guru::core::syntax::{Grammar, Injections, LanguageConfig, Languages};
     ///
     /// // A language of the user's that uses the HTML grammar changes nothing for HTML.
     /// let languages = Languages::new(&[LanguageConfig {

@@ -6,9 +6,9 @@
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-/// Runs vied with a clean environment whose home is `home`.
-fn run_vied(home: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vied"));
+/// Runs guru with a clean environment whose home is `home`.
+fn run_guru(home: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io::Result<Output> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_guru"));
     command
         .args(args)
         .env_clear()
@@ -37,7 +37,7 @@ fn assert_no_controls(text: &str) {
 #[test]
 fn argument_errors_show_control_characters_visibly() -> std::io::Result<()> {
     let home = tempfile::tempdir()?;
-    let output = run_vied(home.path(), &["--log-level", "\u{1b}[2J\u{9b}31m"], &[])?;
+    let output = run_guru(home.path(), &["--log-level", "\u{1b}[2J\u{9b}31m"], &[])?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert_no_controls(&stderr);
@@ -55,10 +55,10 @@ fn startup_errors_show_control_characters_visibly() -> std::io::Result<()> {
     std::fs::write(&blocker, "")?;
     let state = blocker.join("\u{1b}]0;pwned\u{7}");
     let state = state.to_str().unwrap_or_default();
-    let output = run_vied(home.path(), &[], &[("XDG_STATE_HOME", state)])?;
+    let output = run_guru(home.path(), &[], &[("XDG_STATE_HOME", state)])?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.starts_with("vied: "), "{stderr}");
+    assert!(stderr.starts_with("guru: "), "{stderr}");
     assert_no_controls(&stderr);
     assert!(stderr.contains("^[]0;pwned^G"), "{stderr}");
     Ok(())
@@ -69,12 +69,12 @@ fn too_many_plus_commands_are_refused_before_anything_is_created() -> std::io::R
     let home = tempfile::tempdir()?;
     let args: Vec<String> = (0..11).map(|n| format!("+{n}")).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = run_vied(home.path(), &args, &[])?;
+    let output = run_guru(home.path(), &args, &[])?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(
         stderr,
-        "vied: too many \"+command\" arguments (at most 10)\n"
+        "guru: too many \"+command\" arguments (at most 10)\n"
     );
     assert!(!home.path().join("state").exists());
     Ok(())
@@ -84,11 +84,11 @@ fn too_many_plus_commands_are_refused_before_anything_is_created() -> std::io::R
 fn help_and_version_still_go_to_standard_output() -> std::io::Result<()> {
     let home = tempfile::tempdir()?;
     for flag in ["--help", "--version"] {
-        let output = run_vied(home.path(), &[flag], &[])?;
+        let output = run_guru(home.path(), &[flag], &[])?;
         assert!(output.status.success(), "{flag}");
         assert!(output.stderr.is_empty(), "{flag}");
         assert!(
-            String::from_utf8_lossy(&output.stdout).contains("vied"),
+            String::from_utf8_lossy(&output.stdout).contains("guru"),
             "{flag}"
         );
     }

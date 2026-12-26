@@ -152,7 +152,7 @@ pub(super) enum PromptPurpose {
     FileChanged { buffer: BufferId },
     /// E325: open without recovering, recover, or delete the recovery data.
     Recovery { buffer: BufferId },
-    /// E325 while another vied edits the file: open read-only, edit anyway, or quit.
+    /// E325 while another guru edits the file: open read-only, edit anyway, or quit.
     InUse { buffer: BufferId },
     /// E493: swap a backwards range and run the command, then the rest of the line.
     BackwardsRange {
@@ -285,7 +285,7 @@ impl Editor {
     pub(super) fn locate(&self, name: &str) -> Result<Location, String> {
         self.locate_name(name).map_err(|unlocated| match unlocated {
             Unlocated::Message(message) => message,
-            Unlocated::Connect(env) => format!("vied: not connected to {env}"),
+            Unlocated::Connect(env) => format!("guru: not connected to {env}"),
         })
     }
 
@@ -294,7 +294,7 @@ impl Editor {
         match RemoteName::parse(name) {
             Ok(Some(remote)) => return self.locate_remote(&remote),
             Ok(None) => {}
-            Err(error) => return Err(Unlocated::Message(format!("vied: {error}"))),
+            Err(error) => return Err(Unlocated::Message(format!("guru: {error}"))),
         }
         let cwd = self.current_dir();
         let env = cwd.map_or(EnvId::Local, |dir| dir.env.clone());
@@ -311,12 +311,12 @@ impl Editor {
         };
         let Some(base) = base else {
             return Err(Unlocated::Message(format!(
-                "vied: cannot tell where \"{name}\" is"
+                "guru: cannot tell where \"{name}\" is"
             )));
         };
         EnvPath::new(join_lexically(base, rest.as_bytes()))
             .map(|path| Location::new(env, path))
-            .map_err(|error| Unlocated::Message(format!("vied: {error}")))
+            .map_err(|error| Unlocated::Message(format!("guru: {error}")))
     }
 
     // ---------------------------------------------------------------------------------------
@@ -324,7 +324,7 @@ impl Editor {
     // ---------------------------------------------------------------------------------------
 
     /// How a buffer's text becomes bytes, from its options (design §5.6). Returns `None`
-    /// if its 'fileencoding' names no encoding vied supports.
+    /// if its 'fileencoding' names no encoding guru supports.
     pub(super) fn save_format(
         &self,
         buffer: BufferId,
@@ -356,7 +356,7 @@ impl Editor {
             _ => buf.file().encoding,
         };
         // Vim tells a buffer with no lines (after `ggdG`), written as an empty file, from one
-        // with a single empty line, written as a line break. vied's text cannot: an empty
+        // with a single empty line, written as a line break. guru's text cannot: an empty
         // buffer is written as the file it was read from while unchanged, and as an empty file
         // once changed.
         let final_newline = if buf.text().is_empty() {
@@ -390,11 +390,11 @@ impl Editor {
     /// Writes a buffer, or some of its lines, to its file or another one.
     pub(super) fn write_buffer(&mut self, spec: &WriteSpec<'_>) {
         if self.pending_write.is_some() {
-            self.error("vied: a file is being written; try again");
+            self.error("guru: a file is being written; try again");
             return;
         }
         if self.writing() {
-            self.error("vied: a buffer is being formatted before it is written; try again");
+            self.error("guru: a buffer is being formatted before it is written; try again");
             return;
         }
         let WriteSpec {
@@ -457,12 +457,12 @@ impl Editor {
             }
             match buf.load_state() {
                 LoadState::Loading { .. } | LoadState::NotLoaded => {
-                    self.error(format!("vied: \"{name}\" is still being read"));
+                    self.error(format!("guru: \"{name}\" is still being read"));
                     return;
                 }
                 LoadState::Failed if !force => {
                     self.error(format!(
-                        "vied: \"{name}\" could not be read; add ! to overwrite it"
+                        "guru: \"{name}\" could not be read; add ! to overwrite it"
                     ));
                     return;
                 }
@@ -751,7 +751,7 @@ impl Editor {
                 .is_some_and(|b| b.revision() != revision);
             if changed {
                 self.error(format!(
-                    "vied: \"{name}\" was changed while it was written; not quitting"
+                    "guru: \"{name}\" was changed while it was written; not quitting"
                 ));
             } else {
                 self.quit(force);
@@ -789,8 +789,8 @@ fn write_failure_text(name: &str, failure: &WriteFailure) -> String {
             WriteFailure::StorageFull { detail } => {
                 format!("E514: Write error (file system full?): {detail}")
             }
-            WriteFailure::Busy => "vied: the file service is busy; try again".to_string(),
-            WriteFailure::Other { detail } => format!("vied: could not write \"{name}\": {detail}"),
+            WriteFailure::Busy => "guru: the file service is busy; try again".to_string(),
+            WriteFailure::Other { detail } => format!("guru: could not write \"{name}\": {detail}"),
         }
     }
 }
@@ -923,7 +923,7 @@ impl Editor {
                     (
                         format!(
                             "W12: Warning: File \"{name}\" has changed and the buffer was \
-                             changed in vied as well"
+                             changed in guru as well"
                         ),
                         "W12",
                     )
@@ -1442,7 +1442,7 @@ mod tests {
         assert!(!effects.iter().any(|e| matches!(e, Effect::Exit(_))));
         assert_eq!(
             message(&editor),
-            "vied: \"/test/file.txt\" was changed while it was written; not quitting"
+            "guru: \"/test/file.txt\" was changed while it was written; not quitting"
         );
         assert_eq!(text(&editor), "ne");
         assert!(modified(&editor));
@@ -1699,7 +1699,7 @@ mod tests {
             ),
             (
                 WriteFailure::Busy,
-                "vied: the file service is busy; try again",
+                "guru: the file service is busy; try again",
             ),
         ];
         let mut editor = open("one");
@@ -2321,7 +2321,7 @@ mod tests {
                 !effects.iter().any(|e| matches!(e, Effect::LoadFile { .. })),
                 "{command}"
             );
-            assert!(message(&editor).starts_with("vied: +"), "{command}");
+            assert!(message(&editor).starts_with("guru: +"), "{command}");
             assert_eq!(editor.window_ids().len(), 1, "{command}");
         }
         let mut editor = open("one");

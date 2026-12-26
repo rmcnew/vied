@@ -26,7 +26,7 @@ pub(super) struct PendingRead {
 
 impl Editor {
     /// The encoding and `++bin` of a command's `++opt` arguments, with an error message for
-    /// an encoding vied does not know.
+    /// an encoding guru does not know.
     pub(super) fn read_options_of(
         &mut self,
         call: &ExCall,
@@ -60,14 +60,14 @@ impl Editor {
     /// `:w >>` is not supported yet.
     pub(super) fn ex_write_range(&mut self, call: &ExCall, then: AfterWrite) {
         if call.command.append {
-            self.error("vied: appending with :w >> is not supported yet");
+            self.error("guru: appending with :w >> is not supported yet");
             return;
         }
         if call.command.filter {
             if then == AfterWrite::Nothing {
                 self.ex_write_command(call);
             } else {
-                self.error("vied: a shell command cannot follow :wq or :x");
+                self.error("guru: a shell command cannot follow :wq or :x");
             }
             return;
         }
@@ -120,7 +120,7 @@ impl Editor {
     /// `:wa[ll]`, `:wqa[ll]`, and `:xa[ll]`.
     pub(super) fn ex_write_all(&mut self, call: &ExCall, quit: bool) {
         // E141: a changed buffer without a name cannot be written. As in Vim's do_wqall(),
-        // the buffers with a name are written all the same, and vied does not quit. The
+        // the buffers with a name are written all the same, and guru does not quit. The
         // buffer named is the first in the buffer list, by its number (finding L-1): the
         // order of the buffer map is not that of the list.
         let unnamed = self
@@ -320,14 +320,14 @@ impl Editor {
             "edit" => self.config_edit(call.command.bang),
             "reload" => self.config_reload(),
             "" => self.ex_error(&ExError::ArgumentRequired),
-            other => self.error(format!("vied: unknown :Config subcommand: {other}")),
+            other => self.error(format!("guru: unknown :Config subcommand: {other}")),
         }
     }
 
     /// `:Config edit`: edits the configuration file.
     pub(super) fn config_edit(&mut self, force: bool) {
         let Some(path) = self.config_file.clone() else {
-            self.error("vied: the configuration file is not known");
+            self.error("guru: the configuration file is not known");
             return;
         };
         let name = String::from_utf8_lossy(path.as_bytes()).into_owned();

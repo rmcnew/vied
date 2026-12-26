@@ -7,7 +7,7 @@
 //! replacement uses the syntax of fancy-regex's default `Expander`, passed on as typed but for
 //! `\\`, which is one `\` as in Perl (AGENTS.md §10.1):
 //!
-//! | Purpose | vied (fancy-regex) | Perl |
+//! | Purpose | guru (fancy-regex) | Perl |
 //! |---------|--------------------|------|
 //! | Numbered group | `$1`, `${1}` | `$1`, `${1}` |
 //! | Numbered group followed by a letter or `_` | `${1}x` only (`$1x` means a group named `1x`) | `${1}x` or `$1x` |
@@ -627,10 +627,10 @@ impl Editor {
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
-    /// use vied::core::event::{Event, TerminalEvent};
-    /// use vied::core::keymap::{NotationContext, parse_keys};
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
+    /// use guru::core::event::{Event, TerminalEvent};
+    /// use guru::core::keymap::{NotationContext, parse_keys};
     ///
     /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// for key in parse_keys("ione<Esc>:s/o/0/c<CR>", NotationContext::default())? {

@@ -86,7 +86,7 @@ index_type!(
     /// # Examples
     ///
     /// ```
-    /// use vied::core::text::ByteIdx;
+    /// use guru::core::text::ByteIdx;
     ///
     /// let idx = ByteIdx::new(4);
     /// assert_eq!(idx.checked_add(2), Some(ByteIdx::new(6)));
@@ -120,7 +120,7 @@ index_type!(
 /// # Examples
 ///
 /// ```
-/// use vied::core::text::{ByteCol, LineIdx, Position};
+/// use guru::core::text::{ByteCol, LineIdx, Position};
 ///
 /// let pos = Position::new(LineIdx::new(2), ByteCol::new(5));
 /// assert_eq!(pos.line.get(), 2);

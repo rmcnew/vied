@@ -1,8 +1,8 @@
 //! The askpass helper and its server (design Q1, G23, plan M7.2).
 //!
-//! When `ssh` needs a password, a passphrase, or a confirmation while vied connects, it runs
-//! the program named by `SSH_ASKPASS`, which is vied itself: started with `VIED_ASKPASS_SOCKET`
-//! and `VIED_ASKPASS_TOKEN` set, the binary runs [`helper`] instead of the editor. The helper
+//! When `ssh` needs a password, a passphrase, or a confirmation while guru connects, it runs
+//! the program named by `SSH_ASKPASS`, which is guru itself: started with `GURU_ASKPASS_SOCKET`
+//! and `GURU_ASKPASS_TOKEN` set, the binary runs [`helper`] instead of the editor. The helper
 //! sends the prompt to the editor over a Unix socket and prints the answer for `ssh`.
 //!
 //! - The socket is in a private directory (mode 0700) and accepts only connections from
@@ -35,10 +35,10 @@ use crate::core::remote::{AskpassKind, AskpassPrompt, RemoteEvent, Secret};
 use crate::env::{Askpass, AskpassTicket};
 
 /// The variable that names the server's socket for the helper.
-pub const SOCKET_VAR: &str = "VIED_ASKPASS_SOCKET";
+pub const SOCKET_VAR: &str = "GURU_ASKPASS_SOCKET";
 
 /// The variable that carries the connection's token for the helper.
-pub const TOKEN_VAR: &str = "VIED_ASKPASS_TOKEN";
+pub const TOKEN_VAR: &str = "GURU_ASKPASS_TOKEN";
 
 /// The longest request the server reads: a prompt is a line or two.
 const REQUEST_LIMIT: u64 = 16 * 1024;
@@ -131,7 +131,7 @@ pub struct AskpassServer {
 
 impl AskpassServer {
     /// Listens on `socket`, which must be in a private directory, and runs the helper as
-    /// `program` (vied's own binary). Prompts go to `events`; the server stops with `cancel`.
+    /// `program` (guru's own binary). Prompts go to `events`; the server stops with `cancel`.
     ///
     /// # Errors
     ///
@@ -148,7 +148,7 @@ impl AskpassServer {
                 socket.display()
             )));
         }
-        // A socket left by a vied that crashed with the same process id.
+        // A socket left by a guru that crashed with the same process id.
         match std::fs::symlink_metadata(&socket) {
             Ok(meta) if std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()) => {
                 std::fs::remove_file(&socket)?;
@@ -182,7 +182,7 @@ impl AskpassServer {
         }
     }
 
-    /// The socket's path, removed when vied exits.
+    /// The socket's path, removed when guru exits.
     #[must_use]
     pub fn socket(&self) -> &Path {
         &self.inner.socket
@@ -364,7 +364,7 @@ pub fn helper(socket: &Path, token: &str, prompt: &str, kind: Option<&str>) -> E
         }
         Ok(None) => ExitCode::FAILURE,
         Err(error) => {
-            let message = format!("vied askpass: {error}");
+            let message = format!("guru askpass: {error}");
             eprintln!("{}", crate::ui::sanitize_lines(&message));
             ExitCode::FAILURE
         }
@@ -415,7 +415,7 @@ mod tests {
         let (tx, events) = mpsc::channel(8);
         let cancel = CancellationToken::new();
         let (server, _task) =
-            AskpassServer::start(socket, PathBuf::from("/bin/vied"), tx, cancel.clone())
+            AskpassServer::start(socket, PathBuf::from("/bin/guru"), tx, cancel.clone())
                 .expect("starts");
         Fixture {
             server,

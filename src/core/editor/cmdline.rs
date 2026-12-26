@@ -77,7 +77,7 @@ impl Editor {
         let buffer = self.window.buffer();
         let hidden = self.flag_option(OptionId::Hidden);
         // The file tree is a panel, not a window to keep: quitting the last other window of
-        // a tab page closes the tab page, or quits vied, as if the tree were not there.
+        // a tab page closes the tab page, or quits guru, as if the tree were not there.
         let trees_alone = self.window_total() > 1 && self.only_trees_besides_current();
         if trees_alone && self.tab_count() > 1 && (force || hidden || !self.needs_hiding(buffer)) {
             self.close_tree_windows_here();

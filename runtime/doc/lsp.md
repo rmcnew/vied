@@ -1,8 +1,8 @@
 # Language servers {#lsp} {#lsp.md} {#language-server}
 
-vied is a client of the Language Server Protocol (3.17). A language server is a program that
+guru is a client of the Language Server Protocol (3.17). A language server is a program that
 knows a language: it reports problems in a file, answers what a name means and where it is
-defined, completes code, renames, and formats. vied starts the servers of a file's language
+defined, completes code, renames, and formats. guru starts the servers of a file's language
 when the file is opened in a trusted project ([project-trust](#)), and talks to them in the
 background, so typing never waits for a server.
 
@@ -10,7 +10,7 @@ background, so typing never waits for a server.
 
 Each language uses the servers named by `language_servers` in its `[languages.<name>]` table,
 in order. These are built in; a server whose program is not installed is left out quietly
-(`:Lsp info` says so), and vied installs nothing:
+(`:Lsp info` says so), and guru installs nothing:
 
 | Server | Command | Languages | Root markers |
 |--------|---------|-----------|--------------|
@@ -50,7 +50,7 @@ check = { command = "clippy" }
 | `initialization_options` {#config-language_servers.initialization_options} | What `initializationOptions` sends |
 | `settings` {#config-language_servers.settings} | Its settings: sent as written with `workspace/didChangeConfiguration`, and the part a `workspace/configuration` request names (a section named after the server, when the settings do not have one, is the settings themselves) |
 | `root_markers` {#config-language_servers.root_markers} | File names that mark a project's root, nearest first |
-| `message_limit_mib` {#config-language_servers.message_limit_mib} | The longest message vied reads from it, from 1 to 1024 (default 64); a longer one ends the connection |
+| `message_limit_mib` {#config-language_servers.message_limit_mib} | The longest message guru reads from it, from 1 to 1024 (default 64); a longer one ends the connection |
 | `request_timeout_ms` {#config-language_servers.request_timeout_ms} | How long a request waits for its answer (default 10000) |
 
 `format_on_save` in `[languages.<name>]` formats a buffer with its server before `:w` writes
@@ -59,14 +59,14 @@ it ([lsp-format](#)).
 ## Project trust {#project-trust} {#:Trust} {#trust}
 
 A language server can run a project's code when it starts (rust-analyzer runs build scripts
-and procedural macros), and a project's configuration can set commands, so vied asks once per
+and procedural macros), and a project's configuration can set commands, so guru asks once per
 project before either is used:
 
     Trust the project /home/me/src/app?
     Language servers that can run the project's code would start: rust-analyzer (rust-analyzer).
     [N]ot now, (T)rust, (D)on't trust:
 
-"Not now", the default, keeps the project untrusted until vied exits. "Trust" and "Don't
+"Not now", the default, keeps the project untrusted until guru exits. "Trust" and "Don't
 trust" are kept in the state file and cover the project's root and everything under it. An
 untrusted project gets editing, highlighting, and search, but no language servers, no Git
 features (see [git-trust](#)), and no project configuration.
@@ -91,19 +91,19 @@ Lists the decisions kept.
 #### `:Trust revoke [dir]` {#:Trust-revoke}
 
 Takes back the decision about a project: its servers, and those of the projects inside it,
-stop, its configuration no longer applies, and vied asks again. A project covered by the
+stop, its configuration no longer applies, and guru asks again. A project covered by the
 decision about a directory above it has no decision of its own to take back; the message names
 the directory, whose decision `:Trust revoke` takes back.
 
-### Project configuration {#project-config} {#.vied/config.toml}
+### Project configuration {#project-config} {#.guru/config.toml}
 
-`.vied/config.toml` in a project applies over the user configuration once the project is
-trusted. vied looks for it from the working directory upwards when it starts, and no language
+`.guru/config.toml` in a project applies over the user configuration once the project is
+trusted. guru looks for it from the working directory upwards when it starts, and no language
 server starts before it is read. The trust question lists every command it sets:
 `makeprg`, `grepprg`, `equalprg`, `formatprg`, and `keywordprg`, the programs of `[grep]` and
 `[make]`, the language servers it configures or names, and every mapping, since a mapping can
 run any command (`:!`, or `:set` of an option that names a program); approving the file
-approves them. The file's hash is kept with the decision: when the file changes, vied ignores
+approves them. The file's hash is kept with the decision: when the file changes, guru ignores
 it, with a message, until `:Trust` approves it again. When an approved configuration changes a
 language server's settings, the server restarts with them; one no longer given to a language
 stops.
@@ -188,7 +188,7 @@ step, and the files are left modified for `:wa` to write.
 command, or both.
 
 An edit from a server may change only files of its project: one that touches a file outside
-the project root (also through a symbolic link), in `.git/`, `.vied/`, or `.devcontainer/`, or
+the project root (also through a symbolic link), in `.git/`, `.guru/`, or `.devcontainer/`, or
 that creates, renames, or deletes files, is refused as a whole, with a message.
 
 ## Formatting {#lsp-format}
@@ -217,7 +217,7 @@ Stops the current buffer's servers, or those named, and starts them again.
 
 #### `:Lsp stop [name ...]` {#:Lsp-stop}
 
-Stops the current buffer's servers, or those named: vied sends `shutdown` and `exit`, and kills
+Stops the current buffer's servers, or those named: guru sends `shutdown` and `exit`, and kills
 a server that has not exited after two seconds.
 
 #### `:Lsp log [name]` {#:Lsp-log}
@@ -225,6 +225,6 @@ a server that has not exited after two seconds.
 Shows what the server wrote to its standard error (the last 256 KiB) and its log messages.
 
 A server that exits unasked starts again after 1, 2, 4, 8, then 16 seconds; after five crashes
-in three minutes vied stops trying until `:Lsp restart`. A request that gets no answer within
+in three minutes guru stops trying until `:Lsp restart`. A request that gets no answer within
 the server's timeout fails with a message. The status line shows what a server reports it is
 doing (`$/progress`).

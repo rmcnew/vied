@@ -67,10 +67,10 @@ pub trait Screen {
         job: &'a ShellJob,
     ) -> BoxFuture<'a, Result<ShellOutcome, String>> {
         let _ = job;
-        Box::pin(async { Err("vied: there is no terminal to hand to a command".to_string()) })
+        Box::pin(async { Err("guru: there is no terminal to hand to a command".to_string()) })
     }
 
-    /// Hands the terminal back to the shell that started vied and stops the process until it
+    /// Hands the terminal back to the shell that started guru and stops the process until it
     /// is continued (`CTRL-Z`); then takes the terminal back. A screen that is not a terminal
     /// does nothing.
     fn suspend(&mut self) -> BoxFuture<'_, ()> {
@@ -220,7 +220,7 @@ struct Outlet<'a> {
 
 /// Carries out one effect: the dispatcher's, except for handing the terminal over, which the
 /// loop waits for. Returns the exit status for [`Effect::Exit`], or for a signal that ended
-/// vied while a command had the terminal.
+/// guru while a command had the terminal.
 async fn carry_out(
     effect: Effect,
     screen: &mut impl Screen,
@@ -228,9 +228,9 @@ async fn carry_out(
 ) -> Option<ExitStatus> {
     match effect {
         Effect::RunShell(job) if matches!(job.mode, ShellMode::Terminal { .. }) => {
-            // SIGTERM and SIGHUP end vied while a command has the terminal, as they do
+            // SIGTERM and SIGHUP end guru while a command has the terminal, as they do
             // otherwise. Dropping the handoff kills the command; the terminal is restored as
-            // vied exits, and nothing is drawn before.
+            // guru exits, and nothing is drawn before.
             let result = tokio::select! {
                 result = screen.run_in_terminal(&job) => result,
                 Some(reason) = out.signals.recv() => return Some(shut_down(reason, out)),
@@ -551,7 +551,7 @@ mod tests {
                 ),
             )
             .await
-            .expect("vied ends although the command still has the terminal");
+            .expect("guru ends although the command still has the terminal");
             assert_eq!(status, ExitStatus::FAILURE);
             assert_eq!(screen.handed_over, 1);
             // Nothing is drawn over the command's output.

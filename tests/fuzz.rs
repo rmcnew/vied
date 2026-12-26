@@ -1,4 +1,4 @@
-//! Fuzz targets (plan M9.5, design §23): every parser of input from outside vied, fed with
+//! Fuzz targets (plan M9.5, design §23): every parser of input from outside guru, fed with
 //! arbitrary bytes and with valid inputs damaged at random. None may panic, hang, or accept
 //! what its checks promise to reject.
 //!
@@ -13,26 +13,26 @@
 //! (search patterns), key notation (mappings and the configuration), the file decoders (file
 //! contents), Git's porcelain output, error formats (`:grep` and `:make` output), undo files,
 //! recovery journals and snapshots, the state file, JSON-RPC messages (language servers and
-//! agents), and the configuration file (a trusted project's `.vied/config.toml`).
+//! agents), and the configuration file (a trusted project's `.guru/config.toml`).
 
 use std::time::Duration;
 
 use proptest::prelude::*;
 use proptest::sample::Index;
 
-use vied::core::buffer::Encoding;
-use vied::core::event::JournalRecord;
-use vied::core::git::{conflict_marker, parse_blame, parse_status};
-use vied::core::keymap::{NotationContext, format_keys, parse_keys, parse_map_keys};
-use vied::core::location::{EnvPath, Location};
-use vied::core::quickfix::format::{ErrorFormat, OutputParser, builtin_names};
-use vied::core::search::{CaseRule, Pattern, validate};
-use vied::core::state::SavedState;
-use vied::core::text::{ByteIdx, Edit, Position, Text, Transaction};
-use vied::core::undo::{UndoSeq, UndoTree};
-use vied::files::{DecodeOptions, Decoder};
-use vied::persist::format::{decode_record, encode_record, read_snapshot, replay};
-use vied::persist::undo::{decode as decode_undo, encode as encode_undo};
+use guru::core::buffer::Encoding;
+use guru::core::event::JournalRecord;
+use guru::core::git::{conflict_marker, parse_blame, parse_status};
+use guru::core::keymap::{NotationContext, format_keys, parse_keys, parse_map_keys};
+use guru::core::location::{EnvPath, Location};
+use guru::core::quickfix::format::{ErrorFormat, OutputParser, builtin_names};
+use guru::core::search::{CaseRule, Pattern, validate};
+use guru::core::state::SavedState;
+use guru::core::text::{ByteIdx, Edit, Position, Text, Transaction};
+use guru::core::undo::{UndoSeq, UndoTree};
+use guru::files::{DecodeOptions, Decoder};
+use guru::persist::format::{decode_record, encode_record, read_snapshot, replay};
+use guru::persist::undo::{decode as decode_undo, encode as encode_undo};
 
 /// Tokens that damage structured input in interesting ways: delimiters, quotes, escapes, the
 /// largest numbers, negative and fractional numbers, and multi-byte and invalid UTF-8.
@@ -183,7 +183,7 @@ fn undo_seed() -> Result<(Vec<u8>, Text), Box<dyn std::error::Error>> {
         let applied = text.apply(&transaction)?;
         tree.record(&applied, Position::default(), Duration::from_secs(2));
         tree.commit(1000);
-        Ok::<(), vied::core::text::TextError>(())
+        Ok::<(), guru::core::text::TextError>(())
     };
     change(&mut text, &mut tree, 0, 3, "ONE")?;
     change(&mut text, &mut tree, 4, 4, "and ")?;
@@ -228,8 +228,8 @@ fn the_seeds_are_valid() -> Result<(), Box<dyn std::error::Error>> {
     parse_status(PORCELAIN)?;
     parse_blame(BLAME)?;
     serde_json::from_slice::<SavedState>(STATE)?;
-    vied::lsp::jsonrpc::Message::parse(RPC)?;
-    let (_, errors) = vied::config::parse(std::str::from_utf8(CONFIG)?, "config.toml");
+    guru::lsp::jsonrpc::Message::parse(RPC)?;
+    let (_, errors) = guru::config::parse(std::str::from_utf8(CONFIG)?, "config.toml");
     assert_eq!(errors, []);
     Ok(())
 }
@@ -252,9 +252,9 @@ proptest! {
     /// Command lines: the parser, completion, and file-name arguments.
     #[test]
     fn fuzz_ex_parser(line in text_of(":%,;.$+-/?'<>|!\"\\#&*=0123456789 abcdeghiklmnpqrstuvwxyGS\t", 40)) {
-        let _ = vied::core::ex::parse_command(&line);
-        let _ = vied::core::ex::completion_context(&line);
-        let _ = vied::core::ex::file_name(&line);
+        let _ = guru::core::ex::parse_command(&line);
+        let _ = guru::core::ex::completion_context(&line);
+        let _ = guru::core::ex::file_name(&line);
     }
 
     /// Search patterns: a pattern that compiles was accepted by validation, and searching
@@ -409,7 +409,7 @@ proptest! {
         let mut state = SavedState::default();
         state.merge(&read, 100);
         prop_assert!(state.command_history.len() <= 100);
-        prop_assert!(state.files.len() <= vied::core::state::FILES_LIMIT);
+        prop_assert!(state.files.len() <= guru::core::state::FILES_LIMIT);
         prop_assert!(state.registers.iter().all(|r| r.is_valid()));
         let mut again = state.clone();
         again.merge(&read, 100);
@@ -419,13 +419,13 @@ proptest! {
     /// JSON-RPC messages from language servers and agents.
     #[test]
     fn fuzz_jsonrpc_messages(body in prop_oneof![bytes(100), damaged(RPC.to_vec(), 10)]) {
-        let _ = vied::lsp::jsonrpc::Message::parse(&body);
+        let _ = guru::lsp::jsonrpc::Message::parse(&body);
     }
 
     /// The configuration file, which a trusted project can also supply.
     #[test]
     fn fuzz_configuration(file in damaged(CONFIG.to_vec(), 10)) {
         let text = String::from_utf8_lossy(&file);
-        let _ = vied::config::parse(&text, "config.toml");
+        let _ = guru::config::parse(&text, "config.toml");
     }
 }

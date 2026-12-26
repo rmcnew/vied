@@ -133,10 +133,10 @@ pub enum LayoutError {
     #[error("E36: Not enough room")]
     NoRoom,
     /// The window is not in this layout.
-    #[error("vied: window {0} is not in this tab page")]
+    #[error("guru: window {0} is not in this tab page")]
     UnknownWindow(WindowId),
     /// The window is already in this layout.
-    #[error("vied: window {0} is already in this tab page")]
+    #[error("guru: window {0} is already in this tab page")]
     DuplicateWindow(WindowId),
     /// The last window cannot be closed this way (Vim's E444).
     #[error("E444: Cannot close last window")]
@@ -840,7 +840,7 @@ pub struct Removed {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::layout::{
+/// use guru::core::layout::{
 ///     Direction, Layout, SizeOptions, SplitRequest, StatusLines, WindowId,
 /// };
 ///

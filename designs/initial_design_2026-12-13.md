@@ -1,10 +1,10 @@
-# vied: Initial Design
+# guru: Initial Design
 
 | | |
 |---|---|
 | **Status** | Draft, revised after design review |
 | **Date** | 2026-12-13; revised 2026-12-14, 2026-12-16 (see [Appendix D](#appendix-d-revision-history)) |
-| **Covers** | Version 1.0 of the `vied` editor |
+| **Covers** | Version 1.0 of the `guru` editor |
 | **Related documents** | [AGENTS.md](../AGENTS.md), [rust-instructions.md](../rust-instructions.md) |
 
 ---
@@ -38,7 +38,7 @@
 25. [Roadmap](#25-roadmap)
 26. [Risks](#26-risks)
 27. [Open Questions](#27-open-questions)
-28. [Appendix A: Default Key Bindings for vied Features](#appendix-a-default-key-bindings-for-vied-features)
+28. [Appendix A: Default Key Bindings for guru Features](#appendix-a-default-key-bindings-for-guru-features)
 29. [Appendix B: Example Configuration](#appendix-b-example-configuration)
 30. [Appendix C: References](#appendix-c-references)
 31. [Appendix D: Revision History](#appendix-d-revision-history)
@@ -50,7 +50,7 @@
 ### 1.1 Purpose of this document
 
 This document turns the project overview in [AGENTS.md](../AGENTS.md) into a concrete design for
-version 1.0 of `vied`. It records the decisions made so far, defines the architecture,
+version 1.0 of `guru`. It records the decisions made so far, defines the architecture,
 subsystems, data models, and interfaces, and lays out a delivery plan.
 
 It is the reference for implementation work. Where the implementation needs to diverge, update
@@ -61,7 +61,7 @@ described here; code sketches in this document are illustrative and follow those
 
 ### 1.2 Product summary
 
-`vied` is a terminal text editor for Linux and macOS, written in async Rust. It offers a
+`guru` is a terminal text editor for Linux and macOS, written in async Rust. It offers a
 Vim-compatible editing experience (modes, operator/motion grammar, registers, macros, ex
 commands, windows and tab pages, diff mode) and builds in the tooling that Vim users usually
 assemble from plugins:
@@ -73,7 +73,7 @@ assemble from plugins:
 - an AI agent pane that hosts agents such as Google Antigravity and Anthropic's Claude through
   the Agent Client Protocol (ACP).
 
-`vied` deliberately differs from Vim where Vim's design is a shortcoming: regular expressions
+`guru` deliberately differs from Vim where Vim's design is a shortcoming: regular expressions
 use Perl syntax, configuration is a TOML file rather than Vimscript, and safety features
 (atomic saves, crash recovery, strict host-key checking, confirmation of agent actions) are on
 by default.
@@ -108,7 +108,7 @@ by default.
 - Remote editing over SSH; devcontainer attach and start.
 - AI agent pane as an ACP client.
 - Crash recovery with an edit journal, atomic saves, external-change detection.
-- Byte-exact editing of binary files with the `binary` option (`vied -b`).
+- Byte-exact editing of binary files with the `binary` option (`guru -b`).
 
 **Deferred beyond 1.0**
 
@@ -171,12 +171,12 @@ document; they stand unless changed during review. Items still needing a decisio
 | D11 | Plugins | None in 1.0; internal seams kept | Decided |
 | D12 | SSH transport | System OpenSSH through the `openssh` crate, file I/O over SFTP | Decided |
 | D13 | Devcontainers | Attach to running containers; start them with the `devcontainer` CLI | Decided |
-| D14 | AI agents | ACP client only; agents supply models, auth, and tools; the protocol's types from `agent-client-protocol-schema`, carried by vied's own JSON-RPC transport with limits on every message | Decided (transport: M8) |
+| D14 | AI agents | ACP client only; agents supply models, auth, and tools; the protocol's types from `agent-client-protocol-schema`, carried by guru's own JSON-RPC transport with limits on every message | Decided (transport: M8) |
 | D15 | Git scope | Status, change signs, hunks, current-line blame | Decided |
 | D16 | File browser | Tree sidebar plus fuzzy finder | Decided |
 | D17 | Extra Vim features in 1.0 | Quickfix/`:grep`/`:make`; persistent state | Decided |
 | D18 | Git access | Run the `git` CLI inside the buffer's environment, in trusted projects only | Decided (M6) |
-| D19 | LSP transport | `lsp-types` with vied's own JSON-RPC transport (`crate::lsp`), limits on every message; UTF-8 position encoding preferred | Decided (M5) |
+| D19 | LSP transport | `lsp-types` with guru's own JSON-RPC transport (`crate::lsp`), limits on every message; UTF-8 position encoding preferred | Decided (M5) |
 | D20 | Grammars | Compiled into the binary, selected by Cargo features | Decided (M3) |
 | D21 | Fuzzy matching | `nucleo` | Decided (M3) |
 | D22 | Diff algorithm | `imara-diff` (histogram by default, a deviation from Vim's `myers`) | Decided (M6) |
@@ -185,7 +185,7 @@ document; they stand unless changed during review. Items still needing a decisio
 | D25 | Agent edits | Applied to the buffer and saved to disk once permitted; rejecting a turn restores buffer and disk from the pre-turn snapshot | Decided |
 | D26 | Crash recovery | Per-buffer snapshot plus append-only edit journal, outside the edited file's directory | Decided |
 | D27 | Option defaults | Vim semantics with modernized defaults (as Neovim chose), including `mouse=nvi` | Proposed (`mouse=nvi` decided) |
-| D28 | vied-specific commands | Capitalized ex commands with subcommands (`:Lsp restart`, `:Git blame`) | Proposed |
+| D28 | guru-specific commands | Capitalized ex commands with subcommands (`:Lsp restart`, `:Git blame`) | Proposed |
 | D29 | Project trust | One trust decision per project root gates language servers and project config; config approval is tied to the file's content hash | Decided |
 | D30 | `:make` error formats | Regex patterns with named groups instead of Vim's `errorformat`, with optional continuation patterns for messages on several lines | Decided (M4) |
 | D31 | Crate layout | One library crate plus a thin binary, per `AGENTS.md` §3 | Decided (M3, Q9) |
@@ -277,14 +277,14 @@ during M1 to M3 ([§25](#25-roadmap)).
 ```mermaid
 flowchart LR
     user([User]) <--> term[Terminal emulator]
-    term <--> vied[vied process]
-    vied <--> lfs[(Local file system)]
-    vied <-->|ssh mux + SFTP| ssh[SSH hosts]
-    vied <-->|podman or docker exec| ctr[Containers]
-    vied <-->|devcontainer CLI| dcli[devcontainer up]
-    vied <-->|JSON-RPC over stdio| lsp[Language servers]
-    vied <-->|CLI| git[git]
-    vied <-->|ACP over stdio| agents["ACP agents (agy acp, claude-agent-acp)"]
+    term <--> guru[guru process]
+    guru <--> lfs[(Local file system)]
+    guru <-->|ssh mux + SFTP| ssh[SSH hosts]
+    guru <-->|podman or docker exec| ctr[Containers]
+    guru <-->|devcontainer CLI| dcli[devcontainer up]
+    guru <-->|JSON-RPC over stdio| lsp[Language servers]
+    guru <-->|CLI| git[git]
+    guru <-->|ACP over stdio| agents["ACP agents (agy acp, claude-agent-acp)"]
     agents <--> providers[(Model providers)]
 ```
 
@@ -385,7 +385,7 @@ The loop:
 **Terminal input task.** A dedicated task owns crossterm's `EventStream` and forwards
 terminal events to the loop. When it reads `<C-c>`, it also sets a shared interrupt flag
 immediately, so a long-running command can stop before the loop sees the event
-([§4.8](#48-long-running-commands-and-interrupts)). Before vied hands the terminal to another
+([§4.8](#48-long-running-commands-and-interrupts)). Before guru hands the terminal to another
 program, the loop stops this task ([§8.5](#85-terminal-features)).
 
 ```mermaid
@@ -454,13 +454,13 @@ sequenceDiagram
 
 **Startup**
 
-1. Parse command-line arguments with `clap` (`vied [options] [files...]`, `-d` diff mode,
+1. Parse command-line arguments with `clap` (`guru [options] [files...]`, `-d` diff mode,
    `-R` read-only, `-o`/`-O`/`-p` splits/tabs, `+{N}` and `+/{pattern}`, `-r` recovery list,
    `--clean` to skip configuration).
 2. Initialize logging ([§19](#19-logging-and-diagnostics)).
-3. Load configuration. Errors do not abort startup: vied starts with defaults for the invalid
+3. Load configuration. Errors do not abort startup: guru starts with defaults for the invalid
    parts and shows the errors after the first frame.
-4. Install vied's panic hook, which writes final recovery snapshots from the recovery
+4. Install guru's panic hook, which writes final recovery snapshots from the recovery
    registry ([§5.7](#57-crash-recovery)) and a crash log, then call `ratatui::try_init()`,
    which adds its own hook that restores the terminal (`AGENTS.md` §8.4).
 5. Start services lazily: open the requested files, draw the first frame, then start Git
@@ -469,9 +469,9 @@ sequenceDiagram
 **Shutdown**
 
 - `:q` refuses to quit with unsaved changes (Vim's E37/E162); `:q!` and `:qa!` discard them.
-- On exit, vied sends LSP `shutdown`/`exit` (bounded wait), stops agent processes, flushes
+- On exit, guru sends LSP `shutdown`/`exit` (bounded wait), stops agent processes, flushes
   persistent state, removes the recovery data of saved buffers, and restores the terminal.
-- On SIGTERM or SIGHUP, vied flushes the edit journals and writes recovery snapshots for all
+- On SIGTERM or SIGHUP, guru flushes the edit journals and writes recovery snapshots for all
   modified buffers before exiting (Vim preserves swap files on SIGHUP). The signal task does
   this from the recovery registry if the event loop is busy.
 - `<C-z>` suspends: hand the terminal over as in [§8.5](#85-terminal-features), stop the
@@ -671,7 +671,7 @@ contract violation (`AGENTS.md` §7.1).
 
 ### 5.4 Undo tree
 
-`vied` implements Vim's undo tree:
+`guru` implements Vim's undo tree:
 
 - Nodes hold a transaction, its inverse, cursor positions, a sequence number, and a timestamp.
 - `u` and `<C-r>` move along the current branch; `g-` and `g+` move chronologically across
@@ -691,7 +691,7 @@ Vim's default), except for files on the persistence skip list ([§18](#18-persis
 which may hold secrets. Undo files start with a magic number and a format version, so the
 format can change later without losing users' history.
 
-As built (M9.1): an undo file is `VIEDUNDO`, a four-byte big-endian format version (1), then
+As built (M9.1): an undo file is `GURUUNDO`, a four-byte big-endian format version (1), then
 JSON holding the location, the hash, and the tree (Q5). It is written by the persistence
 writer after each successful write that the buffer did not change meanwhile, and only for a
 tree with no pending group and no unrecorded changes; a tree with nothing to undo removes the
@@ -699,7 +699,7 @@ file. It is asked for when the file is first read and is used only if the buffer
 unchanged when it arrives. Before use, the tree is checked against the text read: links,
 reachability from the origin, and every state's transactions replayed (`UndoTree::validate`).
 A file whose hash does not match, or that is damaged, is removed with a message
-(`:help undo-persistence`); a file of a later version is left for the newer vied. Undo files
+(`:help undo-persistence`); a file of a later version is left for the newer guru. Undo files
 are 0600 in a 0700 directory, larger than 256 MiB are not written, and `--clean` neither reads
 nor writes them. Node times are wall-clock time (the session's start time plus the editor's
 clock), so `:earlier 10m` and the undo messages' ages hold across sessions.
@@ -744,10 +744,10 @@ no line break in memory is ever `\r\n`, regular expressions always use `crlf(fal
 ([§7.4](#74-search)). `endofline` records whether the file ended with a newline;
 `fixendofline` (default on, as in Vim) adds one on write.
 
-**Binary files** (D33). The buffer-local `binary` option (`vied -b`, `:set binary`) makes
+**Binary files** (D33). The buffer-local `binary` option (`guru -b`, `:set binary`) makes
 editing byte-exact, as in Vim: the file is read as ISO-8859-1, line-ending detection is skipped
 (`fileformat=unix`), and `fixendofline`, `expandtab`, and `textwidth` are turned off. Unlike
-Vim, vied also sets `binary` automatically when the first 8 KiB of a file contain a NUL byte,
+Vim, guru also sets `binary` automatically when the first 8 KiB of a file contain a NUL byte,
 and says so in a message, so saving such a file never adds a newline. The hex editing mode
 listed in `AGENTS.md` §2.3 builds on this option in a 1.x release.
 
@@ -795,16 +795,16 @@ and a BLAKE3 content hash for files under a size limit) with the file on disk:
 
 ### 5.7 Crash recovery
 
-`vied` keeps recovery data for every modified buffer that has a file name (D26): a snapshot plus
+`guru` keeps recovery data for every modified buffer that has a file name (D26): a snapshot plus
 an append-only journal of the edits made since the snapshot. The data is written from the
 buffer's first change, not when the file is opened.
 
-- **Where:** `$XDG_STATE_HOME/vied/recovery/<id>/`, where `<id>` is the BLAKE3 hash of the
+- **Where:** `$XDG_STATE_HOME/guru/recovery/<id>/`, where `<id>` is the BLAKE3 hash of the
   location (D37), with mode 0700 for directories and 0600 for files, also for remote buffers
   (which are recovered locally). Files are opened without following symbolic links. Vim puts
-  swap files next to the edited file; vied keeps repositories and remote hosts clean instead.
+  swap files next to the edited file; guru keeps repositories and remote hosts clean instead.
   Paths on the persistence skip list ([§18](#18-persistent-state)) keep their recovery data in
-  `$XDG_RUNTIME_DIR/vied/recovery/` instead, which is private to the user and cleared on
+  `$XDG_RUNTIME_DIR/guru/recovery/` instead, which is private to the user and cleared on
   reboot, so secrets edited in `/tmp` or `/dev/shm` never reach persistent storage. The file
   service checks each file it reads or writes against the skip list (as given and in canonical
   form) and tells the core before the result, so the core knows before any of the file's text
@@ -847,16 +847,16 @@ buffer's first change, not when the file is opened.
   buffer when `hidden` is off), and on a normal quit. Data left by another session stays until
   the buffer's first change replaces it or the user deletes it.
 - **On open:** if recovery data exists for the location:
-  - and another instance holds its lock, vied reports that the file is being edited by another
-    `vied` instance (E325) and offers: open read-only, edit anyway, or quit;
-  - otherwise vied takes the lock, replays the journal onto the snapshot, stopping at the first
+  - and another instance holds its lock, guru reports that the file is being edited by another
+    `guru` instance (E325) and offers: open read-only, edit anyway, or quit;
+  - otherwise guru takes the lock, replays the journal onto the snapshot, stopping at the first
     record that is torn, fails its checksum, is out of sequence, or does not fit the text, and
     offers: open without recovering (the default), recover (one undo step), or delete the
     recovery data. The question states whether the replay was complete or how many records and
     bytes were lost, and warns when the file on disk no longer matches the snapshot's
     fingerprint. A fourth choice, "Show differences", opens the recovered text in a read-only
     `DiffBase` buffer beside the file, in diff mode, and keeps the data as the first does.
-- `vied -r` lists recovery data; `vied -r {file}` and `:recover` restore it without asking
+- `guru -r` lists recovery data; `guru -r {file}` and `:recover` restore it without asking
   (`:help :recover`).
 
 ---
@@ -917,7 +917,7 @@ flowchart LR
 ```
 
 - **Decoding.** crossterm key events become `KeyInput` values in Vim key notation
-  (`<C-w>`, `<S-Tab>`, `<M-x>`, `<F5>`). When the terminal supports it, vied enables the Kitty
+  (`<C-w>`, `<S-Tab>`, `<M-x>`, `<F5>`). When the terminal supports it, guru enables the Kitty
   keyboard enhancement flags so that keys such as `<C-i>` and `<Tab>`, or `<C-m>` and
   `<CR>`, can be told apart.
 - **Paste.** Bracketed paste arrives as one event and is inserted as a single undo step without
@@ -1028,7 +1028,7 @@ character, and every such case is covered by Vim differential tests
 
 Each register stores text plus a type (characterwise, linewise, blockwise with width).
 
-**Clipboard** (D23): `+` and `*` use `arboard` (X11, Wayland, macOS). When vied runs inside an
+**Clipboard** (D23): `+` and `*` use `arboard` (X11, Wayland, macOS). When guru runs inside an
 SSH session (detected through `SSH_TTY`) or no clipboard is reachable, writes to `+`/`*` use
 the OSC 52 terminal escape sequence, so the text lands on the user's local clipboard; reads fall
 back to the last text written.
@@ -1037,14 +1037,14 @@ OSC 52 output follows the terminal-output rule in `AGENTS.md` §8.4: `core::regi
 records the request; the UI layer queues the escape sequence and writes it through the ratatui
 backend between frames. Payloads larger than a configurable limit (default 100,000 bytes after
 base64 encoding, because many terminals and multiplexers drop larger ones) are not sent, and a
-message says so. Inside Zellij (`ZELLIJ` set), vied sends the plain sequence, which needs no
+message says so. Inside Zellij (`ZELLIJ` set), guru sends the plain sequence, which needs no
 configuration because Zellij accepts OSC 52 writes from programs in its panes. Inside tmux
-(`TMUX` set), vied sends the plain sequence, which tmux forwards when its `set-clipboard` option
+(`TMUX` set), guru sends the plain sequence, which tmux forwards when its `set-clipboard` option
 is `on`; configuration can instead wrap it in tmux's DCS passthrough for setups that use
 `allow-passthrough`.
 
 The `clipboard` option (`unnamed`, `unnamedplus`) works as in
-Vim. The `=` expression register is not available, because vied has no expression language.
+Vim. The `=` expression register is not available, because guru has no expression language.
 
 ### 6.6 Repeat and macros
 
@@ -1099,7 +1099,7 @@ compatibility (D27):
 
 ### 6.8 Documented deviations from Vim
 
-| Area | Vim | vied |
+| Area | Vim | guru |
 |------|-----|------|
 | Regular expressions | Vim dialect | Perl-compatible subset of fancy-regex (`AGENTS.md` §10.1) |
 | `^` and `$` | Match at line boundaries | Same, implemented as multi-line mode; `(?-m)` for whole-text anchors |
@@ -1115,13 +1115,13 @@ compatibility (D27):
 | `%` in shell commands | Inserted unquoted | Inserted shell-quoted ([§7.6](#76-shell-commands-and-filters)) |
 | Filters, `:r !`, `:w !` | Temporary files | Pipes, with an output size limit ([§7.6](#76-shell-commands-and-filters)) |
 | History between sessions | viminfo file, `viminfo` option | `state.json`, merged by every instance; lines typed in skip-list buffers are not kept ([§18](#18-persistent-state)) |
-| `:help` | Vim's documentation | vied's own documentation |
+| `:help` | Vim's documentation | guru's own documentation |
 | Matches spanning lines in `:s` | Any length | At most `search.lookahead` bytes (default 64 MiB) past the end of the range ([§7.5](#75-substitute-and-global)) |
 | `:grep` and `:make` output | Every byte of a line is parsed | Error formats read the first 64 KiB of a line; the job's buffer keeps it whole ([§15](#15-quickfix-grep-and-make)) |
 | `:cdo` at a file that cannot be read | Runs the command in the empty buffer | Stops with the read error ([§15](#15-quickfix-grep-and-make)) |
 | Folding | Available | Deferred beyond 1.0 |
 
-Each deviation is documented in vied's user-facing help as it is implemented.
+Each deviation is documented in guru's user-facing help as it is implemented.
 
 ---
 
@@ -1157,9 +1157,9 @@ The grammar is `:[range]command[!] [arguments] [| next-command]`.
 | Diff | `:difft[his]` `:diffs[plit]` `:diffo[ff]` `:diffu[pdate]` `:diffg[et]` `:diffpu[t]` |
 | Quickfix | `:gr[ep]` `:grepa[dd]` `:mak[e]` `:cope[n]` `:ccl[ose]` `:cw[indow]` `:cn[ext]` `:cp[revious]` `:cN[ext]` `:cfir[st]` `:cr[ewind]` `:cla[st]` `:cnf[ile]` `:cpf[ile]` `:cNf[ile]` `:cc` `:cl[ist]` `:col[der]` `:cnew[er]` `:cdo` `:cfdo` and the location-list equivalents (`:lgrep`, `:lopen`, `:lnext`, ...) |
 | Information | `:mes[sages]` `:h[elp]` `:ve[rsion]` |
-| vied features | `:Tree`, `:Pick`, `:Job`, `:Lsp`, `:Git`, `:Agent`, `:Remote`, `:Container`, `:Config`, `:Trust` (see [Appendix A](#appendix-a-default-key-bindings-for-vied-features)) |
+| guru features | `:Tree`, `:Pick`, `:Job`, `:Lsp`, `:Git`, `:Agent`, `:Remote`, `:Container`, `:Config`, `:Trust` (see [Appendix A](#appendix-a-default-key-bindings-for-guru-features)) |
 
-vied-specific commands are capitalized and take subcommands (D28). Vim reserves capitalized
+guru-specific commands are capitalized and take subcommands (D28). Vim reserves capitalized
 names for user-defined commands, so this avoids collisions with Vim's built-in commands and
 their abbreviations (for example, Vim's `:files` is a synonym of `:ls`).
 
@@ -1237,7 +1237,7 @@ pattern and position; they never panic.
   `:p`) on each line still present, adjusting marks as lines change; the whole command is one
   undo step.
 - `:g`, `:normal`, and `:cdo` can run inside each other, as in Vim. Vim runs them to the end
-  before it takes the next key; in vied the core cannot wait for a file, a write, a job, a
+  before it takes the next key; in guru the core cannot wait for a file, a write, a job, a
   shell command, or the system clipboard in the middle of a call, so each running command is a
   frame, numbered in
   the order started, that stops where it is when a command inside it waits (`:g` before its
@@ -1281,8 +1281,8 @@ pattern and position; they never panic.
   the next command. A `<C-c>` typed at the prompt ends the frames, as Vim's `got_int` does.
   "shell returned N" is a message, not an error, as in Vim, so a mapping, `:g`, or `:normal`
   goes on after a filter fails.
-- Shell commands are the one place where vied runs text through a shell, because the user wrote
-  that text as shell code. Special characters that vied expands into the command (`%`, `#`) are
+- Shell commands are the one place where guru runs text through a shell, because the user wrote
+  that text as shell code. Special characters that guru expands into the command (`%`, `#`) are
   inserted shell-quoted, unlike Vim, so file names containing spaces or metacharacters cannot
   inject shell syntax.
 
@@ -1471,7 +1471,7 @@ extensions > shebang line > plain text. Modelines are not used for detection by 
   injected layer highlights only the ranges it parses. Injection queries have the same match
   limit as highlight queries and stop when the parse does.
 - **Native code:** grammar crates compile C (and some C++) sources at build time, so
-  building vied requires a C toolchain ([§24.2](#242-dependencies)).
+  building guru requires a C toolchain ([§24.2](#242-dependencies)).
 
 ### 9.3 Safeguards
 
@@ -1551,7 +1551,7 @@ pub trait Environment: Send + Sync + std::fmt::Debug {
 
 | Form | Example |
 |------|---------|
-| SSH URL | `vied ssh://alice@build-01:2222/home/alice/project/src/main.rs` |
+| SSH URL | `guru ssh://alice@build-01:2222/home/alice/project/src/main.rs` |
 | SSH, home-relative | `:e ssh://build-01/~/notes.md` |
 | Container | `:e container://my-devcontainer/workspaces/project/README.md` |
 | Relative to the tab's working location | `:e src/lib.rs` after `:tcd ssh://build-01/~/project` |
@@ -1572,7 +1572,7 @@ shell commands and jobs run there with `sh -c` (the `shell` option names a local
 and `:shell` starts the remote login shell. A name that needs a home or working directory not
 yet known makes its command line wait: the core asks the registry to connect, and runs the
 line again once the environment reports `Connected` (or drops it, with the reason, on
-`Failed`); the commands after it on a command line wait with it. Names on vied's own command
+`Failed`); the commands after it on a command line wait with it. Names on guru's own command
 line that need a connection make startup wait for it, holding typed keys, and are then opened
 in their places before the windows are arranged and the `+` commands run. Host aliases of `~/.ssh/config` (its `Host` lines without patterns) complete after
 `ssh://` and `:Remote ssh`. The status line's `env` component shows the environment and,
@@ -1595,11 +1595,11 @@ connections at exit.
 
 | Aspect | Design |
 |--------|--------|
-| Connection | The system `ssh` binary as a multiplexing master (`-M -f -N`, `ControlPersist=60`, `ServerAliveInterval=15`), which vied starts itself because the `openssh` crate's launcher always sets `BatchMode=yes`; the crate's native multiplexing client then attaches to the master's control socket (`Session::resume_mux`), reusing a master that still runs. Control sockets are named by a hash of the environment's id in a private directory (the runtime directory, `$XDG_STATE_HOME/vied/run`, or a private directory in the temporary directory when those paths are too long for a socket). Respects `~/.ssh/config`: host aliases, `ProxyJump`, identities, agents. |
+| Connection | The system `ssh` binary as a multiplexing master (`-M -f -N`, `ControlPersist=60`, `ServerAliveInterval=15`), which guru starts itself because the `openssh` crate's launcher always sets `BatchMode=yes`; the crate's native multiplexing client then attaches to the master's control socket (`Session::resume_mux`), reusing a master that still runs. Control sockets are named by a hash of the environment's id in a private directory (the runtime directory, `$XDG_STATE_HOME/guru/run`, or a private directory in the temporary directory when those paths are too long for a socket). Respects `~/.ssh/config`: host aliases, `ProxyJump`, identities, agents. |
 | Host keys | `StrictHostKeyChecking=yes`: unknown or changed host keys fail with a message explaining how to verify the host with `ssh`. Verification is never disabled. |
-| Authentication | Keys and agents work non-interactively. Interactive authentication (passwords, passphrases, one-time codes, confirmations, security-key notices) goes through vied's askpass helper (Q1, decided in M7): `ssh` runs with `SSH_ASKPASS` set to the vied binary and `SSH_ASKPASS_REQUIRE=force`; started with `VIED_ASKPASS_SOCKET` and `VIED_ASKPASS_TOKEN`, the binary relays the prompt to the editor over a Unix socket and prints the answer. Hardening (G23): the socket is in a private directory; the peer's user id must be vied's; each connection attempt has a 256-bit token, accepted only while that attempt runs; prompts name the host; a secret is typed on a hidden command line, never recorded in history or a macro, and held in `zeroize` buffers that are cleared once sent. Prompts queue until the editor is in Normal mode with no other question. Without the helper, `ssh` runs with `BatchMode=yes`. |
+| Authentication | Keys and agents work non-interactively. Interactive authentication (passwords, passphrases, one-time codes, confirmations, security-key notices) goes through guru's askpass helper (Q1, decided in M7): `ssh` runs with `SSH_ASKPASS` set to the guru binary and `SSH_ASKPASS_REQUIRE=force`; started with `GURU_ASKPASS_SOCKET` and `GURU_ASKPASS_TOKEN`, the binary relays the prompt to the editor over a Unix socket and prints the answer. Hardening (G23): the socket is in a private directory; the peer's user id must be guru's; each connection attempt has a 256-bit token, accepted only while that attempt runs; prompts name the host; a secret is typed on a hidden command line, never recorded in history or a macro, and held in `zeroize` buffers that are cleared once sent. Prompts queue until the editor is in Normal mode with no other question. Without the helper, `ssh` runs with `BatchMode=yes`. |
 | File operations | SFTP over the multiplexed connection (`openssh-sftp-client`): read, write to a temporary file plus POSIX rename, stat, read directory, create, remove, resolve paths. |
-| Processes | Commands run over the multiplexed connection. The `openssh` crate escapes each argument for the remote shell; vied never concatenates remote command strings. |
+| Processes | Commands run over the multiplexed connection. The `openssh` crate escapes each argument for the remote shell; guru never concatenates remote command strings. |
 | Change detection | No remote file watching. Checks run on focus, on buffer entry, before writes, and on a slow timer for visible buffers (`[remote] poll_interval_seconds`, default 15). |
 | Latency | Every operation is asynchronous with progress shown in the status line; directories in the file tree load lazily; the fuzzy finder streams results. |
 | Disconnects | The environment is marked disconnected; buffers keep their text (modified buffers are already in their recovery journals). Operations reconnect with backoff (1 s, doubling to 60 s); `:Remote reconnect` forces it. Writes of files with several hard links copy the file beside itself first, since the local backup directory is out of reach. |
@@ -1611,17 +1611,17 @@ connections at exit.
 | Aspect | Design |
 |--------|--------|
 | Discovery | `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project root (local projects in 1.0). |
-| Starting | `:Container up` runs `devcontainer up --workspace-folder <dir> --docker-path <engine>` with the official Dev Containers CLI when it is installed, so that the CLI uses the configured engine; it streams its log to a progress view, in lines of bounded length, and reads the resulting JSON (container ID, remote user, remote workspace folder). It runs only in a trusted folder (§17.1), asking the trust question first in an undecided one, because `devcontainer.json` can run commands on the host (`initializeCommand`) and mount any host path. If the CLI is missing, vied shows how to install it; attaching still works. |
+| Starting | `:Container up` runs `devcontainer up --workspace-folder <dir> --docker-path <engine>` with the official Dev Containers CLI when it is installed, so that the CLI uses the configured engine; it streams its log to a progress view, in lines of bounded length, and reads the resulting JSON (container ID, remote user, remote workspace folder). It runs only in a trusted folder (§17.1), asking the trust question first in an undecided one, because `devcontainer.json` can run commands on the host (`initializeCommand`) and mount any host path. If the CLI is missing, guru shows how to install it; attaching still works. |
 | Attaching | `:Container attach` lists running containers (devcontainers are recognized by the labels the CLI sets, such as `devcontainer.local_folder`) and opens a tab inside the chosen one. |
 | Engine | The `podman` CLI by default (D39); `docker` configurable. Using the CLI respects the user's engine configuration (Podman connections, Docker contexts). |
 | Processes | `podman exec -i [-u <user>] <container>` with the POSIX wrapper of §10.3 when the container has a shell; `podman exec -i [-u <user>] [-w <dir>] [-e K=V] <container> <argv...>` without one (the same with `docker`). The user is the devcontainer's `remoteUser` (from the `devcontainer.metadata` label), else the container's. `:!` and `:shell` use `exec -it`. |
-| Files | Inside a bind mount (from `podman inspect`), vied reads through the host path, which is fast. On Linux, each mount is verified when vied connects: the directory at the destination in `/proc/<pid>/root` of the container's first process must be the mount's source here (the same device and inode), and that process must be in another mount namespace. Unverified mounts (remote engines, engines in a virtual machine as on macOS, a rootful engine that the user may not inspect, and files mounted on their own) go through the container, which writes a file that is itself a mount point in place. The host path is opened one component at a time from the mount's source with `openat` and `O_NOFOLLOW` (through `rustix`, G22); a path with a link anywhere goes through the container instead. It writes, makes directories, renames, and removes through the host path only when the container's user maps (through the container's user namespace) to the current user and the file's host owner is the current user; a replaced file keeps its group. Otherwise (for example with a `remoteUser` whose ID differs) it writes inside the container as the remote user, so ownership and permissions stay correct. Paths outside bind mounts use `exec` with POSIX tools (see below), passing paths as positional parameters (for example `sh -c 'cat > "$1"' sh <path>`), never interpolated into script text. |
+| Files | Inside a bind mount (from `podman inspect`), guru reads through the host path, which is fast. On Linux, each mount is verified when guru connects: the directory at the destination in `/proc/<pid>/root` of the container's first process must be the mount's source here (the same device and inode), and that process must be in another mount namespace. Unverified mounts (remote engines, engines in a virtual machine as on macOS, a rootful engine that the user may not inspect, and files mounted on their own) go through the container, which writes a file that is itself a mount point in place. The host path is opened one component at a time from the mount's source with `openat` and `O_NOFOLLOW` (through `rustix`, G22); a path with a link anywhere goes through the container instead. It writes, makes directories, renames, and removes through the host path only when the container's user maps (through the container's user namespace) to the current user and the file's host owner is the current user; a replaced file keeps its group. Otherwise (for example with a `remoteUser` whose ID differs) it writes inside the container as the remote user, so ownership and permissions stay correct. Paths outside bind mounts use `exec` with POSIX tools (see below), passing paths as positional parameters (for example `sh -c 'cat > "$1"' sh <path>`), never interpolated into script text. |
 | Path translation | Paths inside the container are the canonical paths for language servers, Git, and agents; host paths are used only for local I/O shortcuts. |
 
 **Container requirements.** Bind-mounted paths need nothing in the container beyond what the
 tools themselves (language servers, `git`) need. Paths outside bind mounts need a POSIX `sh`
 and the utilities `cat`, `ls`, `mkdir`, `mv`, `rm`, `chmod`, and `test`, used only with
-POSIX options, so BusyBox and Alpine images work. vied avoids `stat`, whose options differ
+POSIX options, so BusyBox and Alpine images work. guru avoids `stat`, whose options differ
 between GNU and BusyBox: sizes come from `ls -ln`, and change detection for these paths
 compares BLAKE3 content hashes. Images without a shell (distroless) support bind-mounted
 paths only; other paths fail with a clear error.
@@ -1631,7 +1631,7 @@ paths only; other paths fail with a clear error.
 - Processes are started from argument vectors. The only shell commands are those the user
   writes as shell code (`:!`, `shell`, `grepprg`, `makeprg`).
 - Arguments that are file names are preceded by `--` where the program supports it.
-- Child processes inherit the user's environment variables; vied adds variables only from
+- Child processes inherit the user's environment variables; guru adds variables only from
   configuration and never logs their values.
 
 ---
@@ -1644,7 +1644,7 @@ paths only; other paths fail with a clear error.
   initialization options, settings, file types, and root markers. Built-in presets cover common
   servers (rust-analyzer, clangd, gopls, basedpyright, typescript-language-server,
   lua-language-server, bash-language-server, taplo, yaml-language-server, marksman). Presets
-  only name commands; vied installs nothing.
+  only name commands; guru installs nothing.
 - **Instances** are keyed by (environment, server name, project root). The root is found by
   walking up from the file to the first root marker, else to `.git`, else it is the file's
   directory, through the environment. A server whose program is not on the environment's
@@ -1655,16 +1655,16 @@ paths only; other paths fail with a clear error.
 - **Restart:** a crashed server restarts with exponential backoff up to a limit;
   `:Lsp info`, `:Lsp restart`, `:Lsp stop`, and `:Lsp log` manage servers.
 - **Shutdown** sends `shutdown` and `exit`, then kills the process after a timeout.
-- **Trust:** vied starts no language servers in a project root the user has not trusted
+- **Trust:** guru starts no language servers in a project root the user has not trusted
   ([§17.1](#171-files-and-precedence), D29), because servers can run project code (for
   example, rust-analyzer runs build scripts and procedural macros).
 
 ### 11.2 Transport and types
 
-`lsp-types` (MIT) provides the protocol types; vied frames JSON-RPC itself (D19, decided in
+`lsp-types` (MIT) provides the protocol types; guru frames JSON-RPC itself (D19, decided in
 M5). The M5.0 spike found that `async-lsp` 0.2 allocates whatever `Content-Length` a server
 announces, reads header lines without a limit, queues without bounds, logs whole messages
-(file contents) at trace level, and ties `lsp-types` to 0.95. vied's transport checks every
+(file contents) at trace level, and ties `lsp-types` to 0.95. guru's transport checks every
 header line (at most 1 KiB, 32 headers) and every body against the server's
 `message_limit_mib` (default 64) before allocating it (G28); a message over the limit ends the
 connection, and the server restarts. Writes go through a bounded queue per server, and a
@@ -1685,7 +1685,7 @@ until `:Lsp restart`. `shutdown` is followed by `exit`, and by a kill after 2 s.
 
 ### 11.3 Positions
 
-- vied advertises `general.positionEncodings: ["utf-8", "utf-16"]` (LSP 3.17). With UTF-8,
+- guru advertises `general.positionEncodings: ["utf-8", "utf-16"]` (LSP 3.17). With UTF-8,
   positions map directly to `(LineIdx, ByteCol)`.
 - With UTF-16 (the protocol default), positions are converted through the line's text; the
   cost is proportional to line length.
@@ -1741,7 +1741,7 @@ Default keys follow Neovim's LSP defaults, which many Vim users already know.
 - **Robustness:** request timeouts, `$/cancelRequest` when a newer request supersedes an older
   one, and errors shown as messages.
 - **Keys (G16):** the default keys are in a keymap of their own, consulted first in a buffer
-  with a running server; a user's mapping of the same keys wins, as over vied's other default
+  with a running server; a user's mapping of the same keys wins, as over guru's other default
   mappings. They are also named actions (`lsp.hover`, `lsp.rename`, `diagnostic.next`, ...).
 - **Popups:** hover, signature help, a diagnostic's detail, and completion documentation show
   in a bordered popup by the cursor (beside the completion popup when that is open), rendered
@@ -1752,7 +1752,7 @@ Default keys follow Neovim's LSP defaults, which many Vim users already know.
   order, not overlapping, the versions the server named still current), and only then applies
   them, one undo step per buffer. The service resolves every target through the environment,
   following links, and rejects the whole edit if one is outside the project root or in
-  `.git/`, `.vied/`, or `.devcontainer/`; a code action whose edit leaves the project is left
+  `.git/`, `.guru/`, or `.devcontainer/`; a code action whose edit leaves the project is left
   out of the list. Resource operations are not advertised and are refused. Formatting applies
   only to the revision it was asked for; `format_on_save` formats before the write and writes
   unformatted, with a message, if the buffer changed or the server failed.
@@ -1766,7 +1766,7 @@ Default keys follow Neovim's LSP defaults, which many Vim users already know.
 
 ### 12.1 Approach
 
-vied runs the `git` command-line program in the buffer's environment (D18). This gives the same
+guru runs the `git` command-line program in the buffer's environment (D18). This gives the same
 behavior locally, over SSH, and in containers without a Git library on each side, and respects
 the user's Git configuration, hooks, and file system monitors. If `git` is missing in an
 environment, Git features are disabled there with a message.
@@ -1835,7 +1835,7 @@ Staging, committing, and history views are deferred (D15).
 
 ## 13. Diff Mode
 
-- **Entry points:** `vied -d file1 file2 [file3 [file4]]`, `:diffthis`, `:diffsplit`,
+- **Entry points:** `guru -d file1 file2 [file3 [file4]]`, `:diffthis`, `:diffsplit`,
   `:diffoff`, `:diffupdate`.
 - **Algorithm:** `imara-diff` histogram line diff, plus a character-level diff within changed
   lines for `DiffText` highlighting. `diffopt` supports `iwhite`, `iwhiteall`, `icase`,
@@ -1918,7 +1918,7 @@ file with an open modified buffer asks first.
 | Recent files | `:Pick recent` | From persistent state |
 | Live grep | `:Pick grep` | Runs `rg`, else `grep`, on each query change, latest wins. The query is fixed text (`--fixed-strings`, smart case), so that no second pattern dialect sits beside the Perl syntax of [§7.4](#74-search); it follows `-e`, and `--` comes before the paths. At most 10,000 lines. |
 | Document / workspace symbols | `:Pick symbols` | LSP |
-| Commands | `:Pick commands` | Ex commands and vied actions |
+| Commands | `:Pick commands` | Ex commands and guru actions |
 | Quickfix | `:Pick quickfix` | |
 | Help topics | `:Pick help` | |
 
@@ -1957,7 +1957,7 @@ or tab; `<C-q>` sends all results to the quickfix list.
   one huge line never holds up the core; the buffer keeps it whole (a documented deviation).
   Stopping a job kills it at once, whether or not the editor has taken its output, and the
   editor waits for its task as it exits. When the job ends with
-  valid entries, the window shows the list; without, it keeps the output. vied jumps to the
+  valid entries, the window shows the list; without, it keeps the output. guru jumps to the
   first entry (unless `!`) only if no key, paste, or mouse event came after the command, so
   that a finished job never moves the cursor from under the user; this deviation from Vim is
   documented in `runtime/doc/differences.md`. Inside `:g`, `:normal`, or `:cdo` the commands
@@ -1994,16 +1994,16 @@ or tab; `<C-q>` sends all results to the quickfix list.
 
 ### 16.1 Model
 
-`vied` is an ACP client (D14). It speaks the stable ACP protocol version 1 over JSON-RPC on the
+`guru` is an ACP client (D14). It speaks the stable ACP protocol version 1 over JSON-RPC on the
 agent's stdin and stdout: one message per line, with the protocol's types from the
 `agent-client-protocol-schema` crate (Apache-2.0, without its `schemars` feature), the schema
-of the official Rust SDK. The messages travel over vied's own JSON-RPC code (`crate::lsp`'s
+of the official Rust SDK. The messages travel over guru's own JSON-RPC code (`crate::lsp`'s
 messages, [§11.2](#112-transport-and-types)) with a size limit on each line
 (`message_limit_mib`, 64 MiB by default; a longer line stops the agent), bounded queues, and
 timeouts on every request but `session/prompt`. M8's spike found that the SDK itself, the
 `agent-client-protocol` crate, reads lines without a size limit and queues messages in
 unbounded channels, the two problems that ruled out `async-lsp` in M5 (D19). Agents bring their
-own models, authentication, and tools; vied provides the user interface, file access
+own models, authentication, and tools; guru provides the user interface, file access
 (including unsaved buffer contents), terminals, and permission prompts.
 
 The `acp` service (`src/acp/`) owns the agents' processes and their connections; the core
@@ -2024,7 +2024,7 @@ Any other ACP agent can be added with `[agents.<name>]` in configuration.
 Antigravity's terms for third-party clients were checked on 2026-12-24 ([§26](#26-risks)):
 section 6 permits wrapping the unmodified agent "with a third-party user interface (e.g., via
 agent client protocol)", and forbids using Antigravity's OAuth tokens directly in third-party
-software, which vied never does: `agy` signs itself in.
+software, which guru never does: `agy` signs itself in.
 
 ### 16.2 Where agents run
 
@@ -2034,7 +2034,7 @@ its working directory. This matters because agents also use their own tools (sea
 reading files, running programs) in the directory they are given; an agent running locally
 against a remote project would see the wrong file system. As a consequence, the agent and its
 credentials must be available in that environment (Q2): agents are installed and signed in
-wherever they run. vied forwards none of its own environment variables to an agent in another
+wherever they run. guru forwards none of its own environment variables to an agent in another
 environment; `[agents.<name>] environment` sets variables for an agent, as
 `[language_servers.<name>] environment` does for a server. Its values never go on a command
 line that other users of the machine can read: in a container they reach the agent through
@@ -2044,7 +2044,7 @@ directory of the tab page where `:Agent new` runs.
 
 ### 16.3 Protocol usage
 
-| ACP message | vied behavior |
+| ACP message | guru behavior |
 |-------------|---------------|
 | `initialize` | Advertise client capabilities: `fs.readTextFile`, `fs.writeTextFile`, `terminal`. |
 | `authenticate` | When `session/new` fails with "authentication required", offer the agent's methods. An ordinary method is sent with `authenticate`; a terminal method (ACP's `terminal-auth`) runs the agent's program with its arguments and environment with the terminal handed over, like a shell command, and the session is then opened again without `authenticate`. |
@@ -2052,12 +2052,12 @@ directory of the tab page where `:Agent new` runs.
 | `session/load`, `session/resume` | Used when the agent advertises support, to continue earlier sessions. The conversation `session/load` replays is not shown again: the transcript holds it. |
 | `session/prompt` | Text plus context attachments: a file's or a selection's text, from its buffer, as an embedded resource when the agent supports them (`promptCapabilities.embeddedContext`) and otherwise as text in a code block, after its URI; diagnostics as text. |
 | `session/update` | Render message chunks, thoughts, plans, tool calls and their updates, diffs, available commands, and mode changes. |
-| `session/request_permission` | Show the agent's options as a one-key prompt, numbered after vied's "Reject" (which picks the agent's "reject once" option, or else its "reject always"), each named with what it does. Allowing an edit, delete, or move call also allows the turn's writes in the project, or the session's for an "allow always" option; allowing an execute call lets one command run without asking; other calls allow only themselves. The call's kind comes from its notifications when the request leaves it out. |
+| `session/request_permission` | Show the agent's options as a one-key prompt, numbered after guru's "Reject" (which picks the agent's "reject once" option, or else its "reject always"), each named with what it does. Allowing an edit, delete, or move call also allows the turn's writes in the project, or the session's for an "allow always" option; allowing an execute call lets one command run without asking; other calls allow only themselves. The call's kind comes from its notifications when the request leaves it out. |
 | `session/cancel` | Sent by `<C-c>` in the pane or `:Agent cancel`. |
 | `session/set_mode` | `:Agent mode {mode}` when the agent offers modes. |
 | `fs/read_text_file` | Serve the buffer's current text (including unsaved changes) if the file is open; otherwise read through the environment, decoded as buffers are, only as far as the lines asked for and within `message_limit_mib`. Honors `line` and `limit`. |
 | `fs/write_text_file` | Apply to the buffer and save to disk once permitted ([§16.5](#165-reviewing-agent-changes)). Refused outside a turn. |
-| `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` | Run the command in the project environment from an argument vector, stream output into the pane, enforce the output byte limit. Requires confirmation unless allowed for the session, or allowed once by the execute call it belongs to. After the command exits, vied checks project buffers for external changes (`checktime`). |
+| `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` | Run the command in the project environment from an argument vector, stream output into the pane, enforce the output byte limit. Requires confirmation unless allowed for the session, or allowed once by the execute call it belongs to. After the command exits, guru checks project buffers for external changes (`checktime`). |
 
 Requests of an agent's (permissions, reads, writes, commands) are served only during a turn,
 and at most 256 of them, across agents, wait for the user at a time; more are refused at once.
@@ -2105,10 +2105,10 @@ Agent claude (session 2) wants to run cargo test grammar in /p
   listed in the prompt's status line and in the transcript under the prompt they went with.
 - **Sessions:** `:Agent new [agent]`, `:Agent sessions` (picker), `:Agent show`,
   `:Agent cancel`, `:Agent stop`, `:Agent restart`, `:Agent log`. Several agents can run; the
-  pane shows one session at a time. Sessions end when vied exits.
+  pane shows one session at a time. Sessions end when guru exits.
 - **Questions:** permission requests, writes and reads that need confirmation, commands, sign-in
-  methods, and the review at the end of a turn are vied's one-key prompts (Vim's
-  `confirm()`), in the message area, the safe answer first. They wait until vied is in Normal
+  methods, and the review at the end of a turn are guru's one-key prompts (Vim's
+  `confirm()`), in the message area, the safe answer first. They wait until guru is in Normal
   mode with no keys pending, and come one at a time, so keys typed for something else never
   answer them.
 - **Rendering:** a Markdown buffer that tree-sitter highlights (headings, emphasis, lists,
@@ -2121,13 +2121,13 @@ Agent claude (session 2) wants to run cargo test grammar in /p
 ### 16.5 Reviewing agent changes
 
 Agents expect their edits to be on disk: they run builds and tests and use their own tools
-(search, `git diff`) right after editing. vied therefore saves agent edits immediately and keeps
+(search, `git diff`) right after editing. guru therefore saves agent edits immediately and keeps
 them reversible (D25).
 
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant V as vied (ACP client)
+    participant V as guru (ACP client)
     participant D as Buffer and disk
     participant U as User
     A->>V: session/request_permission (edit src/lib.rs)
@@ -2149,16 +2149,16 @@ sequenceDiagram
 
 - **Permission.** A write is accepted when the user granted permission for an edit, delete,
   or move call in the current turn (`session/request_permission`), or for writes in the
-  session. Otherwise vied asks before writing, showing the file and a summary of the change
+  session. Otherwise guru asks before writing, showing the file and a summary of the change
   (lines added and removed). Per-agent configuration (`allow_writes`) can allow writes for a
-  whole session. No permission covers a write outside the project or to `.git/`, `.vied/`, or
+  whole session. No permission covers a write outside the project or to `.git/`, `.guru/`, or
   `.devcontainer/` (G20), including through a link to a file that does not exist yet: each
   asks, naming the risk. Writes outside a turn are refused.
-- **Clean start.** When the user sends a prompt while project buffers have unsaved changes, vied
+- **Clean start.** When the user sends a prompt while project buffers have unsaved changes, guru
   offers to save them first. An agent write to a file that still has unsaved user changes,
   from before or during the turn, asks which version to keep, so an agent's save never writes
   the user's unreviewed edits.
-- **Pre-turn snapshot.** On the first write to a file in a turn, vied records the file's
+- **Pre-turn snapshot.** On the first write to a file in a turn, guru records the file's
   content before the turn, or that the file did not exist.
 - **Write path.** Each write becomes one transaction in the file's buffer (loading the file as
   a buffer if needed), tagged with the agent turn, and the buffer is then saved atomically
@@ -2176,7 +2176,7 @@ sequenceDiagram
   files the agent created (with their buffers), or drops them if they were never saved. A
   file that changed since the agent's last write in the turn asks first; a file whose restore
   fails keeps its snapshot, so the reject can be retried. With
-  `review = "always"` (the default), vied asks for a decision when the turn ends; with
+  `review = "always"` (the default), guru asks for a decision when the turn ends; with
   `review = "on-demand"`, changes stay until the user reviews them.
 - **Limits.** Rejecting covers only writes made through ACP. Files changed by commands the
   agent ran (formatters, code generators) or by the agent's own tools are picked up by
@@ -2196,7 +2196,7 @@ sequenceDiagram
   and skipped; requests other than `session/prompt` time out after `request_timeout_ms`, and
   `authenticate` after 10 minutes, since it may wait for the user in a browser. Questions whose
   request is gone (the agent stopped or cancelled the turn) are dropped.
-- Hung requests: cancellable from the pane; vied never blocks the editor waiting for an agent.
+- Hung requests: cancellable from the pane; guru never blocks the editor waiting for an agent.
 
 ---
 
@@ -2207,28 +2207,28 @@ sequenceDiagram
 | Priority (low to high) | Source |
 |------------------------|--------|
 | 1 | Built-in defaults |
-| 2 | User configuration: `$XDG_CONFIG_HOME/vied/config.toml` (default `~/.config/vied/config.toml` on Linux and macOS) |
-| 3 | Project configuration: `.vied/config.toml` in the project root, only when the project is trusted |
+| 2 | User configuration: `$XDG_CONFIG_HOME/guru/config.toml` (default `~/.config/guru/config.toml` on Linux and macOS) |
+| 3 | Project configuration: `.guru/config.toml` in the project root, only when the project is trusted |
 | 4 | Command-line options |
 | 5 | Runtime changes with `:set` and `:map` |
 
 Base directories follow the XDG Base Directory rules on both Linux and macOS
 (`$XDG_CONFIG_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, and `$XDG_RUNTIME_DIR`, with the
-standard defaults under `$HOME`). vied resolves them itself from an injected environment
+standard defaults under `$HOME`). guru resolves them itself from an injected environment
 lookup, so that tests can supply the environment.
 
 **Project trust** (D29). Language servers can run project code when they start (for example,
 rust-analyzer runs build scripts and procedural macros), and a project configuration can set
-language server, agent, and `make` commands. vied therefore asks once per project root, the
-first time a language server would start there or a `.vied/config.toml` exists, whether to
+language server, agent, and `make` commands. guru therefore asks once per project root, the
+first time a language server would start there or a `.guru/config.toml` exists, whether to
 trust the project.
 
 - **Untrusted** projects get editing, highlighting, Git, and search, but no language servers
   and no project configuration. `:Trust` changes the decision later.
 - **Trusted** projects record the environment and project root for language servers and,
-  separately, the BLAKE3 hash of `.vied/config.toml` at approval time, along with a copy of the
+  separately, the BLAKE3 hash of `.guru/config.toml` at approval time, along with a copy of the
   approved file. If the configuration file changes (for example after `git pull` or checking
-  out a branch), vied ignores it until the user approves it again: `:Trust` then shows the
+  out a branch), guru ignores it until the user approves it again: `:Trust` then shows the
   differences from the approved copy and asks. The differences are shown as a unified diff in
   the output view, before the question, which is modal; without the copy, the whole file is
   shown with why.
@@ -2239,8 +2239,8 @@ trust the project.
   untrusted for the session; "Trust" and "Don't trust" are written at once. Records merge by
   time when instances save the state file, and a revocation is a record of its own, so that
   another instance's older copy cannot bring the trust back. The approved copy of
-  `.vied/config.toml` is kept as `trust/<hash>.toml` in the state directory (mode 0600).
-- The project configuration is found from the working directory upwards when vied starts. It
+  `.guru/config.toml` is kept as `trust/<hash>.toml` in the state directory (mode 0600).
+- The project configuration is found from the working directory upwards when guru starts. It
   may not set the persistence skip list, the log level, `[container]`, or the shell options,
   nor `[files]`, `[git]`, `[remote]`, `[search]`, and `[shell]`, which apply only at startup
   (G21); such keys are
@@ -2280,7 +2280,7 @@ trust the project.
 Configuration is parsed in two stages, so one mistake does not discard the rest of the file:
 
 1. The file is parsed into a `toml` table that keeps source spans. A TOML syntax error stops
-   here: vied uses the defaults for the whole file and reports the error.
+   here: guru uses the defaults for the whole file and reports the error.
 2. Each section is deserialized on its own into a `serde` struct that rejects unknown keys
    (`deny_unknown_fields`). A section with an error falls back to its defaults. Entries in
    `[editor]` and `[keymap.*]` are validated one by one through the option registry and the
@@ -2291,7 +2291,7 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
   `[editor]` (as `:set` does), `leader`, `[keymap.*]`, whose mappings replace the ones the
   configuration gave before, `[languages]`, `[syntax]`, `[theme]`, and `[statusline]`. New
   languages or `[syntax]` limits parse every buffer again, and a buffer with no file type
-  gets the one a new rule gives it. The other sections apply when vied starts.
+  gets the one a new rule gives it. The other sections apply when guru starts.
 
 ---
 
@@ -2299,16 +2299,16 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 
 | Data | Location | Format |
 |------|----------|--------|
-| Registers (except `+`, `*`), global and file marks, last positions, jump lists, change lists, command and search history, recent files, trust records | `$XDG_STATE_HOME/vied/state.json` | Versioned JSON |
-| Approved project configurations | `$XDG_STATE_HOME/vied/trust/` | Copies of approved files |
-| Undo trees | `$XDG_STATE_HOME/vied/undo/<BLAKE3 hash of location>` | Magic number and format version, then JSON (Q5, [§5.4](#54-undo-tree)) |
-| Recovery data | `$XDG_STATE_HOME/vied/recovery/`; `$XDG_RUNTIME_DIR/vied/recovery/` for skip-list paths | Snapshot plus append-only journal ([§5.7](#57-crash-recovery)) |
-| Logs | `$XDG_STATE_HOME/vied/log/` | Text |
-| Caches | `$XDG_CACHE_HOME/vied/` | Implementation-defined |
+| Registers (except `+`, `*`), global and file marks, last positions, jump lists, change lists, command and search history, recent files, trust records | `$XDG_STATE_HOME/guru/state.json` | Versioned JSON |
+| Approved project configurations | `$XDG_STATE_HOME/guru/trust/` | Copies of approved files |
+| Undo trees | `$XDG_STATE_HOME/guru/undo/<BLAKE3 hash of location>` | Magic number and format version, then JSON (Q5, [§5.4](#54-undo-tree)) |
+| Recovery data | `$XDG_STATE_HOME/guru/recovery/`; `$XDG_RUNTIME_DIR/guru/recovery/` for skip-list paths | Snapshot plus append-only journal ([§5.7](#57-crash-recovery)) |
+| Logs | `$XDG_STATE_HOME/guru/log/` | Text |
+| Caches | `$XDG_CACHE_HOME/guru/` | Implementation-defined |
 
 - **Stable names and hashes** (D37): file names and content fingerprints use BLAKE3, never
   Rust's `DefaultHasher`, whose output is not stable across processes or Rust versions.
-- **Concurrency:** several vied instances can run at once. On write, each instance takes an
+- **Concurrency:** several guru instances can run at once. On write, each instance takes an
   advisory lock on `state.lock` (waiting at most two seconds), re-reads the state file, merges
   entries by timestamp (as Vim's viminfo and Neovim's shada do), and writes atomically: a
   temporary file of mode 0600 is synced and renamed over the old one. The file is read in the
@@ -2349,12 +2349,12 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 
 ## 19. Logging and Diagnostics
 
-- Logs go to `$XDG_STATE_HOME/vied/log/vied.log`, created with mode 0600 and rotated by size
+- Logs go to `$XDG_STATE_HOME/guru/log/guru.log`, created with mode 0600 and rotated by size
   at startup (three old files are kept). `tracing-subscriber` formats them, and
   `tracing-appender`'s non-blocking writer keeps writes off the event loop. The level comes
-  from `--log-level`, then the `VIED_LOG` environment variable, then configuration (default
+  from `--log-level`, then the `GURU_LOG` environment variable, then configuration (default
   `warn`).
-- The state directory and its `log` and `crash` directories have mode 0700. vied refuses to
+- The state directory and its `log` and `crash` directories have mode 0700. guru refuses to
   use any of them, or the log file, if it is a symbolic link or of the wrong kind, and sets
   modes through an open handle checked to be the object the path names.
 - Log records, crash reports, and messages written to standard error quote file names and
@@ -2362,12 +2362,12 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
   visible form, as the screen does ([§21](#21-security-model)); only line breaks are kept.
 - Contracts panic in debug builds and are compiled out of release builds (D34), so contract
   violations do not reach the log; a boundary that detects a violated precondition in its body
-  logs it with `core::violation::report`, at error level under the `vied::contract` target
+  logs it with `core::violation::report`, at error level under the `guru::contract` target
   ([§5.3](#53-edits-transactions-and-change-sets)).
 - User-facing messages go to the message area and `:messages`, not the log, and vice versa.
 - Logs never contain file contents, credentials, or agent conversation text at default levels;
   traces that include them require the `trace` level.
-- On panic, vied's hook writes final recovery snapshots from the recovery registry
+- On panic, guru's hook writes final recovery snapshots from the recovery registry
   ([§5.7](#57-crash-recovery)) and a crash report (backtrace, version, recent log lines, each
   cut to 1 KiB) to the state directory; ratatui's hook restores the terminal. The report's
   contents are gathered only after the terminal is reset, because gathering them allocates.
@@ -2382,7 +2382,7 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 - Errors become user messages at the boundary between services and the core. A failed effect
   never crashes the editor or discards buffers.
 - Messages follow Vim's style and numbers where an equivalent exists (`E37: No write since
-  last change`), and otherwise use a `vied:` prefix with the failing operation, its target, and
+  last change`), and otherwise use a `guru:` prefix with the failing operation, its target, and
   the cause.
 - Contract violations are bugs. In debug and test builds they panic, and the panic hook
   writes recovery data first ([§5.7](#57-crash-recovery)). Release builds compile contracts out
@@ -2402,8 +2402,8 @@ Configuration is parsed in two stages, so one mistake does not discard the rest 
 | Shell injection through file names | Processes start from argument vectors; `--` before file names; shell commands quote expanded names ([§7.6](#76-shell-commands-and-filters), [§10.5](#105-process-execution-rules)). |
 | Man-in-the-middle on SSH | Strict host-key checking; never disabled ([§10.3](#103-ssh-environment)). |
 | Agents modifying files or running commands without consent | Permission prompts; writes not covered by a granted permission are confirmed; every agent write can be rejected, restoring buffer and disk; commands require confirmation ([§16](#16-ai-agent-pane)). |
-| Prompt injection through files an agent reads | Agents cannot act without the user's permission flow; vied does not auto-approve on the agent's behalf. |
-| Credential leakage | vied never stores provider credentials (agents do); environment variable values and conversation text are excluded from logs; state files are 0600. |
+| Prompt injection through files an agent reads | Agents cannot act without the user's permission flow; guru does not auto-approve on the agent's behalf. |
+| Credential leakage | guru never stores provider credentials (agents do); environment variable values and conversation text are excluded from logs; state files are 0600. |
 | Secrets persisted in undo files, history, or recovery data | Skip list for temporary and shared-memory paths; their recovery data stays in the runtime directory; state files are 0600 ([§18](#18-persistent-state)). |
 | Data loss from failed writes | Atomic save with temporary file and rename; in-place writes keep a backup until success ([§5.6](#56-loading-and-saving-files)). |
 | Pathological regular expressions | Backtrack limit; searches run off the UI thread and are cancellable. |
@@ -2464,7 +2464,7 @@ behavior uses paused tokio time.
 Following `AGENTS.md` §3 (D31):
 
 ```text
-vied/
+guru/
 ├── Cargo.toml
 ├── src/
 │   ├── main.rs            # arguments, runtime, terminal; calls into the library
@@ -2509,7 +2509,7 @@ vied/
 
 The syntax worker runs in `app/` (`app::syntax`) over the pure code of `core/syntax/`. If
 compile times or boundary enforcement become a problem, the modules map directly onto a
-Cargo workspace of crates (`vied-core`, `vied-services`, `vied-ui`, `vied`). M3 kept one
+Cargo workspace of crates (`guru-core`, `guru-services`, `guru-ui`, `guru`). M3 kept one
 crate (Q9): a clean build of the grammars takes about 80 s (debug) on four cores, once.
 
 ### 24.2 Dependencies
@@ -2529,7 +2529,7 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 | grammar crates: `tree-sitter-bash`, `-c`, `-containerfile`, `-cpp`, `-css`, `-diff`, `-gitcommit`, `-go`, `-html`, `-java`, `-javascript`, `-json`, `-lua`, `-make`, `-md`, `-python`, `-rust`, `-toml-ng`, `-typescript`, `-yaml` | various | MIT; WTFPL for `tree-sitter-gitcommit` | Language grammars, each behind a `lang-*` feature | Approved (D8) for the languages in [§9.2](#92-tree-sitter-integration); others need approval |
 | `openssh` | 0.11.x | MIT / Apache-2.0 | SSH via system OpenSSH | Approved (D12) |
 | `openssh-sftp-client` | 0.15.x | MIT | SFTP file operations | Approved (D12) |
-| `agent-client-protocol-schema` (no default features) | 1.26.x | Apache-2.0 | ACP's types, carried by vied's own JSON-RPC transport; brings `derive_more`, `indexmap`, `serde_with`, `strum`, and `anyhow` (used only inside it), and turns on `serde_json`'s `preserve_order` | Approved (D14, M8, in place of the `agent-client-protocol` SDK) |
+| `agent-client-protocol-schema` (no default features) | 1.26.x | Apache-2.0 | ACP's types, carried by guru's own JSON-RPC transport; brings `derive_more`, `indexmap`, `serde_with`, `strum`, and `anyhow` (used only inside it), and turns on `serde_json`'s `preserve_order` | Approved (D14, M8, in place of the `agent-client-protocol` SDK) |
 | `serde`, `toml` | 1.x | MIT / Apache-2.0 | Configuration | Approved (D10) |
 | `crossterm` (feature `event-stream`) | same as ratatui | MIT | Async terminal input | Approved (B1) |
 | `lsp-types` | 0.97.x | MIT | LSP types | Approved (B5) |
@@ -2559,10 +2559,10 @@ The core stack (`AGENTS.md` §8.3) is approved. Crates marked **proposed** need 
 
 All licenses listed are compatible with AGPL-3.0; the WTFPL is a permissive license that
 places no conditions on use. The Claude ACP adapter (Apache-2.0) and the
-Antigravity CLI are separate programs that vied launches, not linked dependencies.
+Antigravity CLI are separate programs that guru launches, not linked dependencies.
 
 **Native code.** tree-sitter and the grammar crates compile C (and some C++) sources with the
-`cc` crate, so building vied requires a C/C++ toolchain in development, CI, and release builds.
+`cc` crate, so building guru requires a C/C++ toolchain in development, CI, and release builds.
 These C sources are outside `cargo audit`'s RustSec coverage; grammar versions are pinned in
 `Cargo.lock` and updated deliberately, with their changes reviewed (`AGENTS.md` §16).
 
@@ -2581,7 +2581,7 @@ Each milestone ends with all `AGENTS.md` §15 checks passing and documentation u
 | **M4: Quickfix and jobs** | Quickfix and location lists, `:grep`, `:make`, error formats, job management. | Built-in error formats parse fixture outputs. |
 | **M5: LSP** | Server lifecycle, document sync, diagnostics, completion, hover, navigation, rename, code actions, formatting, symbols. | Works with rust-analyzer, clangd, and gopls in integration tests. |
 | **M6: Git and diff mode** | Diff mode; Git status, signs, hunks, blame, index diff. | Diff mode matches Vim on fixture files; Git features work on test repositories. |
-| **Checkpoint: self-hosting** | Maintainers use vied for their daily work on vied itself (local editing, LSP, Git, diff mode); defects found are fixed before M7. | Two weeks of daily use without data loss or blocking defects. |
+| **Checkpoint: self-hosting** | Maintainers use guru for their daily work on guru itself (local editing, LSP, Git, diff mode); defects found are fixed before M7. | Two weeks of daily use without data loss or blocking defects. |
 | **M7: Remote environments** | SSH environment; devcontainer attach and start; remote LSP, Git, grep. | Full feature set works against an SSH server and a devcontainer in CI. |
 | **M8: AI agent pane** | ACP client; pane UI; permissions; agent edits saved with pre-turn snapshots, review in diff mode, and reject; terminals with `checktime`; presets for Antigravity and Claude. | End-to-end tests with a fake ACP agent, including reject after an agent-run command; manual verification with both presets. |
 | **M9: Persistence and 1.0** | Persistent undo and state; trust management; help documentation; performance tuning against NFRs; packaging. | All NFR targets met or revised; 1.0 release. |
@@ -2639,7 +2639,7 @@ The hex editing mode (D33) follows in a 1.x release.
 
 | # | Resolution |
 |---|------------|
-| Q2 | Agents are installed and signed in in the environment where they run; vied forwards no environment variables of its own to them, and `[agents.<name>] environment` sets variables for an agent ([§16.2](#162-where-agents-run)). |
+| Q2 | Agents are installed and signed in in the environment where they run; guru forwards no environment variables of its own to them, and `[agents.<name>] environment` sets variables for an agent ([§16.2](#162-where-agents-run)). |
 | Q12 | The Claude preset requires Node.js 22 or newer: the official Claude ACP adapter is an npm package. A native Anthropic Messages API client was considered and not chosen (D14). |
 
 
@@ -2652,7 +2652,7 @@ The hex editing mode (D33) follows in a 1.x release.
 
 ---
 
-## Appendix A: Default Key Bindings for vied Features
+## Appendix A: Default Key Bindings for guru Features
 
 Vim's own bindings are unchanged except where noted in [§6.8](#68-documented-deviations-from-vim).
 `<Leader>` defaults to `\`.
@@ -2685,7 +2685,7 @@ Vim's own bindings are unchanged except where noted in [§6.8](#68-documented-de
 ## Appendix B: Example Configuration
 
 ```toml
-# ~/.config/vied/config.toml
+# ~/.config/guru/config.toml
 leader = " "
 
 [editor]
@@ -2788,11 +2788,12 @@ max_file_size_mib = 4096   # default: 1024
 | 2026-12-22 | M3 implementation. Decided D20, D21, and D31, and resolved Q7 and Q9 ([§27](#27-open-questions)). Confirmed the grammar set, with `tree-sitter-containerfile` for Dockerfiles, and recorded the syntax worker's job handling, highlighting within a frame's budget, and the `[syntax]` limits ([§9.2](#92-tree-sitter-integration), [§9.3](#93-safeguards)); the status line components, message view, themes, and terminal title ([§8.3](#83-status-line-tab-line-messages)–[§8.5](#85-terminal-features)); the file tree as a window and the picker's worker, sources, and limits, with live grep on fixed text ([§14](#14-file-browser-and-fuzzy-finder)); `[syntax]` and `[statusline]` ([§17.2](#172-structure)); recent files in the state file ([§18](#18-persistent-state)); the source layout and the approved `nucleo` and `ignore` ([§24](#24-project-structure-and-dependencies)). |
 | 2026-12-22 | M4 implementation. Decided D30 with continuation patterns (G7), and added `:Job list`, `:Job stop`, and `:Job view` (G6, [§7.2](#72-initial-command-set)). Recorded the list model, the quickfix window, the `rg` fallback, how jobs run, stream, and are limited, the jump that waits for no typed key (a Vim deviation), the built-in formats, and `:cdo`'s waits ([§15](#15-quickfix-grep-and-make)); the keys of `[grep]` and `[make]` ([§17.2](#172-structure)). Then, as in Vim: location lists that stay while a window shows them, `:cdo` as `ex_listdo()`, and `:g`, `:normal`, and `:cdo` inside each other, waiting for jobs, files, and questions as frames ([§7.5](#75-substitute-and-global), [§7.6](#76-shell-commands-and-filters), [§15](#15-quickfix-grep-and-make)); shell commands inside `:g` and `:normal`, the "Press ENTER" prompt reading queued keys and ignoring the keys that scroll back, and "shell returned N" as a message ([§7.6](#76-shell-commands-and-filters)). |
 | 2026-12-23 | M4 review. The rest of a command line after `|` waits for writes, reads, jobs, and shell commands as a frame, and a command that failed while it waited ends its line and its `:normal` keys; no check for changes made by others while frames wait ([§7.5](#75-substitute-and-global)). `:cdo` stops at a file that could not be read, and error formats read the first 64 KiB of a line (documented deviations); jobs decode each line by itself, are killed at once when stopped, and are waited for at exit; the `grep` fallback skips devices and counts its operands; list and job buffers stay when their window closes ([§15](#15-quickfix-grep-and-make)). |
-| 2026-12-23 | M5 implementation. Decided D19 differently: `lsp-types` with vied's own JSON-RPC transport, after the spike found `async-lsp` without message limits and bounded queues (§11.2); recorded the service's lifecycle, limits, and restart policy (§11.2), root detection, document synchronization, the LSP keys (G16), popups, edits (G12, G20, G29), and file watching (§11.1, §11.4, §11.5); trust records, the project configuration's restrictions (G21), and the approved copy (§17.1); the keys of `[language_servers.<name>]` (§17.2). |
+| 2026-12-23 | M5 implementation. Decided D19 differently: `lsp-types` with guru's own JSON-RPC transport, after the spike found `async-lsp` without message limits and bounded queues (§11.2); recorded the service's lifecycle, limits, and restart policy (§11.2), root detection, document synchronization, the LSP keys (G16), popups, edits (G12, G20, G29), and file watching (§11.1, §11.4, §11.5); trust records, the project configuration's restrictions (G21), and the approved copy (§17.1); the keys of `[language_servers.<name>]` (§17.2). |
 | 2026-12-23 | M5 review. The trust question lists every mapping of the project configuration and shows the whole file, no server starts before the project configuration has been looked for and read, and trust decisions cover directories by whole path components ([§17.1](#171-files-and-precedence)). A changed server configuration restarts the server (§11.2). Workspace edits prefer `documentChanges`, apply each document's edits in turn, and are refused for versions a server no longer has or buffers changed while files were read (G20); completion filters as the user types, each item replacing its own range, and an item's other edits join the Insert undo step (§11.5); the LSP keys give way to longer and `<nowait>` mappings of the user's (G16); file watching walks directories on blocking threads and leaves out hidden and ignored new ones (§11.5). |
 | 2026-12-23 | M6 implementation. Decided D18 (in trusted projects only) and D22 (histogram by default); recorded diff groups, filler lines, collapsed regions, the background comparison, and the refused 'diffopt' items ([§13](#13-diff-mode)); the Git service's environment, limits, watching, and polling, the signs, blame, and `[git]` ([§12.3](#123-implementation)); "Show differences" in the recovery prompt (§5.7) and the `:Trust` diff (§17.1). |
-| 2026-12-24 | M7 implementation. Resolved Q1 (the askpass helper, hardened as G23) and Q3 (the names as proposed, with `//` for a root directory `~`), and recorded the remote naming, the working directory as a location, command lines that wait for a connection, and the registry's factory, states, and idle disconnect ([§10.1](#101-the-environment-abstraction)); the SSH master vied starts itself, control sockets, the POSIX process wrapper, and backups beside remote files ([§10.3](#103-ssh-environment)); container users, the shell-less mode, and `openat` host paths (G22, [§10.4](#104-devcontainer-environment)); `[remote]` and `[container]` ([§17.2](#172-structure)). The integration tests start their own `sshd` instead of an SSH server container. |
-| 2026-12-24 | M7 review. Bind mounts are verified before their host paths are used, and host writes need the container's user to be vied's ([§10.4](#104-devcontainer-environment)); `:Container up` needs a trusted folder; startup waits for the connections its names need; connections whose files are shown stay open ([§10.1](#101-the-environment-abstraction)). |
-| 2026-12-24 | M8 implementation. Decided D14's transport (`agent-client-protocol-schema` with vied's own JSON-RPC transport, after the spike found the SDK without message limits and bounded queues) and D24, resolved Q2 and Q12, and recorded the check of Antigravity's terms ([§16.1](#161-model), [§16.2](#162-where-agents-run), [§26](#26-risks)); the service and the core's messages, sign-in through a terminal, and prompts with context ([§16.3](#163-protocol-usage)); the pane as two windows with the header in the transcript's status line and questions as one-key prompts ([§16.4](#164-pane-layout-and-interaction)); write permissions, saves, review tab pages, and retried rejects ([§16.5](#165-reviewing-agent-changes)); limits and timeouts ([§16.6](#166-failure-handling)); the keys of `[agents.<name>]` ([§17.2](#172-structure)). |
+| 2026-12-24 | M7 implementation. Resolved Q1 (the askpass helper, hardened as G23) and Q3 (the names as proposed, with `//` for a root directory `~`), and recorded the remote naming, the working directory as a location, command lines that wait for a connection, and the registry's factory, states, and idle disconnect ([§10.1](#101-the-environment-abstraction)); the SSH master guru starts itself, control sockets, the POSIX process wrapper, and backups beside remote files ([§10.3](#103-ssh-environment)); container users, the shell-less mode, and `openat` host paths (G22, [§10.4](#104-devcontainer-environment)); `[remote]` and `[container]` ([§17.2](#172-structure)). The integration tests start their own `sshd` instead of an SSH server container. |
+| 2026-12-24 | M7 review. Bind mounts are verified before their host paths are used, and host writes need the container's user to be guru's ([§10.4](#104-devcontainer-environment)); `:Container up` needs a trusted folder; startup waits for the connections its names need; connections whose files are shown stay open ([§10.1](#101-the-environment-abstraction)). |
+| 2026-12-24 | M8 implementation. Decided D14's transport (`agent-client-protocol-schema` with guru's own JSON-RPC transport, after the spike found the SDK without message limits and bounded queues) and D24, resolved Q2 and Q12, and recorded the check of Antigravity's terms ([§16.1](#161-model), [§16.2](#162-where-agents-run), [§26](#26-risks)); the service and the core's messages, sign-in through a terminal, and prompts with context ([§16.3](#163-protocol-usage)); the pane as two windows with the header in the transcript's status line and questions as one-key prompts ([§16.4](#164-pane-layout-and-interaction)); write permissions, saves, review tab pages, and retried rejects ([§16.5](#165-reviewing-agent-changes)); limits and timeouts ([§16.6](#166-failure-handling)); the keys of `[agents.<name>]` ([§17.2](#172-structure)). |
 | 2026-12-25 | M8 review. Agents' requests are served only during a turn, at most 256 wait for the user, and the command queue keeps room for answers; permissions allow writes for edit calls and one command for execute calls; `session/load`'s replay is not shown again ([§16.3](#163-protocol-usage)); links to nothing count as outside the project, failed saves stay the agent's, new files get their directories, and clean starts are formatted ([§16.5](#165-reviewing-agent-changes)); environment values stay off command lines ([§16.2](#162-where-agents-run)). |
 | 2026-12-25 | M9 implementation. Resolved Q5 (versioned JSON) and Q6 (`undofile` on); recorded the undo file format, when undo files are written and read, their validation, and wall-clock undo times ([§5.4](#54-undo-tree)); the registers, marks, and lists in the state file, with their limits, times, and restoring ([§18](#18-persistent-state)). The M9.5 review of the security model is `designs/security_review_2026-12-25.md`. |
+| 2026-12-25 | Renamed the project from `vied` to `guru`: the crate and its binary, the configuration, state, cache, and runtime directories (`$XDG_CONFIG_HOME/guru` and the others), a project's `.guru/` directory, the environment variables (`GURU_LOG`, `GURU_ASKPASS_SOCKET`, `GURU_ASKPASS_TOKEN`), and the undo files' magic number (`GURUUNDO`). Nothing was released under the old name, so nothing reads the old directories. |

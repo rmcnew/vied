@@ -13,7 +13,7 @@ since last change (add ! to override)". With `!`, the changes of the current buf
 discarded. `:e!` alone reads the file again, discarding the changes.
 
 `++enc={name}` reads the file in another encoding, and `++bin` or `++nobin` sets
-['binary'](#) for it. vied knows UTF-8, ISO-8859-1 (`latin1`), UTF-16 (`utf-16`, big-endian,
+['binary'](#) for it. guru knows UTF-8, ISO-8859-1 (`latin1`), UTF-16 (`utf-16`, big-endian,
 and `utf-16le`), and the encodings of the Encoding Standard by name (`cp1252`, `shift_jis`,
 `koi8-r`, ...).
 
@@ -72,14 +72,14 @@ are written all the same, and `:wqa` and `:xa` do not quit.
 
 #### `:q[uit][!]` {#:quit} {#:q} {#E162}
 
-Closes the current window; the last window quits vied. Without `!` vied does not quit while a
+Closes the current window; the last window quits guru. Without `!` guru does not quit while a
 buffer has changes ("E37: No write since last change", or "E162: No write since last change
 for buffer "name"" for a hidden one). With `!` the changes are discarded. `:{N}q` closes
 window `{N}`.
 
 #### `:qa[ll][!]` {#:qall} {#:qa} {#:quitall} {#:quita}
 
-Quits vied, unless a buffer has changes; with `!` they are discarded.
+Quits guru, unless a buffer has changes; with `!` they are discarded.
 
 #### `:[range]wq[!] [file]` {#:wq}
 
@@ -103,10 +103,10 @@ Writes every buffer with changes and quits.
 
 A file is written to a temporary file in its directory, synced, and renamed over the
 original, which keeps its permissions; if anything fails, the original is left as it was.
-Files with several hard links, or in a directory vied may not write to, are written in place
+Files with several hard links, or in a directory guru may not write to, are written in place
 after a backup copy is made; if that write fails, the original is restored from the backup.
 The backup copy is readable by its owner only. For a remote file it is made beside the file,
-or in the remote home when vied may not write in the file's directory, and is removed once
+or in the remote home when guru may not write in the file's directory, and is removed once
 the write has succeeded.
 An in-place write opens the file once, without following a symbolic link, and stops if the
 path no longer names the file it examined.
@@ -118,8 +118,8 @@ A buffer emptied by editing is written as an empty file.
 A file is read as UTF-8 if it is valid UTF-8, as UTF-16 if it starts with a UTF-16 byte order
 mark, and otherwise as ISO-8859-1, which reads any file. ['fileencoding'](#) shows the
 encoding and decides the encoding of the next write; a character the encoding cannot
-represent fails the write with E513, and `:w ++enc=utf-8` then writes UTF-8. vied reads
-files up to `[files] max_file_size_mib` (see [vied-config](#)).
+represent fails the write with E513, and `:w ++enc=utf-8` then writes UTF-8. guru reads
+files up to `[files] max_file_size_mib` (see [guru-config](#)).
 
 When every line of a file ends in CR LF, ['fileformat'](#) is `dos`: the CRs are removed when
 reading and restored when writing. A CR elsewhere is ordinary text. ['endofline'](#) records
@@ -133,9 +133,9 @@ whose first 8 KiB contain a NUL byte is opened with 'binary' set, and a message 
 
 ## Changes made by others {#timestamp} {#timestamps} {#W11} {#W12} {#E211}
 
-vied notices when another program changes an open file: when the terminal regains focus, when
+guru notices when another program changes an open file: when the terminal regains focus, when
 the file system reports the change, and at `:checktime`. With ['autoread'](#) on (the default)
-an unchanged buffer is read again; otherwise vied asks whether to keep the buffer or load the
+an unchanged buffer is read again; otherwise guru asks whether to keep the buffer or load the
 file (W11, or W12 when the buffer also has changes). A file that was deleted gives "E211: File
 "name" no longer available".
 

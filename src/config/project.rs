@@ -1,11 +1,11 @@
-//! Project configuration (design §17.1, D29, G21, plan M5.1): `.vied/config.toml` in a project
+//! Project configuration (design §17.1, D29, G21, plan M5.1): `.guru/config.toml` in a project
 //! root, which applies over the user configuration once the project is trusted and the file
 //! approved.
 //!
-//! A project's file cannot set what would weaken vied's protections (design G21): the
+//! A project's file cannot set what would weaken guru's protections (design G21): the
 //! persistence skip list (`[persist]`), the log level (`[log]`), the container engine and
 //! `devcontainer` path (`[container]`), the AI agents (`[agents]`), or the shell (`shell` and the other `shell` options of
-//! `[editor]`). Settings that apply only when vied starts (`[files]`, `[git]`, `[remote]`,
+//! `[editor]`). Settings that apply only when guru starts (`[files]`, `[git]`, `[remote]`,
 //! `[search]`, `[shell]`) are not read from it either. Such keys are reported and ignored. Before the user decides,
 //! the trust prompt lists every command the file configures, and every mapping, since the keys
 //! of a mapping can run any command.
@@ -51,7 +51,7 @@ const COMMAND_OPTIONS: &[OptionId] = &[
 ];
 
 /// The file of a project's configuration, under its root.
-const PROJECT_FILE: &[&[u8]] = &[b".vied", b"config.toml"];
+const PROJECT_FILE: &[&[u8]] = &[b".guru", b"config.toml"];
 
 /// Returns `true` for an `[editor]` option a project may not set: the shell and its options.
 fn restricted_option(id: OptionId) -> bool {
@@ -59,7 +59,7 @@ fn restricted_option(id: OptionId) -> bool {
 }
 
 /// The project's file, its root the nearest directory at or above `start` that has
-/// `.vied/config.toml`.
+/// `.guru/config.toml`.
 pub async fn find_project(env: &EnvHandle, start: &EnvPath) -> Option<ProjectConfigFile> {
     let mut dir = Some(start.clone());
     while let Some(current) = dir {
@@ -401,7 +401,7 @@ args = ["--stdio"]
     fn restricted_keys_are_reported_and_ignored() {
         // Design G21.
         let text = "[persist]\nskip = []\n[log]\nlevel = \"trace\"\n[editor]\nshell = \"/tmp/x\"\nts = 2\n[files]\nmax_file_size_mib = 1\n";
-        let (table, errors) = check(text, ".vied/config.toml");
+        let (table, errors) = check(text, ".guru/config.toml");
         assert!(table.get("persist").is_none() && table.get("log").is_none());
         assert!(table.get("files").is_none());
         let editor = table
@@ -419,7 +419,7 @@ args = ["--stdio"]
             4,
             "{messages:?}"
         );
-        assert!(messages.iter().all(|m| m.starts_with(".vied/config.toml:")));
+        assert!(messages.iter().all(|m| m.starts_with(".guru/config.toml:")));
     }
 
     #[test]

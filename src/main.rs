@@ -1,7 +1,7 @@
-//! The `vied` binary: parses arguments, starts the async runtime, and runs the editor.
+//! The `guru` binary: parses arguments, starts the async runtime, and runs the editor.
 //!
-//! All logic lives in the library; `vied::app::run` restores the terminal before returning.
-//! Everything written to standard error goes through `vied::ui::sanitize_lines`, because error
+//! All logic lives in the library; `guru::app::run` restores the terminal before returning.
+//! Everything written to standard error goes through `guru::ui::sanitize_lines`, because error
 //! messages can quote file names, environment variables, and arguments.
 
 use std::process::ExitCode;
@@ -11,30 +11,30 @@ fn argument_error(error: &clap::Error) -> ExitCode {
     let code = ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
     if error.use_stderr() {
         // The plain rendering, without colors: every control character is shown visibly.
-        eprint!("{}", vied::ui::sanitize_lines(&error.render().to_string()));
+        eprint!("{}", guru::ui::sanitize_lines(&error.render().to_string()));
     } else {
-        // `--help` and `--version`: vied's own text, on standard output.
+        // `--help` and `--version`: guru's own text, on standard output.
         let _ = error.print();
     }
     code
 }
 
 fn main() -> ExitCode {
-    // Run by `ssh` as vied's askpass helper (design Q1): relay the prompt and print the answer.
+    // Run by `ssh` as guru's askpass helper (design Q1): relay the prompt and print the answer.
     if let (Some(socket), Some(token)) = (
-        std::env::var_os(vied::app::askpass::SOCKET_VAR),
-        std::env::var_os(vied::app::askpass::TOKEN_VAR),
+        std::env::var_os(guru::app::askpass::SOCKET_VAR),
+        std::env::var_os(guru::app::askpass::TOKEN_VAR),
     ) {
         let prompt = std::env::args_os().nth(1).unwrap_or_default();
         let kind = std::env::var_os("SSH_ASKPASS_PROMPT");
-        return vied::app::askpass::helper(
+        return guru::app::askpass::helper(
             std::path::Path::new(&socket),
             &token.to_string_lossy(),
             &prompt.to_string_lossy(),
             kind.as_deref().and_then(std::ffi::OsStr::to_str),
         );
     }
-    let args = match vied::app::Args::try_parse_vim(std::env::args_os()) {
+    let args = match guru::app::Args::try_parse_vim(std::env::args_os()) {
         Ok(args) => args,
         Err(error) => return argument_error(&error),
     };
@@ -44,16 +44,16 @@ fn main() -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            let message = format!("vied: could not start the async runtime: {error}");
-            eprintln!("{}", vied::ui::sanitize_lines(&message));
+            let message = format!("guru: could not start the async runtime: {error}");
+            eprintln!("{}", guru::ui::sanitize_lines(&message));
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(vied::app::run(args)) {
+    match runtime.block_on(guru::app::run(args)) {
         Ok(code) => code,
         Err(error) => {
             // The terminal has been restored by now, so stderr is safe to write to.
-            eprintln!("{}", vied::ui::sanitize_lines(&format!("vied: {error}")));
+            eprintln!("{}", guru::ui::sanitize_lines(&format!("guru: {error}")));
             ExitCode::FAILURE
         }
     }

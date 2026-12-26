@@ -43,7 +43,7 @@ impl ColorDepth {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::theme::ColorDepth;
+    /// use guru::core::theme::ColorDepth;
     ///
     /// assert_eq!(ColorDepth::detect(Some("truecolor"), Some("xterm")), ColorDepth::TrueColor);
     /// assert_eq!(ColorDepth::detect(None, Some("screen-256color")), ColorDepth::Indexed256);

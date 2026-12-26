@@ -772,7 +772,7 @@ impl Editor {
             }
             Some(Err(reason)) => {
                 self.error(format!(
-                    "vied: the completion's other edits cannot be made: {reason}"
+                    "guru: the completion's other edits cannot be made: {reason}"
                 ));
             }
             _ => {}

@@ -25,7 +25,7 @@ use crate::core::violation;
 /// # Examples
 ///
 /// ```
-/// use vied::core::text::{ByteIdx, Edit};
+/// use guru::core::text::{ByteIdx, Edit};
 ///
 /// let edit = Edit::insert(ByteIdx::new(3), "abc");
 /// assert!(edit.range().is_empty());
@@ -138,7 +138,7 @@ impl fmt::Display for TransactionFault {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::text::{ByteIdx, Edit, Text, Transaction};
+/// use guru::core::text::{ByteIdx, Edit, Text, Transaction};
 ///
 /// let mut text = Text::from("hello world");
 /// let transaction = Transaction::new(vec![
@@ -259,7 +259,7 @@ impl Transaction {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::text::{ByteCol, ExternalEdit, LineIdx, Position, Text, Transaction};
+    /// use guru::core::text::{ByteCol, ExternalEdit, LineIdx, Position, Text, Transaction};
     ///
     /// let mut text = Text::from("one\ntwo");
     /// let at = |line, col| Position::new(LineIdx::new(line), ByteCol::new(col));
@@ -472,7 +472,7 @@ impl ChangeSet {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::text::{Bias, ByteIdx, Edit, Text, Transaction};
+    /// use guru::core::text::{Bias, ByteIdx, Edit, Text, Transaction};
     ///
     /// let mut text = Text::from("abcdef");
     /// let change = text.apply(&Transaction::single(Edit::insert(ByteIdx::new(2), "XY")))?;
@@ -515,7 +515,7 @@ impl ChangeSet {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::text::{Bias, ByteCol, ByteIdx, Edit, LineIdx, Position, Text, Transaction};
+    /// use guru::core::text::{Bias, ByteCol, ByteIdx, Edit, LineIdx, Position, Text, Transaction};
     ///
     /// let mut text = Text::from("ab\ncd");
     /// let change = text.apply(&Transaction::single(Edit::insert(ByteIdx::new(1), "x\ny")))?;

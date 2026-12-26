@@ -1,6 +1,6 @@
 //! Where the paths an agent sends lie (design G20, plan M8.3, M8.4).
 //!
-//! An agent is a program from outside vied, and a hostile or confused one could ask to read
+//! An agent is a program from outside guru, and a hostile or confused one could ask to read
 //! SSH keys or write shell startup files or `.git/hooks/`. Every path it sends for a read or a
 //! write is therefore resolved through the environment, following symbolic links, and
 //! compared with the project root, also resolved: the core asks the user each time for a path
@@ -27,8 +27,8 @@ use crate::lsp::confine::{protected_dir, under};
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::acp::normalize;
-/// use vied::core::location::EnvPath;
+/// use guru::acp::normalize;
+/// use guru::core::location::EnvPath;
 ///
 /// let path = normalize(&EnvPath::new("/p//src/./../../etc/passwd")?);
 /// assert_eq!(path.to_string(), "/etc/passwd");
@@ -242,8 +242,8 @@ mod tests {
         assert_eq!(place(&env, &root, &path("/p/hooks/pre-commit")).await, git);
         assert_eq!(place(&env, &root, &path("/p/.GIT/config")).await, git);
         assert_eq!(
-            place(&env, &root, &path("/p/.vied/config.toml")).await,
-            Place::Protected(".vied".into())
+            place(&env, &root, &path("/p/.guru/config.toml")).await,
+            Place::Protected(".guru".into())
         );
     }
 }

@@ -19,7 +19,7 @@ permissions:
 jobs:
   build-and-test:
     name: Build, Lint, and Test (${{ matrix.os }})
-    # vied supports Linux and macOS hosts (NFR-8).
+    # guru supports Linux and macOS hosts (NFR-8).
     strategy:
       fail-fast: false
       matrix:

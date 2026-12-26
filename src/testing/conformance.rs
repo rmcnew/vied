@@ -488,7 +488,7 @@ pub async fn check_processes(env: &EnvHandle) -> Result<(), ConformanceError> {
 
     let check = "missing programs are not found";
     match env
-        .spawn(&CommandSpec::new("vied-no-such-program-for-conformance"))
+        .spawn(&CommandSpec::new("guru-no-such-program-for-conformance"))
         .await
     {
         Err(e) if e.kind() == EnvErrorKind::NotFound => Ok(()),

@@ -363,7 +363,7 @@ fn trust_revoke_stops_the_projects_servers() {
     let _ = keys(&mut editor, ":Trust show<CR>");
     assert_eq!(
         message_text(&editor),
-        "vied: no project has been trusted or distrusted"
+        "guru: no project has been trusted or distrusted"
     );
 }
 
@@ -466,7 +466,7 @@ fn revoking_a_project_covered_from_above_names_the_decision_that_covers_it() {
     let effects = keys(&mut editor, ":Trust revoke /test/sub<CR>");
     assert_eq!(
         message_text(&editor),
-        "vied: /test/sub has no decision of its own; the decision about /test covers it \
+        "guru: /test/sub has no decision of its own; the decision about /test covers it \
          (:Trust revoke /test takes that back)"
     );
     assert!(
@@ -1633,7 +1633,7 @@ fn a_rename_across_files_reads_them_and_undoes_per_buffer() {
     assert_eq!(other.as_deref(), Some("new();\n"));
     assert_eq!(
         message_text(&editor),
-        "vied: renamed in 2 files; :wa writes them"
+        "guru: renamed in 2 files; :wa writes them"
     );
     let _ = keys(&mut editor, "u");
     assert_eq!(
@@ -1841,7 +1841,7 @@ fn wqa_with_format_on_save_writes_every_buffer_then_quits() {
     assert_eq!(second.len(), 1, "b.txt is written too: {effects:?}");
     assert_eq!(second[0].location, Location::local(path("/test/b.txt")));
     let _ = write_done(&mut editor, &second[0]);
-    assert!(editor.exit_status().is_some(), "and vied quits");
+    assert!(editor.exit_status().is_some(), "and guru quits");
 }
 
 #[test]
@@ -1906,7 +1906,7 @@ fn another_write_waits_while_a_buffer_is_formatted_before_its_write() {
     assert!(writes(&effects).is_empty());
     assert_eq!(
         message_text(&editor),
-        "vied: a buffer is being formatted before it is written; try again"
+        "guru: a buffer is being formatted before it is written; try again"
     );
     let effects = respond(&mut editor, id, ClientResponse::TextEdits(Vec::new()));
     assert_eq!(writes(&effects).len(), 1, "the waiting write goes on");
@@ -1954,7 +1954,7 @@ fn a_servers_question_is_asked_and_answered() {
 fn project(text: &str) -> crate::core::trust::ProjectConfigFile {
     crate::core::trust::ProjectConfigFile {
         root: path("/test"),
-        path: path("/test/.vied/config.toml"),
+        path: path("/test/.guru/config.toml"),
         text: text.into(),
         hash: blake3::hash(text.as_bytes()).to_hex().to_string(),
         commands: vec!["makeprg = make all".into()],
@@ -2049,7 +2049,7 @@ fn trust_shows_how_a_changed_project_configuration_changed() {
     assert_eq!(
         shown,
         [
-            "/test/.vied/config.toml changed since it was approved:",
+            "/test/.guru/config.toml changed since it was approved:",
             "@@ -11,5 +11,5 @@",
             "  # note 11",
             "  # note 12",
@@ -2086,7 +2086,7 @@ fn trust_shows_how_a_changed_project_configuration_changed() {
     assert_eq!(
         shown.first().map(String::as_str),
         Some(
-            "vied: the approved copy of /test/.vied/config.toml could not be read: No such file \
+            "guru: the approved copy of /test/.guru/config.toml could not be read: No such file \
              or directory"
         )
     );
@@ -2236,7 +2236,7 @@ fn bare_trust_in_a_remote_file_asks_about_its_repository_not_the_local_project()
     assert_eq!(editor.trust_of(EnvId::Local, &path("/test")), Some(false));
     assert_eq!(
         message_text(&editor),
-        "vied: ssh://build/srv/app is trusted"
+        "guru: ssh://build/srv/app is trusted"
     );
     let _ = keys(&mut editor, ":Trust revoke<CR>");
     assert_eq!(editor.trust_of(host, &path("/srv/app")), None);
@@ -2338,15 +2338,15 @@ fn a_server_the_configuration_no_longer_gives_a_language_stops() {
 fn trust_and_lsp_commands_report_their_mistakes() {
     let (mut editor, _, _) = editor_on("x\n", trusted());
     let _ = keys(&mut editor, ":Lsp bogus<CR>");
-    assert_eq!(message_text(&editor), "vied: unknown :Lsp action \"bogus\"");
+    assert_eq!(message_text(&editor), "guru: unknown :Lsp action \"bogus\"");
     let _ = keys(&mut editor, ":Lsp restart<CR>");
     assert_eq!(
         message_text(&editor),
-        "vied: no language server is attached to this buffer"
+        "guru: no language server is attached to this buffer"
     );
     let _ = keys(&mut editor, ":Trust revoke /nowhere<CR>");
     assert_eq!(
         message_text(&editor),
-        "vied: no decision about /nowhere to revoke"
+        "guru: no decision about /nowhere to revoke"
     );
 }

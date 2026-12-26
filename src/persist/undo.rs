@@ -1,6 +1,6 @@
 //! Undo files (design §5.4, §18, plan M9.1, Q5).
 //!
-//! A file's undo tree is kept in `$XDG_STATE_HOME/vied/undo/<key>`, where the key is the
+//! A file's undo tree is kept in `$XDG_STATE_HOME/guru/undo/<key>`, where the key is the
 //! BLAKE3 hash of the file's location ([`location_key`]). An undo file is a magic number
 //! ([`UNDO_MAGIC`]), the format version as four big-endian bytes ([`UNDO_VERSION`]), and then
 //! JSON: the location, the BLAKE3 hash of the file's contents as they were written, and the
@@ -10,7 +10,7 @@
 //! is read again. It is used only if the hash of the contents read is the hash it was written
 //! with, and if [`UndoTree::validate`] finds every change applies to the text; otherwise the
 //! undo file is removed and the editor says why (`:help undo-persistence`). An undo file
-//! written by a newer vied is left alone.
+//! written by a newer guru is left alone.
 //!
 //! Like recovery data, undo files have mode 0600 in a directory of mode 0700, and are never
 //! read through a symbolic link. They are written to a temporary file of this process's own,
@@ -29,7 +29,7 @@ use crate::core::event::{UndoLoad, UndoRead, UndoSave};
 use crate::core::undo::{UndoTree, UndoTreeError};
 
 /// The bytes an undo file starts with.
-pub const UNDO_MAGIC: &[u8; 8] = b"VIEDUNDO";
+pub const UNDO_MAGIC: &[u8; 8] = b"GURUUNDO";
 
 /// The format version of undo files.
 pub const UNDO_VERSION: u32 = 1;
@@ -44,10 +44,10 @@ const HEADER_LEN: usize = UNDO_MAGIC.len() + 4;
 #[derive(Debug, thiserror::Error)]
 pub enum UndoFileError {
     /// The file does not start with the magic number.
-    #[error("it is not a vied undo file")]
+    #[error("it is not a guru undo file")]
     NotUndoFile,
-    /// The file was written by a newer vied.
-    #[error("it was written by a newer version of vied (format {version})")]
+    /// The file was written by a newer guru.
+    #[error("it was written by a newer version of guru (format {version})")]
     Newer {
         /// The file's format version.
         version: u32,
@@ -116,9 +116,9 @@ pub struct DecodedUndo {
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::time::Duration;
-/// use vied::core::location::{EnvPath, Location};
-/// use vied::core::undo::UndoTree;
-/// use vied::persist::undo::{UNDO_MAGIC, decode, encode};
+/// use guru::core::location::{EnvPath, Location};
+/// use guru::core::undo::UndoTree;
+/// use guru::persist::undo::{UNDO_MAGIC, decode, encode};
 ///
 /// let location = Location::local(EnvPath::new("/home/a/notes.txt")?);
 /// let tree = UndoTree::new(Duration::from_secs(5));
@@ -207,7 +207,7 @@ pub fn save(dir: &Path, save: &UndoSave, limit: u64) -> Result<(), UndoFileError
 }
 
 /// Reads a buffer's undo file from `dir` and checks it against the text just read. An undo
-/// file that cannot be used is removed, unless a newer vied wrote it.
+/// file that cannot be used is removed, unless a newer guru wrote it.
 #[must_use]
 pub fn load(dir: &Path, load: &UndoLoad, limit: u64) -> UndoRead {
     let path = dir.join(location_key(&load.location));
@@ -383,14 +383,14 @@ mod tests {
             Err(UndoFileError::Newer { version }) if version == UNDO_VERSION + 1
         ));
         assert!(matches!(
-            decode(b"VIEDUND"),
+            decode(b"GURUUND"),
             Err(UndoFileError::NotUndoFile)
         ));
         assert!(matches!(
-            decode(b"VIEDUNDO\0\0\0\x01{"),
+            decode(b"GURUUNDO\0\0\0\x01{"),
             Err(UndoFileError::Json(_))
         ));
-        // A newer vied's undo file stays for it.
+        // A newer guru's undo file stays for it.
         let tmp = tempfile::tempdir().map_err(io_error("make a directory"))?;
         let dir = tmp.path().join("undo");
         store::create_dir(&dir).map_err(io_error("create"))?;

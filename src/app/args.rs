@@ -36,9 +36,9 @@ pub enum ArgsError {
 /// The most files `-d` compares (Vim's limit of buffers in diff mode).
 pub const MAX_DIFF_FILES: usize = crate::core::diff::MAX_BUFFERS;
 
-/// vied: a terminal text editor with Vim key bindings.
+/// guru: a terminal text editor with Vim key bindings.
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
-#[command(name = "vied", version, about)]
+#[command(name = "guru", version, about)]
 pub struct Args {
     /// Files to edit. `+{command}` runs an ex command after the first file has been read:
     /// `+{N}` goes to line N, `+` to the last line, and `+/{pattern}` to the first line that
@@ -78,7 +78,7 @@ pub struct Args {
     #[arg(long = "window-count", value_name = "N", hide = true)]
     pub window_count: Option<usize>,
 
-    /// Log level: error, warn, info, debug, or trace (overrides VIED_LOG and the
+    /// Log level: error, warn, info, debug, or trace (overrides GURU_LOG and the
     /// configuration).
     #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
     pub log_level: Option<LogLevel>,
@@ -120,9 +120,9 @@ impl Args {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::editor::Arrangement;
+    /// use guru::core::editor::Arrangement;
     ///
-    /// let args = vied::app::Args::try_parse_vim(["vied", "-O2", "a", "b", "c"])?;
+    /// let args = guru::app::Args::try_parse_vim(["guru", "-O2", "a", "b", "c"])?;
     /// assert_eq!(args.arrangement(), Some((Arrangement::SideBySide, Some(2))));
     /// # Ok(())
     /// # }
@@ -177,9 +177,9 @@ impl Args {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use clap::Parser;
     ///
-    /// let args = vied::app::Args::try_parse_from(["vied", "-d", "a.txt", "b.txt"])?;
+    /// let args = guru::app::Args::try_parse_from(["guru", "-d", "a.txt", "b.txt"])?;
     /// args.check_diff()?;
-    /// let one = vied::app::Args::try_parse_from(["vied", "-d", "a.txt"])?;
+    /// let one = guru::app::Args::try_parse_from(["guru", "-d", "a.txt"])?;
     /// assert!(one.check_diff().is_err());
     /// # Ok(())
     /// # }
@@ -202,7 +202,7 @@ impl Args {
     /// use clap::Parser;
     /// use std::path::Path;
     ///
-    /// let args = vied::app::Args::try_parse_from(["vied", "+3", "a.txt", "--", "+b"])?;
+    /// let args = guru::app::Args::try_parse_from(["guru", "+3", "a.txt", "--", "+b"])?;
     /// assert_eq!(args.paths().collect::<Vec<_>>(), [Path::new("a.txt"), Path::new("+b")]);
     /// # Ok(())
     /// # }
@@ -229,7 +229,7 @@ impl Args {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use clap::Parser;
     ///
-    /// let args = vied::app::Args::try_parse_from(["vied", "+", "a.txt", "+/foo"])?;
+    /// let args = guru::app::Args::try_parse_from(["guru", "+", "a.txt", "+/foo"])?;
     /// assert_eq!(args.commands()?, ["$", "/foo"]);
     /// # Ok(())
     /// # }
@@ -263,22 +263,22 @@ mod tests {
 
     #[test]
     fn files_and_flags_parse() -> Result<(), clap::Error> {
-        let args = Args::try_parse_from(["vied", "--clean", "--log-level", "debug", "a.txt", "b"])?;
+        let args = Args::try_parse_from(["guru", "--clean", "--log-level", "debug", "a.txt", "b"])?;
         assert!(args.clean);
         assert!(!args.read_only && !args.binary);
         assert_eq!(args.log_level, Some(LogLevel::Debug));
         assert_eq!(args.files, [PathBuf::from("a.txt"), PathBuf::from("b")]);
-        assert!(Args::try_parse_from(["vied", "--log-level", "loud"]).is_err());
-        let args = Args::try_parse_from(["vied", "-R", "-b", "x"])?;
+        assert!(Args::try_parse_from(["guru", "--log-level", "loud"]).is_err());
+        let args = Args::try_parse_from(["guru", "-R", "-b", "x"])?;
         assert!(args.read_only && args.binary && !args.recover);
         assert_eq!(args.files, [PathBuf::from("x")]);
-        assert!(Args::try_parse_from(["vied", "-r"])?.recover);
+        assert!(Args::try_parse_from(["guru", "-r"])?.recover);
         Ok(())
     }
 
     #[test]
     fn plus_arguments_are_commands_and_names_after_dashes_are_files() -> Result<(), clap::Error> {
-        let args = Args::try_parse_from(["vied", "+12", "a", "+", "+/x y", "--", "+b", "-c"])?;
+        let args = Args::try_parse_from(["guru", "+12", "a", "+", "+/x y", "--", "+b", "-c"])?;
         let paths: Vec<&Path> = args.paths().collect();
         assert_eq!(paths, [Path::new("a"), Path::new("+b"), Path::new("-c")]);
         assert_eq!(
@@ -291,30 +291,30 @@ mod tests {
     #[test]
     fn o_upper_o_and_p_take_a_count_as_vim_does() -> Result<(), clap::Error> {
         let parse = |argv: &[&str]| Args::try_parse_vim(argv.iter().copied());
-        assert_eq!(parse(&["vied", "a"])?.arrangement(), None);
+        assert_eq!(parse(&["guru", "a"])?.arrangement(), None);
         assert_eq!(
-            parse(&["vied", "-o", "a", "b"])?.arrangement(),
+            parse(&["guru", "-o", "a", "b"])?.arrangement(),
             Some((Arrangement::Stacked, None))
         );
         assert_eq!(
-            parse(&["vied", "-O3", "a"])?.arrangement(),
+            parse(&["guru", "-O3", "a"])?.arrangement(),
             Some((Arrangement::SideBySide, Some(3)))
         );
         assert_eq!(
-            parse(&["vied", "-p12", "a"])?.arrangement(),
+            parse(&["guru", "-p12", "a"])?.arrangement(),
             Some((Arrangement::TabPages, Some(12)))
         );
         assert_eq!(
-            parse(&["vied", "-p0"])?.arrangement(),
+            parse(&["guru", "-p0"])?.arrangement(),
             Some((Arrangement::TabPages, None))
         );
         // The last of them wins, keeping a count given before, as in Vim.
         assert_eq!(
-            parse(&["vied", "-o2", "-p"])?.arrangement(),
+            parse(&["guru", "-o2", "-p"])?.arrangement(),
             Some((Arrangement::TabPages, Some(2)))
         );
         // After `--`, a name like the option is a file.
-        let args = parse(&["vied", "--", "-o3"])?;
+        let args = parse(&["guru", "--", "-o3"])?;
         assert_eq!(args.arrangement(), None);
         assert_eq!(args.paths().collect::<Vec<_>>(), [Path::new("-o3")]);
         Ok(())
@@ -327,15 +327,15 @@ mod tests {
     fn a_window_count_limits_the_windows_of_diff_mode_as_in_vim() -> Result<(), clap::Error> {
         let parse = |argv: &[&str]| Args::try_parse_vim(argv.iter().copied());
         assert_eq!(
-            parse(&["vied", "-d", "a", "b"])?.arrangement(),
+            parse(&["guru", "-d", "a", "b"])?.arrangement(),
             Some((Arrangement::SideBySide, None))
         );
         assert_eq!(
-            parse(&["vied", "-d", "-o", "a", "b"])?.arrangement(),
+            parse(&["guru", "-d", "-o", "a", "b"])?.arrangement(),
             Some((Arrangement::Stacked, None))
         );
         assert_eq!(
-            parse(&["vied", "-d", "-o1", "a", "b"])?.arrangement(),
+            parse(&["guru", "-d", "-o1", "a", "b"])?.arrangement(),
             Some((Arrangement::Stacked, Some(1)))
         );
         Ok(())
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn more_than_ten_commands_are_refused() -> Result<(), clap::Error> {
-        let mut argv = vec!["vied".to_string()];
+        let mut argv = vec!["guru".to_string()];
         argv.extend((1..=MAX_COMMANDS).map(|n| format!("+{n}")));
         assert_eq!(
             Args::try_parse_from(&argv)?.commands().map(|c| c.len()),
@@ -361,7 +361,7 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
         let argv = [
-            OsString::from("vied"),
+            OsString::from("guru"),
             OsString::from_vec(b"+/caf\xe9".to_vec()),
         ];
         let args = Args::try_parse_from(argv)?;

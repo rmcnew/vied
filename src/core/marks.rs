@@ -430,9 +430,9 @@ impl TagStack {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::buffer::BufferId;
-    /// use vied::core::marks::{Jump, TagStack, TagStackError};
-    /// use vied::core::text::Position;
+    /// use guru::core::buffer::BufferId;
+    /// use guru::core::marks::{Jump, TagStack, TagStackError};
+    /// use guru::core::text::Position;
     ///
     /// let mut stack = TagStack::default();
     /// assert_eq!(stack.pop(1), Err(TagStackError::Empty));

@@ -1,6 +1,6 @@
 //! The help pages and their tags (`:help`, plan M2.2, design §6.8).
 //!
-//! The pages are the Markdown files in `runtime/doc/`, compiled into vied with
+//! The pages are the Markdown files in `runtime/doc/`, compiled into guru with
 //! `include_str!` and rendered as [`page`] describes. Every tag names one place on one page;
 //! `:help {topic}` goes to the tag that matches `topic` best, ranked as Vim ranks help tags.
 
@@ -99,13 +99,13 @@ impl Default for HelpIndex {
 }
 
 impl HelpIndex {
-    /// Renders vied's help pages and indexes their tags. Where two pages define a tag, the
+    /// Renders guru's help pages and indexes their tags. Where two pages define a tag, the
     /// first wins (a test keeps tags unique).
     ///
     /// # Examples
     ///
     /// ```
-    /// use vied::core::help::HelpIndex;
+    /// use guru::core::help::HelpIndex;
     ///
     /// let help = HelpIndex::new();
     /// assert_eq!(help.search(":subst").first().map(String::as_str), Some(":substitute"));

@@ -21,7 +21,7 @@ use crate::core::keymap::KeyInput;
 /// Takes over the terminal: raw mode, the alternate screen, bracketed paste, and focus events.
 ///
 /// Uses `ratatui::try_init()`, which also installs a panic hook that restores the terminal, so
-/// vied's own panic hook must be installed first (design §4.6).
+/// guru's own panic hook must be installed first (design §4.6).
 ///
 /// # Errors
 ///
@@ -61,7 +61,7 @@ pub fn disable_modes() -> io::Result<()> {
 }
 
 /// Takes the terminal over again after [`leave`], when a program it was handed to has ended or
-/// vied was continued after `CTRL-Z` (design §8.5). Unlike [`enter`], it installs no second
+/// guru was continued after `CTRL-Z` (design §8.5). Unlike [`enter`], it installs no second
 /// panic hook; the caller redraws the whole screen.
 ///
 /// # Errors

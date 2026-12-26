@@ -425,7 +425,7 @@ impl Editor {
             Ok(Some(text)) => Theme::parse(name, &text, path, depth),
             Ok(None) => Theme::built_in(name, depth),
             Err(message) => {
-                self.error(format!("vied: could not read \"{path}\": {message}"));
+                self.error(format!("guru: could not read \"{path}\": {message}"));
                 return;
             }
         };
@@ -725,13 +725,13 @@ mod tests {
         );
 
         let (mut editor, buffer) =
-            editor_on("main.vied", "fn main() {}\n", EditorConfig::default());
+            editor_on("main.guru", "fn main() {}\n", EditorConfig::default());
         let filetype_of = |editor: &Editor| editor.buffer(buffer).map(filetype);
         assert_eq!(filetype_of(&editor).as_deref(), Some(""));
         let rule = PresentationConfig {
             languages: vec![crate::core::syntax::LanguageConfig {
                 name: "rust".to_string(),
-                extensions: vec!["vied".to_string()],
+                extensions: vec!["guru".to_string()],
                 ..Default::default()
             }],
             ..PresentationConfig::default()
@@ -749,7 +749,7 @@ mod tests {
 
     fn with_config_file() -> EditorConfig {
         EditorConfig {
-            config_file: Some(EnvPath::new("/home/u/.config/vied/config.toml").expect("path")),
+            config_file: Some(EnvPath::new("/home/u/.config/guru/config.toml").expect("path")),
             color_depth: ColorDepth::TrueColor,
             ..EditorConfig::default()
         }
@@ -768,7 +768,7 @@ mod tests {
             panic!("`:colorscheme` reads the theme file: {effects:?}");
         };
         assert_eq!(name, "light");
-        assert_eq!(path.to_string(), "/home/u/.config/vied/themes/light.toml");
+        assert_eq!(path.to_string(), "/home/u/.config/guru/themes/light.toml");
         // No such file: the built-in theme of that name.
         let _ = editor.handle(Event::Service(ServiceMessage::ThemeLoaded {
             name,
@@ -783,7 +783,7 @@ mod tests {
         let _ = keys(&mut editor, ":colo mine<CR>");
         let _ = editor.handle(Event::Service(ServiceMessage::ThemeLoaded {
             name: "mine".into(),
-            path: "/home/u/.config/vied/themes/mine.toml".into(),
+            path: "/home/u/.config/guru/themes/mine.toml".into(),
             result: Ok(Some("[groups]\nNormal = { fg = \"#ff0000\" }\n".into())),
         }));
         assert_eq!(editor.theme().name(), "mine");
@@ -805,7 +805,7 @@ mod tests {
         let _ = keys(&mut editor, ":colo nosuch<CR>");
         let _ = editor.handle(Event::Service(ServiceMessage::ThemeLoaded {
             name: "nosuch".into(),
-            path: "/home/u/.config/vied/themes/nosuch.toml".into(),
+            path: "/home/u/.config/guru/themes/nosuch.toml".into(),
             result: Ok(None),
         }));
         assert_eq!(

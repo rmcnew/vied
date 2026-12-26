@@ -1,8 +1,8 @@
-# vied help {#help} {#help.md}
+# guru help {#help} {#help.md}
 
-vied is a terminal text editor with Vim's key bindings and editing grammar. These pages
-describe vied as it is: where vied does what Vim does, they say so briefly, and where it
-differs, they say how. The differences are collected in [vied-differences](#).
+guru is a terminal text editor with Vim's key bindings and editing grammar. These pages
+describe guru as it is: where guru does what Vim does, they say so briefly, and where it
+differs, they say how. The differences are collected in [guru-differences](#).
 
 ## Using help {#online-help}
 
@@ -55,12 +55,12 @@ the entries gone back from.
 Help buffers are read-only: ['modifiable'](#) is off, so they cannot be changed. They are not
 in the buffer list; `:ls!` shows them. The window that shows one has no line numbers.
 
-Each page is a Markdown file in vied's source, under `runtime/doc/`. Tags are shown as
+Each page is a Markdown file in guru's source, under `runtime/doc/`. Tags are shown as
 `*tag*` and links as `|text|`, as in Vim's help.
 
 | Page | Contents |
 |------|----------|
-| [starting.md](#starting) | Starting vied, the command line, the configuration file |
+| [starting.md](#starting) | Starting guru, the command line, the configuration file |
 | [editing.md](#editing-files) | Files, buffers, saving, encodings, binary files |
 | [recovery.md](#recovery) | Crash recovery |
 | [motion.md](#motion.txt) | Motions, text objects, marks, jumps, scrolling |
@@ -82,4 +82,4 @@ Each page is a Markdown file in vied's source, under `runtime/doc/`. Tags are sh
 | [agent.md](#agent) | The AI agent pane: agents, prompts, permissions, and review |
 | [options.md](#options) | Options and `:set` |
 | [various.md](#various) | Other commands |
-| [differences.md](#vied-differences) | Where vied differs from Vim |
+| [differences.md](#guru-differences) | Where guru differs from Vim |

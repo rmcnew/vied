@@ -250,8 +250,8 @@ impl Parsers {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::syntax::{Grammar, Languages, Parsers, parse};
-/// use vied::core::text::Text;
+/// use guru::core::syntax::{Grammar, Languages, Parsers, parse};
+/// use guru::core::text::Text;
 ///
 /// if Grammar::Rust.is_built_in() {
 ///     let text = Text::from("fn main() {}\n");
@@ -287,8 +287,8 @@ pub fn parse(
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::syntax::{Grammar, Injections, Languages, Parsers, parse_with_injections};
-/// use vied::core::text::Text;
+/// use guru::core::syntax::{Grammar, Injections, Languages, Parsers, parse_with_injections};
+/// use guru::core::text::Text;
 ///
 /// if Grammar::Html.is_built_in() && Grammar::JavaScript.is_built_in() {
 ///     let text = Text::from("<script>let x = 1;</script>\n");

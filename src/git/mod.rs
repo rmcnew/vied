@@ -41,11 +41,11 @@ const BLAME_LIMIT: u64 = 1024 * 1024;
 /// The most of a failing `git`'s standard error kept for its message.
 const ERROR_LIMIT: u64 = 4096;
 
-/// The variables of vied's environment that `git` does not get. A `git` that starts vied
+/// The variables of guru's environment that `git` does not get. A `git` that starts guru
 /// (as the editor of a commit message, or from a hook) gives it the variables that name its
 /// own repository (the list of `git rev-parse --local-env-vars`, which `git` itself clears
 /// before it works in another repository, such as a submodule), and its author. Taken over,
-/// they would make `git` read another repository than the one vied found and the user
+/// they would make `git` read another repository than the one guru found and the user
 /// trusted (plan A12), or another index.
 const REMOVED_VARIABLES: &[&str] = &[
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -77,7 +77,7 @@ const REMOVED_VARIABLES: &[&str] = &[
 pub struct GitConfig {
     /// The program, looked up in `PATH`.
     pub program: OsString,
-    /// Variables added to its environment, after vied's own (tests isolate `git` from the
+    /// Variables added to its environment, after guru's own (tests isolate `git` from the
     /// user's configuration with them).
     pub env: Vec<(OsString, OsString)>,
     /// How long one `git` may run.

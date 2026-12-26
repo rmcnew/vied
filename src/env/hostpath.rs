@@ -27,7 +27,7 @@ use super::{DirEntry, FileKind};
 /// Why the host path cannot be used.
 #[derive(Debug)]
 pub(super) enum HostError {
-    /// The path contains a symbolic link, or a component vied does not open itself (`.`,
+    /// The path contains a symbolic link, or a component guru does not open itself (`.`,
     /// `..`): the container handles it.
     Link,
     /// The file system refused.
@@ -316,7 +316,7 @@ fn dir_identity(root: &Path, rest: &[u8]) -> Result<(u64, u64), HostError> {
 /// Whether the container whose process is `pid` sees `source`, a directory of this machine,
 /// at `destination` (review M7 H-1): `destination` in the process's root is the same
 /// directory, by device and inode, as `source` here. A single-file mount fails, as does
-/// anything vied may not look at.
+/// anything guru may not look at.
 #[cfg(target_os = "linux")]
 pub(super) fn container_sees(pid: u32, source: &Path, destination: &[u8]) -> bool {
     let root = PathBuf::from(format!("/proc/{pid}/root"));
@@ -326,8 +326,8 @@ pub(super) fn container_sees(pid: u32, source: &Path, destination: &[u8]) -> boo
     }
 }
 
-/// Whether the process `pid` runs in a mount namespace other than vied's, as a container's
-/// does. A process in vied's own namespace sees vied's files: an engine elsewhere may report
+/// Whether the process `pid` runs in a mount namespace other than guru's, as a container's
+/// does. A process in guru's own namespace sees guru's files: an engine elsewhere may report
 /// the id of a process that happens to exist here.
 #[cfg(target_os = "linux")]
 pub(super) fn own_mount_namespace(pid: u32) -> bool {
@@ -341,8 +341,8 @@ pub(super) fn own_mount_namespace(pid: u32) -> bool {
 }
 
 /// The user id on this machine of the user `uid` in the container whose process is `pid`,
-/// from its user namespace's map. A container in vied's own user namespace (a rootful engine
-/// run by root) has vied's ids; its map would tell them in the parent namespace instead.
+/// from its user namespace's map. A container in guru's own user namespace (a rootful engine
+/// run by root) has guru's ids; its map would tell them in the parent namespace instead.
 #[cfg(target_os = "linux")]
 pub(super) fn host_uid(pid: u32, uid: u32) -> Option<u32> {
     let theirs = std::fs::read_link(format!("/proc/{pid}/ns/user")).ok()?;
@@ -407,7 +407,7 @@ pub(super) struct HostWrite {
 
 impl HostWrite {
     /// Starts a write of `path` if the host path may be used for it (design §10.4): the file
-    /// and its directory belong to `uid` (the user vied runs as) and the file has one link;
+    /// and its directory belong to `uid` (the user guru runs as) and the file has one link;
     /// `Ok(None)` otherwise, when the container writes it so that ownership stays right.
     pub(super) fn begin(
         path: &Beneath,
@@ -742,7 +742,7 @@ mod tests {
         std::fs::write(&file, "x").expect("write");
         let file_path = file.to_string_lossy().into_owned();
         assert!(!container_sees(pid, &file, file_path.as_bytes()));
-        // vied's own process is in vied's mount namespace: no container is.
+        // guru's own process is in guru's mount namespace: no container is.
         assert!(!own_mount_namespace(pid));
         assert!(!own_mount_namespace(u32::MAX));
     }
@@ -760,7 +760,7 @@ mod tests {
         assert_eq!(passwd_uid(passwd, "vscode"), Some(1000));
         assert_eq!(passwd_uid(passwd, "root"), Some(0));
         assert_eq!(passwd_uid(passwd, "nobody"), None);
-        // A process in vied's own user namespace has vied's ids, even where that namespace
+        // A process in guru's own user namespace has guru's ids, even where that namespace
         // is itself mapped (as in a rootless development container).
         assert_eq!(host_uid(std::process::id(), 1234), Some(1234));
     }

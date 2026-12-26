@@ -137,7 +137,7 @@ pub(super) struct ListingWait {
     target: ListingTarget,
 }
 
-/// The characters escaped in a file name put on the command line: those that vied's
+/// The characters escaped in a file name put on the command line: those that guru's
 /// commands give a meaning (Vim's `vim_strsave_fnameescape()`).
 const FILE_ESCAPED: &[char] = &[' ', '\t', '\\', '%', '#', '|', '"'];
 
@@ -172,7 +172,7 @@ fn theme_names(word: &str, files: &[ListedEntry]) -> Vec<String> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::editor::fnameescape;
+/// use guru::core::editor::fnameescape;
 ///
 /// assert_eq!(fnameescape("ssh://h/~/a b%"), "ssh://h/~/a\\ b\\%");
 /// ```
@@ -210,7 +210,7 @@ fn unescape_file_name(word: &str) -> String {
     out
 }
 
-/// The subcommands of vied's own commands, as completion offers them and the help documents
+/// The subcommands of guru's own commands, as completion offers them and the help documents
 /// them: each has the tag `:{Command}-{subcommand}` (`:help :Lsp-info`), and `:Git hunk`'s
 /// have `:Git-hunk-{subcommand}`. `:Pick`'s are the picker's sources.
 pub(super) const SUBCOMMANDS: &[(&str, &[&str])] = &[
@@ -812,8 +812,8 @@ mod tests {
     }
 
     #[test]
-    fn every_vied_subcommand_has_a_help_tag() {
-        // Plan M9.3: the help coverage test extended to vied's commands.
+    fn every_guru_subcommand_has_a_help_tag() {
+        // Plan M9.3: the help coverage test extended to guru's commands.
         let help = crate::core::help::HelpIndex::new();
         let mut tags: Vec<String> = SUBCOMMANDS
             .iter()
@@ -832,7 +832,7 @@ mod tests {
         );
         let missing: Vec<&String> = tags.iter().filter(|t| help.tag(t).is_none()).collect();
         assert!(missing.is_empty(), "subcommands without help: {missing:?}");
-        // Each command of the table is one of vied's commands.
+        // Each command of the table is one of guru's commands.
         for (command, _) in SUBCOMMANDS {
             let name = command.split(' ').next().unwrap_or_default();
             assert!(help.tag(&format!(":{name}")).is_some(), ":{name}");

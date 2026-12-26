@@ -2,7 +2,7 @@
 //! tables, the built-in presets, and the servers each language uses (`language_servers` in
 //! `[languages.<name>]`).
 //!
-//! Presets only name commands; vied installs nothing. A server whose program is not found on
+//! Presets only name commands; guru installs nothing. A server whose program is not found on
 //! the environment's `PATH` is left out quietly (`:Lsp info` says so), so that opening a file
 //! never asks about a server that cannot run.
 
@@ -38,7 +38,7 @@ pub struct ServerConfig {
     pub settings: Option<Value>,
     /// File names that mark a project's root, nearest first; `.git` is tried after them.
     pub root_markers: Vec<String>,
-    /// The longest message vied reads from it, in bytes (design G28).
+    /// The longest message guru reads from it, in bytes (design G28).
     pub message_limit: usize,
     /// How long a request may wait for its response.
     pub request_timeout: Duration,
@@ -171,7 +171,7 @@ fn presets() -> Vec<(ServerConfig, &'static [&'static str])> {
     ]
 }
 
-/// The language servers vied knows and the servers of each language.
+/// The language servers guru knows and the servers of each language.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LspConfig {
     servers: BTreeMap<String, ServerConfig>,
@@ -192,7 +192,7 @@ impl LspConfig {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::lsp::config::{LanguageServers, LspConfig, ServerOverride};
+    /// use guru::core::lsp::config::{LanguageServers, LspConfig, ServerOverride};
     ///
     /// let config = LspConfig::new(
     ///     &[ServerOverride {
@@ -318,7 +318,7 @@ pub struct LanguageServers {
     pub format_on_save: Option<bool>,
 }
 
-/// The `languageId` the protocol names a vied language by: the same name, except for shell
+/// The `languageId` the protocol names a guru language by: the same name, except for shell
 /// scripts.
 #[must_use]
 pub fn language_id(language: &str) -> &str {
@@ -333,7 +333,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_preset_serves_a_language_vied_detects() {
+    fn every_preset_serves_a_language_guru_detects() {
         let known = crate::core::syntax::Languages::default();
         for (server, languages) in presets() {
             assert!(!server.command.is_empty(), "{}", server.name);

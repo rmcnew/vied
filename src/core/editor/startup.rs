@@ -1,4 +1,4 @@
-//! What the editor shows first (`vied [options] [file ...]`): the files of the command line in
+//! What the editor shows first (`guru [options] [file ...]`): the files of the command line in
 //! their order, arranged in windows or tab pages (`-o`, `-O`, `-p`), compared (`-d`), and the
 //! `+{command}` arguments run on the first.
 //!
@@ -40,10 +40,10 @@ impl From<Location> for StartupFile {
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::sync::Arc;
-/// use vied::core::clock::ManualClock;
-/// use vied::core::editor::{Arrangement, Editor, EditorConfig, Startup, StartupFile};
-/// use vied::core::event::Effect;
-/// use vied::core::location::{EnvPath, Location, RemoteName};
+/// use guru::core::clock::ManualClock;
+/// use guru::core::editor::{Arrangement, Editor, EditorConfig, Startup, StartupFile};
+/// use guru::core::event::Effect;
+/// use guru::core::location::{EnvPath, Location, RemoteName};
 ///
 /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
 /// let remote = RemoteName::parse("ssh://build/~/notes.md")?.ok_or("a remote name")?;
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_command_argument_runs_on_a_remote_file_in_the_home_once_it_is_read() {
-        // `vied +3 ssh://build/~/main.rs` ran `+3` on the empty buffer before connecting.
+        // `guru +3 ssh://build/~/main.rs` ran `+3` on the empty buffer before connecting.
         let mut editor = editor();
         let effects = editor.start(Startup {
             files: vec![remote("ssh://build/~/main.rs")],
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn diff_mode_compares_a_local_file_with_a_remote_one_in_the_home() {
-        // `vied -d a.txt ssh://build/~/b.txt` compared `a.txt` with an empty buffer.
+        // `guru -d a.txt ssh://build/~/b.txt` compared `a.txt` with an empty buffer.
         let mut editor = editor();
         let effects = editor.start(Startup {
             files: vec![local("/test/a.txt"), remote("ssh://build/~/b.txt")],
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn commands_after_one_that_waits_for_a_connection_wait_too() {
-        // `vied '+e ssh://build/~/x.txt' +3`: `+3` ran at once, on the empty buffer.
+        // `guru '+e ssh://build/~/x.txt' +3`: `+3` ran at once, on the empty buffer.
         let mut editor = editor();
         let effects = editor.start(Startup {
             commands: vec![
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn commands_after_one_that_reads_a_file_wait_for_it() {
-        // `vied a.txt '+e b.txt' +3`: as Vim reads `b.txt` before `+3`.
+        // `guru a.txt '+e b.txt' +3`: as Vim reads `b.txt` before `+3`.
         let mut editor = editor();
         let effects = editor.start(Startup {
             files: vec![local("/test/a.txt")],

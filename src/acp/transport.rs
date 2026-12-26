@@ -1,7 +1,7 @@
 //! The framing of the Agent Client Protocol: one JSON-RPC message per line, on the agent's
 //! standard input and output.
 //!
-//! An agent is a program from outside vied, so a line longer than the connection's limit ends
+//! An agent is a program from outside guru, so a line longer than the connection's limit ends
 //! the connection with an error (design G28) instead of being kept; the line is read into a
 //! buffer that never grows past the limit.
 
@@ -23,7 +23,7 @@ use crate::lsp::jsonrpc::{Message, RpcError};
 /// ```
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::acp::transport::read_line;
+/// use guru::acp::transport::read_line;
 ///
 /// let mut input: &[u8] = b"{}\n\n{\"a\":1}\r\n";
 /// assert_eq!(read_line(&mut input, 64).await?, Some(b"{}".to_vec()));
@@ -80,8 +80,8 @@ pub async fn read_line<R: AsyncBufRead + Unpin>(
 ///
 /// ```
 /// use serde_json::Value;
-/// use vied::acp::transport::frame;
-/// use vied::lsp::jsonrpc::Message;
+/// use guru::acp::transport::frame;
+/// use guru::lsp::jsonrpc::Message;
 ///
 /// let message = Message::Notification {
 ///     method: "session/cancel".into(),

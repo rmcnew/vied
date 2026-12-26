@@ -3,12 +3,12 @@
 //! The user configuration is a TOML file, read in two stages so that one mistake does not
 //! discard the rest of the file (design §17.3):
 //!
-//! 1. The whole file is parsed. A syntax error makes vied use the defaults for the whole file.
+//! 1. The whole file is parsed. A syntax error makes guru use the defaults for the whole file.
 //! 2. Each section is checked on its own, and each `[editor]` entry on its own through the
 //!    option registry, so only the faulty part is skipped.
 //!
 //! Errors carry the file, line, column, and key path, and are shown after startup; they never
-//! stop vied from starting. Each subsystem adds its own section in the phase that introduces
+//! stop guru from starting. Each subsystem adds its own section in the phase that introduces
 //! it; this module covers `[editor]`, `leader`, `[keymap.<mode>]`, `[files]`, `[persist]`,
 //! `[search]`, `[shell]`, `[log]`, `[languages.<name>]`, `[syntax]`, `[theme]`, and
 //! `[statusline]`.
@@ -43,10 +43,10 @@ use crate::env::{EnvErrorKind, EnvHandle, EnvPath};
 use crate::files::{DEFAULT_HASH_LIMIT, DEFAULT_MAX_FILE_SIZE, MIB};
 use crate::persist::DEFAULT_SYNC_MS;
 
-/// The largest configuration file vied reads.
+/// The largest configuration file guru reads.
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
-/// The largest theme file vied reads.
+/// The largest theme file guru reads.
 const MAX_THEME_BYTES: usize = 1024 * 1024;
 
 /// The largest value of `[files] max_file_size_mib`: 1 TiB.
@@ -67,7 +67,7 @@ const POLL_SECONDS: std::ops::RangeInclusive<u64> = 1..=3600;
 /// The largest value of `[shell] output_limit_mib`: 64 GiB.
 const MAX_SHELL_MIB: u64 = 64 * 1024;
 
-/// How much vied logs (`[log] level`, `--log-level`, `VIED_LOG`).
+/// How much guru logs (`[log] level`, `--log-level`, `GURU_LOG`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum LogLevel {
     /// Errors only.
@@ -125,7 +125,7 @@ pub struct Config {
     pub leader: KeyInput,
     /// `[log] level`, if set.
     pub log_level: Option<LogLevel>,
-    /// The largest file vied reads, in bytes (`[files] max_file_size_mib`).
+    /// The largest file guru reads, in bytes (`[files] max_file_size_mib`).
     pub max_file_size: u64,
     /// The largest file whose contents are hashed to notice changes, in bytes
     /// (`[files] hash_limit_mib`).
@@ -162,7 +162,7 @@ pub struct Config {
     pub persist_registers: bool,
 }
 
-/// How vied uses remote environments and containers (`[remote]`, `[container]`, design §10).
+/// How guru uses remote environments and containers (`[remote]`, `[container]`, design §10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteConfig {
     /// How long a connection may go unused before it is closed (`[remote]
@@ -255,7 +255,7 @@ pub enum ConfigError {
 
 /// Reads and checks the configuration file at `path`.
 ///
-/// A missing file is not an error: vied starts with its defaults.
+/// A missing file is not an error: guru starts with its defaults.
 pub async fn load(env: &EnvHandle, path: &EnvPath) -> (Config, Vec<ConfigError>) {
     load_with_project(env, path, None).await
 }
@@ -277,7 +277,7 @@ pub async fn load_with_project(
                 message: "the file is not UTF-8".into(),
             }),
         },
-        // The project's own file, when vied has no user configuration.
+        // The project's own file, when guru has no user configuration.
         Err(e) if e.kind() == EnvErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(ConfigError::Read {
             file: file.clone(),
@@ -524,8 +524,8 @@ const KEYMAP_MODES: &str = "normal, visual, select, operator, insert, or command
 /// # Examples
 ///
 /// ```
-/// use vied::config::parse;
-/// use vied::core::options::{OptionContext, OptionId};
+/// use guru::config::parse;
+/// use guru::core::options::{OptionContext, OptionId};
 ///
 /// let (config, errors) = parse("[editor]\ntabstop = 4\nnumbr = true\n", "config.toml");
 /// assert_eq!(config.options.number(OptionId::TabStop, OptionContext::default()), 4);
@@ -1693,7 +1693,7 @@ colour = true
     #[tokio::test]
     async fn a_missing_file_means_defaults_without_errors() {
         let env = EnvHandle::new(Arc::new(MemoryEnv::new()));
-        let path = EnvPath::new("/home/u/.config/vied/config.toml").expect("absolute path");
+        let path = EnvPath::new("/home/u/.config/guru/config.toml").expect("absolute path");
         let (config, errors) = load(&env, &path).await;
         assert_eq!(config, Config::default());
         assert!(errors.is_empty());
@@ -1716,7 +1716,7 @@ colour = true
                     [languages.rust]\nlanguage_servers = [\"mine\", \"nope\"]\n";
         let project = crate::core::trust::ProjectConfigFile {
             root: EnvPath::new("/p").expect("absolute path"),
-            path: EnvPath::new("/p/.vied/config.toml").expect("absolute path"),
+            path: EnvPath::new("/p/.guru/config.toml").expect("absolute path"),
             text: text.to_string(),
             hash: String::new(),
             commands: Vec::new(),
@@ -1726,7 +1726,7 @@ colour = true
             messages(&errors),
             [
                 "/home/u/c.toml:1:1: languages.go.language_servers: no language server is named `gone`",
-                "/p/.vied/config.toml:1:1: languages.rust.language_servers: no language server is named `nope`",
+                "/p/.guru/config.toml:1:1: languages.rust.language_servers: no language server is named `nope`",
             ]
         );
         let names: Vec<&str> = config

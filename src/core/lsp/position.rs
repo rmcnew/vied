@@ -1,7 +1,7 @@
 //! Positions in LSP messages (design §11.3): a line and a column counted in the encoding the
-//! server chose, UTF-8 (bytes, as vied counts) or UTF-16 (code units, the protocol's default).
+//! server chose, UTF-8 (bytes, as guru counts) or UTF-16 (code units, the protocol's default).
 //!
-//! vied advertises both and prefers UTF-8, where a column is a byte column. In UTF-16, a
+//! guru advertises both and prefers UTF-8, where a column is a byte column. In UTF-16, a
 //! column is converted through its line's text, at a cost proportional to the line's length.
 //! A column from a server inside a character, or past the end of its line, is moved to the
 //! start of the character or the end of the line, as the protocol says for the latter; a line
@@ -16,7 +16,7 @@ use crate::core::text::{ByteCol, LineIdx, Position, Text};
 /// How a server counts columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PositionEncoding {
-    /// Bytes of UTF-8, as vied's byte columns.
+    /// Bytes of UTF-8, as guru's byte columns.
     Utf8,
     /// UTF-16 code units, the protocol's default.
     #[default]
@@ -25,7 +25,7 @@ pub enum PositionEncoding {
 
 impl PositionEncoding {
     /// The encoding a server chose in its `positionEncoding` capability; anything but
-    /// `utf-8` (vied advertises only UTF-8 and UTF-16) is UTF-16.
+    /// `utf-8` (guru advertises only UTF-8 and UTF-16) is UTF-16.
     #[must_use]
     pub fn from_kind(kind: Option<&lsp_types::PositionEncodingKind>) -> Self {
         match kind {
@@ -49,7 +49,7 @@ impl PositionEncoding {
 /// # Examples
 ///
 /// ```
-/// use vied::core::lsp::position::Utf16Col;
+/// use guru::core::lsp::position::Utf16Col;
 ///
 /// // "é" is one UTF-16 unit and two bytes; "😀" is two units and four bytes.
 /// assert_eq!(Utf16Col::of("é😀x", 6), Some(Utf16Col::new(3)));
@@ -124,8 +124,8 @@ fn line_string(text: &Text, line: LineIdx) -> String {
 /// # Examples
 ///
 /// ```
-/// use vied::core::lsp::position::{PositionEncoding, to_lsp};
-/// use vied::core::text::{ByteCol, LineIdx, Position, Text};
+/// use guru::core::lsp::position::{PositionEncoding, to_lsp};
+/// use guru::core::text::{ByteCol, LineIdx, Position, Text};
 ///
 /// let text = Text::from("a\nµx\n");
 /// let pos = Position::new(LineIdx::new(1), ByteCol::new(2));
@@ -177,8 +177,8 @@ pub fn to_lsp(text: &Text, pos: Position, encoding: PositionEncoding) -> LspPosi
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use lsp_types::Position as LspPosition;
-/// use vied::core::lsp::position::{PositionEncoding, from_lsp};
-/// use vied::core::text::{ByteCol, LineIdx, Text};
+/// use guru::core::lsp::position::{PositionEncoding, from_lsp};
+/// use guru::core::text::{ByteCol, LineIdx, Text};
 ///
 /// let text = Text::from("µx");
 /// let pos = from_lsp(&text, LspPosition::new(0, 1), PositionEncoding::Utf16)?;

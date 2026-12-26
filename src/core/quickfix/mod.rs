@@ -57,7 +57,7 @@ impl EntryKind {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::quickfix::EntryKind;
+    /// use guru::core::quickfix::EntryKind;
     ///
     /// assert_eq!(EntryKind::from_type("warning"), EntryKind::Warning);
     /// assert_eq!(EntryKind::from_type("E"), EntryKind::Error);
@@ -226,7 +226,7 @@ fn push_message(out: &mut String, text: &str, skip_indent: bool) {
 /// # Examples
 ///
 /// ```
-/// use vied::core::quickfix::{Entry, EntryKind, jump_message};
+/// use guru::core::quickfix::{Entry, EntryKind, jump_message};
 ///
 /// let entry = Entry { kind: EntryKind::Warning, text: "unused\n  variable".into(), ..Entry::default() };
 /// assert_eq!(jump_message(2, 5, &entry), "(2 of 5) warning: unused variable");
@@ -430,7 +430,7 @@ impl ListStack {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::quickfix::{Entry, ListStack, STACK_SIZE};
+    /// use guru::core::quickfix::{Entry, ListStack, STACK_SIZE};
     ///
     /// let mut stack = ListStack::default();
     /// for n in 0..12 {

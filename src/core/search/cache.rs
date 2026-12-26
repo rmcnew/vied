@@ -219,9 +219,9 @@ impl SearchTexts {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::buffer::{BufferId, Revision};
-    /// use vied::core::search::SearchTexts;
-    /// use vied::core::text::Text;
+    /// use guru::core::buffer::{BufferId, Revision};
+    /// use guru::core::search::SearchTexts;
+    /// use guru::core::text::Text;
     ///
     /// let mut texts = SearchTexts::default();
     /// let text = Text::from("one\ntwo");
@@ -251,9 +251,9 @@ impl SearchTexts {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::buffer::{BufferId, Revision};
-    /// use vied::core::search::SearchTexts;
-    /// use vied::core::text::Text;
+    /// use guru::core::buffer::{BufferId, Revision};
+    /// use guru::core::search::SearchTexts;
+    /// use guru::core::text::Text;
     ///
     /// let mut texts = SearchTexts::default();
     /// let text = Text::from("one\ntwo");

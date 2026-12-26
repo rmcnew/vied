@@ -1,6 +1,6 @@
 //! `:help`, `CTRL-]`, `CTRL-T`, and help buffers (plan M2.2, `:help online-help`).
 //!
-//! The help pages are compiled into vied ([`crate::core::help`]) and rendered the first time
+//! The help pages are compiled into guru ([`crate::core::help`]) and rendered the first time
 //! help is asked for. Each page is shown in a buffer of its own, unlisted and not modifiable,
 //! in the help window of the current tab page, as Vim's `ex_help()` does: the current window
 //! if it shows help, else another window of the tab page that does, else a new window split
@@ -180,7 +180,7 @@ impl Editor {
 
     /// `CTRL-]` (`:help CTRL-]`). In a help buffer it follows the link under the cursor, or
     /// runs `:help` with the subject under the cursor, as Vim does; elsewhere it looks for a
-    /// tag, and vied has no tags files.
+    /// tag, and guru has no tags files.
     pub(super) fn jump_to_tag(&mut self) {
         let cursor = self.window.cursor();
         if self.in_help_buffer() {

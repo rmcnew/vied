@@ -204,7 +204,7 @@ impl Histories {
     }
 }
 
-/// The names `:history` takes, in Vim's order (`:help hist-names`); vied keeps no history
+/// The names `:history` takes, in Vim's order (`:help hist-names`); guru keeps no history
 /// of expressions, input lines, or debug commands, so those are always empty.
 const HISTORY_NAMES: [&str; 5] = ["cmd", "search", "expr", "input", "debug"];
 
@@ -321,10 +321,10 @@ impl Editor {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
-    /// use vied::core::event::{Event, TerminalEvent};
-    /// use vied::core::keymap::{Key, KeyInput};
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
+    /// use guru::core::event::{Event, TerminalEvent};
+    /// use guru::core::keymap::{Key, KeyInput};
     ///
     /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// for c in ":set ts=4".chars() {
@@ -726,10 +726,10 @@ mod tests {
         let _ = ed.handle(crate::core::event::Event::Service(
             crate::core::event::ServiceMessage::StateLoaded {
                 state: Box::new(state),
-                notice: Some("vied: state.json: unreadable".to_string()),
+                notice: Some("guru: state.json: unreadable".to_string()),
             },
         ));
-        assert_eq!(message_text(&ed), "vied: state.json: unreadable");
+        assert_eq!(message_text(&ed), "guru: state.json: unreadable");
         assert_eq!(
             printed(&mut ed, "history"),
             [

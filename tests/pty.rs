@@ -103,7 +103,7 @@ fn render_screen(output: &str, rows: usize, cols: usize) -> Vec<String> {
         .collect()
 }
 
-struct Vied {
+struct Guru {
     child: Box<dyn Child + Send + Sync>,
     writer: Box<dyn Write + Send>,
     output: Arc<Mutex<Vec<u8>>>,
@@ -111,7 +111,7 @@ struct Vied {
     _home: tempfile::TempDir,
 }
 
-impl Vied {
+impl Guru {
     fn start(
         home: tempfile::TempDir,
         args: &[&str],
@@ -120,7 +120,7 @@ impl Vied {
         Self::start_with_path(home, args, test_hooks, None)
     }
 
-    /// Starts vied as [`Vied::start`] does, with `path` as its `PATH` if given.
+    /// Starts guru as [`Guru::start`] does, with `path` as its `PATH` if given.
     fn start_with_path(
         home: tempfile::TempDir,
         args: &[&str],
@@ -133,7 +133,7 @@ impl Vied {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_vied"));
+        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_guru"));
         cmd.args(args);
         cmd.cwd(home.path());
         cmd.env("HOME", home.path());
@@ -143,12 +143,12 @@ impl Vied {
         // As in a login session on Linux; files under /tmp keep their recovery data here.
         cmd.env("XDG_RUNTIME_DIR", home.path().join("runtime"));
         cmd.env("TERM", "xterm-256color");
-        cmd.env_remove("VIED_LOG");
+        cmd.env_remove("GURU_LOG");
         if let Some(path) = path {
             cmd.env("PATH", path);
         }
         if test_hooks {
-            cmd.env("VIED_TEST_HOOKS", "1");
+            cmd.env("GURU_TEST_HOOKS", "1");
         }
         let child = pty.slave.spawn_command(cmd)?;
         drop(pty.slave);
@@ -236,7 +236,7 @@ impl Vied {
         Err(format!("timed out waiting for {needle:?} {count} times").into())
     }
 
-    /// Waits until vied has taken the terminal back for the `count`th time after handing it
+    /// Waits until guru has taken the terminal back for the `count`th time after handing it
     /// over: it entered the alternate screen again and cleared it, which it does after dropping
     /// the input typed meanwhile, so keys typed from now on reach it.
     fn wait_for_reclaim(&self, count: usize) -> Result<(), Box<dyn Error>> {
@@ -253,13 +253,13 @@ impl Vied {
             std::thread::sleep(Duration::from_millis(20));
         }
         Err(format!(
-            "vied did not take the terminal back; screen:\n{}",
+            "guru did not take the terminal back; screen:\n{}",
             self.screen().join("\n")
         )
         .into())
     }
 
-    /// Sends a signal (`TERM`, `HUP`, `KILL`) to vied.
+    /// Sends a signal (`TERM`, `HUP`, `KILL`) to guru.
     fn signal(&self, name: &str) -> Result<(), Box<dyn Error>> {
         let pid = self.child.process_id().ok_or("no process id")?;
         let status = std::process::Command::new("kill")
@@ -272,12 +272,12 @@ impl Vied {
         }
     }
 
-    /// Waits until vied exits, whatever its status, and returns its home for another run.
+    /// Waits until guru exits, whatever its status, and returns its home for another run.
     fn into_home(mut self) -> Result<tempfile::TempDir, Box<dyn Error>> {
         let deadline = Instant::now() + TIMEOUT;
         while self.child.try_wait()?.is_none() {
             if Instant::now() > deadline {
-                return Err("vied did not exit".into());
+                return Err("guru did not exit".into());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -293,7 +293,7 @@ impl Vied {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = self.child.kill();
-        Err(format!("vied did not exit; output:\n{:?}", self.output()).into())
+        Err(format!("guru did not exit; output:\n{:?}", self.output()).into())
     }
 }
 
@@ -310,27 +310,27 @@ fn numbered(n: usize) -> String {
 #[test]
 fn opens_scrolls_and_quits_cleanly() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("hundred.txt", &numbered(100))?;
-    let mut vied = Vied::start(home, &["hundred.txt"], false)?;
-    vied.wait_for("hundred.txt\" 100L, 592B")?;
-    let screen = vied.screen();
+    let mut guru = Guru::start(home, &["hundred.txt"], false)?;
+    guru.wait_for("hundred.txt\" 100L, 592B")?;
+    let screen = guru.screen();
     assert_eq!(screen[0].trim_end(), "row1");
     assert_eq!(
         screen[21].trim_end(),
         "row22",
         "22 text rows above the status line"
     );
-    vied.type_keys("50j")?;
-    vied.wait_for("51,1")?;
+    guru.type_keys("50j")?;
+    guru.wait_for("51,1")?;
     // A jump this far puts the cursor line in the middle (Vim's scroll_cursor_halfway()):
     // rows 41 to 62 are shown, as in Vim in a 24-line terminal.
-    assert_eq!(vied.screen()[0].trim_end(), "row41");
-    assert_eq!(vied.screen()[21].trim_end(), "row62");
-    vied.type_keys("G")?;
-    vied.wait_for("row100")?;
-    assert_eq!(vied.screen()[21].trim_end(), "row100");
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
-    assert!(vied.output().contains(LEAVE_ALTERNATE_SCREEN));
+    assert_eq!(guru.screen()[0].trim_end(), "row41");
+    assert_eq!(guru.screen()[21].trim_end(), "row62");
+    guru.type_keys("G")?;
+    guru.wait_for("row100")?;
+    assert_eq!(guru.screen()[21].trim_end(), "row100");
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    assert!(guru.output().contains(LEAVE_ALTERNATE_SCREEN));
     Ok(())
 }
 
@@ -338,12 +338,12 @@ fn opens_scrolls_and_quits_cleanly() -> Result<(), Box<dyn Error>> {
 fn a_forced_panic_restores_the_terminal_and_writes_a_crash_report() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
     let state = home.path().join("state");
-    let mut vied = Vied::start(home, &["f.txt"], true)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":DebugPanic\r")?;
-    let code = vied.wait_exit()?;
+    let mut guru = Guru::start(home, &["f.txt"], true)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":DebugPanic\r")?;
+    let code = guru.wait_exit()?;
     assert_ne!(code, 0);
-    let output = vied.output();
+    let output = guru.output();
     let panic_at = output
         .find("DebugPanic: crash requested")
         .ok_or("no panic message")?;
@@ -354,7 +354,7 @@ fn a_forced_panic_restores_the_terminal_and_writes_a_crash_report() -> Result<()
         restored_at < panic_at,
         "the terminal is restored before the panic message"
     );
-    let reports: Vec<_> = std::fs::read_dir(state.join("vied/crash"))?.collect::<Result<_, _>>()?;
+    let reports: Vec<_> = std::fs::read_dir(state.join("guru/crash"))?.collect::<Result<_, _>>()?;
     assert_eq!(reports.len(), 1);
     let report = std::fs::read_to_string(reports[0].path())?;
     assert!(report.contains("message: DebugPanic: crash requested by a test"));
@@ -365,41 +365,41 @@ fn a_forced_panic_restores_the_terminal_and_writes_a_crash_report() -> Result<()
 #[test]
 fn debug_panic_needs_test_hooks() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":DebugPanic\r")?;
-    vied.wait_for("E492: Not an editor command: DebugPanic")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":DebugPanic\r")?;
+    guru.wait_for("E492: Not an editor command: DebugPanic")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 #[test]
 fn sigterm_exits_cleanly() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
-    let pid = vied.child.process_id().ok_or("no process id")?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
+    let pid = guru.child.process_id().ok_or("no process id")?;
     let status = std::process::Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .status()?;
     assert!(status.success());
-    assert_eq!(vied.wait_exit()?, 1);
-    assert!(vied.output().contains(LEAVE_ALTERNATE_SCREEN));
+    assert_eq!(guru.wait_exit()?, 1);
+    assert!(guru.output().contains(LEAVE_ALTERNATE_SCREEN));
     Ok(())
 }
 
 #[test]
 fn configuration_errors_are_shown_and_do_not_stop_startup() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
-    let config_dir = home.path().join("config/vied");
+    let config_dir = home.path().join("config/guru");
     std::fs::create_dir_all(&config_dir)?;
     std::fs::write(config_dir.join("config.toml"), "[editor]\ntabstop = 0\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("editor.tabstop")?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("editor.tabstop")?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
@@ -408,31 +408,31 @@ fn a_first_run_without_a_state_file_still_asks_about_the_project() -> Result<(),
     // The state directory is new, so no state file is read; trust decisions are known all
     // the same, and the project configuration is found and asked about.
     let home = home_with_file("f.txt", "hello\n")?;
-    std::fs::create_dir(home.path().join(".vied"))?;
+    std::fs::create_dir(home.path().join(".guru"))?;
     std::fs::write(
-        home.path().join(".vied/config.toml"),
+        home.path().join(".guru/config.toml"),
         "[editor]\ntabstop = 4\n",
     )?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("Trust the project")?;
-    vied.type_keys("n")?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("Trust the project")?;
+    guru.type_keys("n")?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 #[test]
 fn clean_skips_the_configuration() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
-    let config_dir = home.path().join("config/vied");
+    let config_dir = home.path().join("config/guru");
     std::fs::create_dir_all(&config_dir)?;
     std::fs::write(config_dir.join("config.toml"), "[editor]\ntabstop = 0\n")?;
-    let mut vied = Vied::start(home, &["--clean", "f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
-    assert!(!vied.output().contains("editor.tabstop"));
+    let mut guru = Guru::start(home, &["--clean", "f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    assert!(!guru.output().contains("editor.tabstop"));
     Ok(())
 }
 
@@ -442,25 +442,25 @@ fn history_is_kept_for_the_next_session_unless_clean() -> Result<(), Box<dyn Err
     const UP: &str = "\u{1b}[A";
     // CTRL-C leaves the command line: Esc followed at once by `:` would read as Alt-`:`.
     let home = home_with_file("f.txt", "hello\n")?;
-    let state = home.path().join("state/vied/state.json");
+    let state = home.path().join("state/guru/state.json");
     // The test's file is in the temporary directory, on the skip list: nothing typed while it
     // is edited is saved (G26).
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":set ts=4\r:q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
-    let home = vied.into_home()?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":set ts=4\r:q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    let home = guru.into_home()?;
     let saved = std::fs::read_to_string(&state)?;
     assert!(!saved.contains("ts=4"), "{saved}");
 
-    let config_dir = home.path().join("config/vied");
+    let config_dir = home.path().join("config/guru");
     std::fs::create_dir_all(&config_dir)?;
     std::fs::write(config_dir.join("config.toml"), "[persist]\nskip = []\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":set ts=4\r/hel\r:q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
-    let home = vied.into_home()?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":set ts=4\r/hel\r:q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    let home = guru.into_home()?;
     let saved = std::fs::read_to_string(&state)?;
     assert!(saved.contains(r#""text":"set ts=4""#), "{saved}");
     assert!(saved.contains(r#""text":"hel","separator":"/""#), "{saved}");
@@ -470,46 +470,46 @@ fn history_is_kept_for_the_next_session_unless_clean() -> Result<(), Box<dyn Err
     );
 
     // `--clean` neither reads nor writes it.
-    let mut vied = Vied::start(home, &["--clean", "f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":set sw=2\r")?;
+    let mut guru = Guru::start(home, &["--clean", "f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":set sw=2\r")?;
     std::thread::sleep(Duration::from_millis(300));
-    vied.type_keys(&format!(":{UP}{UP}"))?;
-    vied.wait_for(":set sw=2")?;
-    vied.type_keys("\u{3}")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
-    let home = vied.into_home()?;
+    guru.type_keys(&format!(":{UP}{UP}"))?;
+    guru.wait_for(":set sw=2")?;
+    guru.type_keys("\u{3}")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
+    let home = guru.into_home()?;
     assert_eq!(std::fs::read_to_string(&state)?, saved);
 
     // The next session recalls the lines of the first.
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
     // The file is read in the background.
     std::thread::sleep(Duration::from_millis(300));
-    vied.type_keys(&format!(":{UP}{UP}"))?;
-    vied.wait_for(":set ts=4")?;
-    vied.type_keys("\u{3}")?;
-    vied.type_keys(&format!("/{UP}"))?;
-    vied.wait_for("/hel")?;
-    vied.type_keys("\u{3}")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys(&format!(":{UP}{UP}"))?;
+    guru.wait_for(":set ts=4")?;
+    guru.type_keys("\u{3}")?;
+    guru.type_keys(&format!("/{UP}"))?;
+    guru.wait_for("/hel")?;
+    guru.type_keys("\u{3}")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 #[test]
 fn plus_arguments_run_after_the_file_is_read() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("hundred.txt", &numbered(100))?;
-    let mut vied = Vied::start(home, &["+/row4.", "hundred.txt", "+set ts=3"], false)?;
+    let mut guru = Guru::start(home, &["+/row4.", "hundred.txt", "+set ts=3"], false)?;
     // `row4` alone does not match: the first match is on line 40.
-    vied.wait_for("40,1")?;
-    vied.type_keys(":set ts?\r")?;
-    vied.wait_for("tabstop=3")?;
-    vied.type_keys("n")?;
-    vied.wait_for("41,1")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.wait_for("40,1")?;
+    guru.type_keys(":set ts?\r")?;
+    guru.wait_for("tabstop=3")?;
+    guru.type_keys("n")?;
+    guru.wait_for("41,1")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
@@ -517,10 +517,10 @@ fn plus_arguments_run_after_the_file_is_read() -> Result<(), Box<dyn Error>> {
 fn missing_files_open_as_new() -> Result<(), Box<dyn Error>> {
     let home = tempfile::tempdir()?;
     let path = home.path().join("new.txt");
-    let mut vied = Vied::start(home, &["new.txt"], false)?;
-    vied.wait_for("[New]")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let mut guru = Guru::start(home, &["new.txt"], false)?;
+    guru.wait_for("[New]")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     assert!(!Path::new(&path).exists());
     Ok(())
 }
@@ -532,16 +532,16 @@ fn wq_writes_the_file_keeping_its_mode_and_quits() -> Result<(), Box<dyn Error>>
     let dir = home.path().to_path_buf();
     let path = dir.join("w.txt");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))?;
-    let mut vied = Vied::start(home, &["w.txt"], false)?;
-    vied.wait_for("w.txt\" 2L, 8B")?;
+    let mut guru = Guru::start(home, &["w.txt"], false)?;
+    guru.wait_for("w.txt\" 2L, 8B")?;
     // Esc goes alone: followed at once by `:`, the terminal would read Alt-`:`.
-    vied.type_keys("xAz\x1b")?;
-    vied.wait_for("1,3")?;
-    vied.type_keys(":w\r")?;
-    vied.wait_for("w.txt\" 2L, 8B written")?;
+    guru.type_keys("xAz\x1b")?;
+    guru.wait_for("1,3")?;
+    guru.type_keys(":w\r")?;
+    guru.wait_for("w.txt\" 2L, 8B written")?;
     assert_eq!(std::fs::read_to_string(&path)?, "nez\ntwo\n");
-    vied.type_keys("dd:wq\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys("dd:wq\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     assert_eq!(std::fs::read_to_string(&path)?, "two\n");
     assert_eq!(
         std::fs::metadata(&path)?.permissions().mode() & 0o777,
@@ -551,7 +551,7 @@ fn wq_writes_the_file_keeping_its_mode_and_quits() -> Result<(), Box<dyn Error>>
     let names: Vec<String> = std::fs::read_dir(&dir)?
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains("vied-"))
+        .filter(|name| name.contains("guru-"))
         .collect();
     assert!(names.is_empty(), "left behind: {names:?}");
     Ok(())
@@ -561,18 +561,18 @@ fn wq_writes_the_file_keeping_its_mode_and_quits() -> Result<(), Box<dyn Error>>
 fn read_only_mode_needs_a_bang_to_write() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("r.txt", "abc\n")?;
     let path = home.path().join("r.txt");
-    let mut vied = Vied::start(home, &["-R", "r.txt"], false)?;
-    vied.wait_for("r.txt\" [readonly] 1L, 4B")?;
-    vied.type_keys("x")?;
-    vied.wait_for("W10: Warning: Changing a readonly file")?;
-    vied.type_keys(":w\r")?;
-    vied.wait_for("E45: 'readonly' option is set (add ! to override)")?;
+    let mut guru = Guru::start(home, &["-R", "r.txt"], false)?;
+    guru.wait_for("r.txt\" [readonly] 1L, 4B")?;
+    guru.type_keys("x")?;
+    guru.wait_for("W10: Warning: Changing a readonly file")?;
+    guru.type_keys(":w\r")?;
+    guru.wait_for("E45: 'readonly' option is set (add ! to override)")?;
     assert_eq!(std::fs::read_to_string(&path)?, "abc\n");
-    vied.type_keys(":w!\r")?;
-    vied.wait_for("1L, 3B written")?;
+    guru.type_keys(":w!\r")?;
+    guru.wait_for("1L, 3B written")?;
     assert_eq!(std::fs::read_to_string(&path)?, "bc\n");
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
@@ -580,23 +580,23 @@ fn read_only_mode_needs_a_bang_to_write() -> Result<(), Box<dyn Error>> {
 fn a_file_changed_by_another_program_is_read_again() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("c.txt", "before\n")?;
     let path = home.path().join("c.txt");
-    let mut vied = Vied::start(home, &["c.txt"], false)?;
-    vied.wait_for("c.txt\" 1L, 7B")?;
+    let mut guru = Guru::start(home, &["c.txt"], false)?;
+    guru.wait_for("c.txt\" 1L, 7B")?;
     // Replaced the way many programs save: a new file renamed over the old one. The watcher
     // notices without any key or focus event, and 'autoread' reloads the unmodified buffer.
     let temporary = path.with_extension("new");
     std::fs::write(&temporary, "after the change\n")?;
     std::fs::rename(&temporary, &path)?;
-    vied.wait_for("after the change")?;
+    guru.wait_for("after the change")?;
     // A change to a modified buffer asks first.
-    vied.type_keys("x")?;
+    guru.type_keys("x")?;
     std::fs::write(&path, "third version\n")?;
-    vied.wait_for("W12: Warning: File")?;
-    vied.wait_for("[O]K, (L)oad File:")?;
-    vied.type_keys("l")?;
-    vied.wait_for("third version")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.wait_for("W12: Warning: File")?;
+    guru.wait_for("[O]K, (L)oad File:")?;
+    guru.type_keys("l")?;
+    guru.wait_for("third version")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
@@ -604,26 +604,26 @@ fn a_file_changed_by_another_program_is_read_again() -> Result<(), Box<dyn Error
 /// are on the skip list, so theirs are in the runtime directory.
 #[test]
 fn a_shell_command_gets_the_terminal_and_the_keys_typed_for_it() -> Result<(), Box<dyn Error>> {
-    // Plan M2.10: the child reads the keys, not vied's input task.
+    // Plan M2.10: the child reads the keys, not guru's input task.
     let home = home_with_file("f.txt", "hello\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":set shell=/bin/sh\r")?;
-    vied.type_keys(":!read x && echo got-$x && exit 3\r")?;
-    // Once vied has left the alternate screen, its input task has stopped.
-    vied.wait_for_output(LEAVE_ALTERNATE_SCREEN, 1)?;
-    vied.type_keys("typed\r")?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":set shell=/bin/sh\r")?;
+    guru.type_keys(":!read x && echo got-$x && exit 3\r")?;
+    // Once guru has left the alternate screen, its input task has stopped.
+    guru.wait_for_output(LEAVE_ALTERNATE_SCREEN, 1)?;
+    guru.type_keys("typed\r")?;
     // The screen model does not scroll, so the command's lines are looked for in the output.
-    vied.wait_for_output("\r\ngot-typed\r\n", 1)?;
-    vied.wait_for_output("shell returned 3", 1)?;
-    vied.wait_for_output("Press ENTER or type command to continue", 1)?;
-    vied.type_keys("\r")?;
-    vied.wait_for_reclaim(1)?;
-    vied.type_keys(":set ts?\r")?;
-    vied.wait_for("tabstop=8")?;
+    guru.wait_for_output("\r\ngot-typed\r\n", 1)?;
+    guru.wait_for_output("shell returned 3", 1)?;
+    guru.wait_for_output("Press ENTER or type command to continue", 1)?;
+    guru.type_keys("\r")?;
+    guru.wait_for_reclaim(1)?;
+    guru.type_keys(":set ts?\r")?;
+    guru.wait_for("tabstop=8")?;
     // The buffer is unchanged, so `:q` quits.
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
@@ -632,22 +632,22 @@ fn the_prompt_after_a_shell_command_ignores_keys_that_scroll_back() -> Result<()
     // As Vim's hit-enter prompt does (`:help hit-enter`): `k` does nothing, and the prompt
     // waits for another key.
     let home = home_with_file("f.txt", "one\ntwo\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("two")?;
-    vied.type_keys(":set shell=/bin/sh\rG:!true\r")?;
-    vied.wait_for_output("Press ENTER or type command to continue", 1)?;
-    vied.type_keys("k")?;
-    vied.type_keys("\r")?;
-    vied.wait_for_reclaim(1)?;
-    vied.type_keys(":s/^/X/\r")?;
-    vied.wait_for("Xtwo")?;
-    vied.type_keys(":q!\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("two")?;
+    guru.type_keys(":set shell=/bin/sh\rG:!true\r")?;
+    guru.wait_for_output("Press ENTER or type command to continue", 1)?;
+    guru.type_keys("k")?;
+    guru.type_keys("\r")?;
+    guru.wait_for_reclaim(1)?;
+    guru.type_keys(":s/^/X/\r")?;
+    guru.wait_for("Xtwo")?;
+    guru.type_keys(":q!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 #[test]
-fn a_signal_ends_vied_while_a_command_has_the_terminal() -> Result<(), Box<dyn Error>> {
+fn a_signal_ends_guru_while_a_command_has_the_terminal() -> Result<(), Box<dyn Error>> {
     // Finding H-3: SIGTERM and SIGHUP were not read until the command ended and a key was
     // typed at the prompt.
     for (signal, command, wait) in [
@@ -655,13 +655,13 @@ fn a_signal_ends_vied_while_a_command_has_the_terminal() -> Result<(), Box<dyn E
         ("HUP", ":!true\r", "Press ENTER or type command to continue"),
     ] {
         let home = home_with_file("f.txt", "hello\n")?;
-        let mut vied = Vied::start(home, &["f.txt"], false)?;
-        vied.wait_for("hello")?;
-        vied.type_keys(":set shell=/bin/sh\r")?;
-        vied.type_keys(command)?;
-        vied.wait_for_output(wait, 1)?;
-        vied.signal(signal)?;
-        assert_eq!(vied.wait_exit()?, 1, "after SIG{signal}");
+        let mut guru = Guru::start(home, &["f.txt"], false)?;
+        guru.wait_for("hello")?;
+        guru.type_keys(":set shell=/bin/sh\r")?;
+        guru.type_keys(command)?;
+        guru.wait_for_output(wait, 1)?;
+        guru.signal(signal)?;
+        assert_eq!(guru.wait_exit()?, 1, "after SIG{signal}");
     }
     Ok(())
 }
@@ -669,45 +669,45 @@ fn a_signal_ends_vied_while_a_command_has_the_terminal() -> Result<(), Box<dyn E
 #[test]
 fn a_key_typed_at_the_prompt_is_a_command() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":set shell=/bin/sh\r:!true\r")?;
-    vied.wait_for_output("Press ENTER or type command to continue", 1)?;
-    vied.type_keys(":")?;
-    vied.wait_for_reclaim(1)?;
-    vied.type_keys("q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":set shell=/bin/sh\r:!true\r")?;
+    guru.wait_for_output("Press ENTER or type command to continue", 1)?;
+    guru.type_keys(":")?;
+    guru.wait_for_reclaim(1)?;
+    guru.type_keys("q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 #[test]
-fn ctrl_z_hands_the_terminal_back_and_vied_resumes() -> Result<(), Box<dyn Error>> {
+fn ctrl_z_hands_the_terminal_back_and_guru_resumes() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "hello\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("hello")?;
-    vied.type_keys("\u{1a}")?;
-    vied.wait_for_output(LEAVE_ALTERNATE_SCREEN, 1)?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("hello")?;
+    guru.type_keys("\u{1a}")?;
+    guru.wait_for_output(LEAVE_ALTERNATE_SCREEN, 1)?;
     // The harness's process group has no job control, so the system may discard the stop
-    // signal; SIGCONT continues vied if it did stop.
+    // signal; SIGCONT continues guru if it did stop.
     std::thread::sleep(Duration::from_millis(200));
-    vied.signal("CONT")?;
-    vied.wait_for_reclaim(1)?;
-    vied.wait_for("hello")?;
-    vied.type_keys(":set ts?\r")?;
-    vied.wait_for("tabstop=8")?;
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.signal("CONT")?;
+    guru.wait_for_reclaim(1)?;
+    guru.wait_for("hello")?;
+    guru.type_keys(":set ts?\r")?;
+    guru.wait_for("tabstop=8")?;
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 #[test]
 fn a_filter_replaces_lines_with_the_output_of_a_real_command() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("f.txt", "c\nb\na\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("f.txt")?;
-    vied.type_keys(":set shell=/bin/sh\r:%!sort\r")?;
-    vied.wait_for("3 lines filtered")?;
-    let screen = vied.screen();
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("f.txt")?;
+    guru.type_keys(":set shell=/bin/sh\r:%!sort\r")?;
+    guru.wait_for("3 lines filtered")?;
+    let screen = guru.screen();
     assert_eq!(
         [
             screen[0].trim_end(),
@@ -716,8 +716,8 @@ fn a_filter_replaces_lines_with_the_output_of_a_real_command() -> Result<(), Box
         ],
         ["a", "b", "c"]
     );
-    vied.type_keys(":q!\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys(":q!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
@@ -725,18 +725,18 @@ fn a_filter_replaces_lines_with_the_output_of_a_real_command() -> Result<(), Box
 fn grep_runs_in_the_background_and_goes_to_what_it_found() -> Result<(), Box<dyn Error>> {
     // `rg` where it is installed, else the `grep -rnIH` fallback: both name line 2.
     let home = home_with_file("f.txt", "one\nzebra\nthree\n")?;
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("f.txt")?;
-    vied.type_keys(":set shell=/bin/sh\r:grep zebra f.txt\r")?;
-    vied.wait_for("(1 of 1): zebra")?;
-    vied.wait_for("f.txt|2")?;
-    vied.type_keys(":Job list\r")?;
-    vied.wait_for("exited 0")?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("f.txt")?;
+    guru.type_keys(":set shell=/bin/sh\r:grep zebra f.txt\r")?;
+    guru.wait_for("(1 of 1): zebra")?;
+    guru.wait_for("f.txt|2")?;
+    guru.type_keys(":Job list\r")?;
+    guru.wait_for("exited 0")?;
     // Enter closes the listing, which covered the quickfix window's status line.
-    vied.type_keys("\r")?;
-    vied.wait_for("[Quickfix List] :grep zebra f.txt")?;
-    vied.type_keys(":qa!\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys("\r")?;
+    guru.wait_for("[Quickfix List] :grep zebra f.txt")?;
+    guru.type_keys(":qa!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
@@ -753,22 +753,22 @@ fn grep_falls_back_to_grep_where_rg_is_not_installed() -> Result<(), Box<dyn Err
         .find(|path| path.is_file())
         .ok_or("grep is not installed")?;
     std::os::unix::fs::symlink(grep, bin.join("grep"))?;
-    let mut vied = Vied::start_with_path(home, &["f.txt"], false, Some(bin.into_os_string()))?;
-    vied.wait_for("f.txt")?;
-    vied.type_keys(":set shell=/bin/sh\r:grep zebra f.txt\r")?;
-    vied.wait_for("(1 of 1): zebra")?;
-    vied.wait_for("f.txt|2| zebra")?;
+    let mut guru = Guru::start_with_path(home, &["f.txt"], false, Some(bin.into_os_string()))?;
+    guru.wait_for("f.txt")?;
+    guru.type_keys(":set shell=/bin/sh\r:grep zebra f.txt\r")?;
+    guru.wait_for("(1 of 1): zebra")?;
+    guru.wait_for("f.txt|2| zebra")?;
     // The output is grep's, without the column that `rg --vimgrep` gives.
-    vied.type_keys(":Job view\r")?;
-    vied.wait_for("f.txt:2:zebra")?;
-    vied.type_keys(":qa!\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys(":Job view\r")?;
+    guru.wait_for("f.txt:2:zebra")?;
+    guru.type_keys(":qa!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 #[test]
 fn an_ssh_password_is_asked_on_the_command_line_and_reaches_ssh() -> Result<(), Box<dyn Error>> {
-    // A fake `ssh` asks for a password through vied's askpass helper (`SSH_ASKPASS`), keeps
+    // A fake `ssh` asks for a password through guru's askpass helper (`SSH_ASKPASS`), keeps
     // the answer, and fails as a refused login does (plan M7.3). The file being read waits
     // for the connection, as keys do for the file: the password must get through all the
     // same.
@@ -791,22 +791,22 @@ fn an_ssh_password_is_asked_on_the_command_line_and_reaches_ssh() -> Result<(), 
         ),
     )?;
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
-    let mut vied = Vied::start_with_path(home, &["f.txt"], false, Some(bin.into_os_string()))?;
-    vied.wait_for("f.txt")?;
-    vied.type_keys(":e ssh://alice@build-01/etc/hosts\r")?;
-    vied.wait_for("ssh://alice@build-01: alice@build-01's password:")?;
-    vied.type_keys("s3cret\r")?;
-    vied.wait_for("Permission denied")?;
+    let mut guru = Guru::start_with_path(home, &["f.txt"], false, Some(bin.into_os_string()))?;
+    guru.wait_for("f.txt")?;
+    guru.type_keys(":e ssh://alice@build-01/etc/hosts\r")?;
+    guru.wait_for("ssh://alice@build-01: alice@build-01's password:")?;
+    guru.type_keys("s3cret\r")?;
+    guru.wait_for("Permission denied")?;
     assert_eq!(std::fs::read_to_string(&answer)?, "s3cret");
     // What was typed was never drawn.
-    assert!(!vied.output().contains("s3cret"));
-    vied.type_keys(":qa!\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    assert!(!guru.output().contains("s3cret"));
+    guru.type_keys(":qa!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     Ok(())
 }
 
 /// A fake ACP agent in POSIX `sh` (plan M8.5). It answers `initialize` and `session/new`;
-/// given a prompt, it says so and asks to write `f.txt` in the session's directory; once vied
+/// given a prompt, it says so and asks to write `f.txt` in the session's directory; once guru
 /// answers, it runs a command that writes `g.txt` there, waits for it to exit, releases its
 /// terminal, and ends the turn. A message's own id is the first `"id"` before any nested
 /// object; the agent's requests count from 900.
@@ -842,16 +842,16 @@ while IFS= read -r line; do
 done
 "#;
 
-/// Starts vied on `f.txt` with [`FAKE_AGENT`] as agent `fake`, sends a prompt, allows the
+/// Starts guru on `f.txt` with [`FAKE_AGENT`] as agent `fake`, sends a prompt, allows the
 /// agent's write and its command, and waits for the question at the end of the turn. Returns
-/// vied and the paths of `f.txt` and `g.txt`.
-fn run_agent_turn() -> Result<(Vied, std::path::PathBuf, std::path::PathBuf), Box<dyn Error>> {
+/// guru and the paths of `f.txt` and `g.txt`.
+fn run_agent_turn() -> Result<(Guru, std::path::PathBuf, std::path::PathBuf), Box<dyn Error>> {
     use std::os::unix::fs::PermissionsExt;
     let home = home_with_file("f.txt", "original\n")?;
     let agent = home.path().join("fake-agent");
     std::fs::write(&agent, FAKE_AGENT)?;
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755))?;
-    let config_dir = home.path().join("config/vied");
+    let config_dir = home.path().join("config/guru");
     std::fs::create_dir_all(&config_dir)?;
     std::fs::write(
         config_dir.join("config.toml"),
@@ -862,27 +862,27 @@ fn run_agent_turn() -> Result<(Vied, std::path::PathBuf, std::path::PathBuf), Bo
     )?;
     let file = home.path().join("f.txt");
     let other = home.path().join("g.txt");
-    let mut vied = Vied::start(home, &["f.txt"], false)?;
-    vied.wait_for("original")?;
-    vied.type_keys(":Agent new fake\r")?;
-    vied.wait_for("fake #1: ready")?;
-    vied.type_keys("irewrite f.txt")?;
-    vied.wait_for("rewrite f.txt")?;
-    vied.type_keys("\x1b")?;
-    vied.wait_for_gone("-- INSERT --")?;
-    vied.type_keys("\r")?;
-    vied.wait_for("wants to write")?;
-    vied.wait_for("Rewriting f.txt")?;
+    let mut guru = Guru::start(home, &["f.txt"], false)?;
+    guru.wait_for("original")?;
+    guru.type_keys(":Agent new fake\r")?;
+    guru.wait_for("fake #1: ready")?;
+    guru.type_keys("irewrite f.txt")?;
+    guru.wait_for("rewrite f.txt")?;
+    guru.type_keys("\x1b")?;
+    guru.wait_for_gone("-- INSERT --")?;
+    guru.type_keys("\r")?;
+    guru.wait_for("wants to write")?;
+    guru.wait_for("Rewriting f.txt")?;
     // Nothing is written before the user allows it.
     assert_eq!(std::fs::read_to_string(&file)?, "original\n");
-    vied.type_keys("a")?;
-    vied.wait_for("wants to run: sh -c")?;
+    guru.type_keys("a")?;
+    guru.wait_for("wants to run: sh -c")?;
     assert_eq!(std::fs::read_to_string(&file)?, "changed by the agent\n");
     assert!(!other.exists(), "the command waits for the user");
-    vied.type_keys("a")?;
-    vied.wait_for("changed 1 file(s) in turn 1")?;
+    guru.type_keys("a")?;
+    guru.wait_for("changed 1 file(s) in turn 1")?;
     assert_eq!(std::fs::read_to_string(&other)?, "made by a command\n");
-    Ok((vied, file, other))
+    Ok((guru, file, other))
 }
 
 #[test]
@@ -890,11 +890,11 @@ fn an_agent_writes_a_file_once_allowed_and_the_change_is_accepted() -> Result<()
     // The M8 exit criterion, end to end with a real agent process: a prompt is sent from the
     // pane, the agent's write and command wait for the user's answers, the write reaches the
     // file on disk, and the turn's changes are offered for review.
-    let (mut vied, file, other) = run_agent_turn()?;
-    vied.type_keys("a")?;
-    vied.wait_for("accepted turn 1")?;
-    vied.type_keys(":qa!\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let (mut guru, file, other) = run_agent_turn()?;
+    guru.type_keys("a")?;
+    guru.wait_for("accepted turn 1")?;
+    guru.type_keys(":qa!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     assert_eq!(std::fs::read_to_string(&file)?, "changed by the agent\n");
     assert_eq!(std::fs::read_to_string(&other)?, "made by a command\n");
     Ok(())
@@ -905,24 +905,24 @@ fn rejecting_a_turn_restores_the_agents_write_and_keeps_its_commands_change()
 -> Result<(), Box<dyn Error>> {
     // Design §16.5's limits: rejecting covers the writes made through ACP; the file the
     // agent's command wrote keeps its change.
-    let (mut vied, file, other) = run_agent_turn()?;
-    vied.type_keys("r")?;
-    vied.wait_for("restored")?;
-    vied.wait_for("original")?;
+    let (mut guru, file, other) = run_agent_turn()?;
+    guru.type_keys("r")?;
+    guru.wait_for("restored")?;
+    guru.wait_for("original")?;
     assert_eq!(std::fs::read_to_string(&file)?, "original\n");
     assert_eq!(std::fs::read_to_string(&other)?, "made by a command\n");
     // The restore is one undo step in the file's buffer.
-    vied.type_keys(":wincmd h\r")?;
-    vied.type_keys("u")?;
-    vied.wait_for("changed by the agent")?;
-    vied.type_keys(":qa!\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys(":wincmd h\r")?;
+    guru.type_keys("u")?;
+    guru.wait_for("changed by the agent")?;
+    guru.type_keys(":qa!\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     assert_eq!(std::fs::read_to_string(&file)?, "original\n");
     Ok(())
 }
 
 fn recovery_dirs(home: &Path) -> Vec<std::path::PathBuf> {
-    ["state/vied/recovery", "runtime/vied/recovery"]
+    ["state/guru/recovery", "runtime/guru/recovery"]
         .iter()
         .flat_map(|root| std::fs::read_dir(home.join(root)).into_iter().flatten())
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -932,7 +932,7 @@ fn recovery_dirs(home: &Path) -> Vec<std::path::PathBuf> {
 /// The text the recovery data in `home` holds: its snapshot with the journal replayed, and
 /// what the snapshot alone holds.
 fn recovered_text(home: &Path) -> Option<(String, String)> {
-    use vied::persist::{format, store};
+    use guru::persist::{format, store};
     let dir = recovery_dirs(home).into_iter().next()?;
     let snapshot = store::read(&dir.join(store::SNAPSHOT), u64::MAX).ok()?;
     let (header, text) = format::read_snapshot(&snapshot).ok()?;
@@ -963,16 +963,16 @@ const EDITED: &str = "onetwo\nthree\nfour";
 /// Types three edits into a file holding "one\n". Esc goes alone, and the test waits for
 /// Normal mode's cursor position after it, because Esc followed by a key in the same read is
 /// decoded as Alt and that key.
-fn type_edits(vied: &mut Vied) -> Result<(), Box<dyn Error>> {
+fn type_edits(guru: &mut Guru) -> Result<(), Box<dyn Error>> {
     for (keys, shown, cursor) in [
         ("Atwo", "onetwo", "1,6"),
         ("othree", "three", "2,5"),
         ("ofour", "four", "3,4"),
     ] {
-        vied.type_keys(keys)?;
-        vied.wait_for(shown)?;
-        vied.type_keys("\x1b")?;
-        vied.wait_for(cursor)?;
+        guru.type_keys(keys)?;
+        guru.wait_for(shown)?;
+        guru.type_keys("\x1b")?;
+        guru.wait_for(cursor)?;
     }
     Ok(())
 }
@@ -983,16 +983,16 @@ fn kill_9_loses_no_journaled_edit() -> Result<(), Box<dyn Error>> {
     let home = home_with_file("k.txt", "one\n")?;
     let dir = home.path().to_path_buf();
     let path = dir.join("k.txt");
-    let mut vied = Vied::start(home, &["k.txt"], false)?;
-    vied.wait_for("k.txt\" 1L, 4B")?;
-    type_edits(&mut vied)?;
+    let mut guru = Guru::start(home, &["k.txt"], false)?;
+    guru.wait_for("k.txt\" 1L, 4B")?;
+    type_edits(&mut guru)?;
     wait_for_journal(&dir, EDITED)?;
-    vied.signal("KILL")?;
-    let home = vied.into_home()?;
+    guru.signal("KILL")?;
+    let home = guru.into_home()?;
     assert_eq!(std::fs::read_to_string(&path)?, "one\n");
 
-    // `vied -r` lists the data; the lock died with the process, so it is not in use.
-    let listing = std::process::Command::new(env!("CARGO_BIN_EXE_vied"))
+    // `guru -r` lists the data; the lock died with the process, so it is not in use.
+    let listing = std::process::Command::new(env!("CARGO_BIN_EXE_guru"))
         .arg("-r")
         .current_dir(home.path())
         .env("HOME", home.path())
@@ -1007,12 +1007,12 @@ fn kill_9_loses_no_journaled_edit() -> Result<(), Box<dyn Error>> {
     assert!(stdout.contains("k.txt\n"), "{stdout}");
     assert!(!stdout.contains("in use"), "{stdout}");
 
-    // `vied -r FILE` recovers without asking.
-    let mut vied = Vied::start(home, &["-r", "k.txt"], false)?;
-    vied.wait_for("Recovery completed")?;
-    vied.wait_for("four")?;
-    vied.type_keys(":wq\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    // `guru -r FILE` recovers without asking.
+    let mut guru = Guru::start(home, &["-r", "k.txt"], false)?;
+    guru.wait_for("Recovery completed")?;
+    guru.wait_for("four")?;
+    guru.type_keys(":wq\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     assert_eq!(std::fs::read_to_string(&path)?, format!("{EDITED}\n"));
     assert!(recovered_text(&dir).is_none(), "saving removed the data");
     Ok(())
@@ -1020,42 +1020,42 @@ fn kill_9_loses_no_journaled_edit() -> Result<(), Box<dyn Error>> {
 
 /// Sends `signal` while three edits are journaled, checks that the snapshot alone holds them,
 /// then restarts and answers the recovery question with `answer`.
-fn final_snapshot_on(signal: &str, answer: &str) -> Result<(String, Vied), Box<dyn Error>> {
+fn final_snapshot_on(signal: &str, answer: &str) -> Result<(String, Guru), Box<dyn Error>> {
     let home = home_with_file("s.txt", "one\n")?;
     let dir = home.path().to_path_buf();
-    let mut vied = Vied::start(home, &["s.txt"], false)?;
-    vied.wait_for("s.txt\" 1L, 4B")?;
-    type_edits(&mut vied)?;
+    let mut guru = Guru::start(home, &["s.txt"], false)?;
+    guru.wait_for("s.txt\" 1L, 4B")?;
+    type_edits(&mut guru)?;
     wait_for_journal(&dir, EDITED)?;
-    vied.signal(signal)?;
-    let home = vied.into_home()?;
+    guru.signal(signal)?;
+    let home = guru.into_home()?;
     let (replayed, snapshot) = recovered_text(&dir).ok_or("no recovery data")?;
     assert_eq!(replayed, EDITED);
     assert_eq!(snapshot, EDITED, "the final snapshot holds every edit");
 
-    let mut vied = Vied::start(home, &["s.txt"], false)?;
-    vied.wait_for("E325: ATTENTION")?;
-    vied.wait_for("It holds every edit.")?;
-    vied.wait_for("[O]pen without recovering, (R)ecover, (D)elete it, (S)how differences:")?;
-    vied.type_keys(answer)?;
-    Ok((dir.join("s.txt").display().to_string(), vied))
+    let mut guru = Guru::start(home, &["s.txt"], false)?;
+    guru.wait_for("E325: ATTENTION")?;
+    guru.wait_for("It holds every edit.")?;
+    guru.wait_for("[O]pen without recovering, (R)ecover, (D)elete it, (S)how differences:")?;
+    guru.type_keys(answer)?;
+    Ok((dir.join("s.txt").display().to_string(), guru))
 }
 
 #[test]
 fn sigterm_writes_a_final_snapshot_that_can_be_recovered() -> Result<(), Box<dyn Error>> {
-    let (path, mut vied) = final_snapshot_on("TERM", "r")?;
-    vied.wait_for("Recovery completed")?;
-    vied.wait_for("four")?;
-    vied.type_keys(":wq\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    let (path, mut guru) = final_snapshot_on("TERM", "r")?;
+    guru.wait_for("Recovery completed")?;
+    guru.wait_for("four")?;
+    guru.type_keys(":wq\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     assert_eq!(std::fs::read_to_string(path)?, format!("{EDITED}\n"));
     Ok(())
 }
 
 #[test]
 fn sighup_writes_a_final_snapshot_that_can_be_deleted() -> Result<(), Box<dyn Error>> {
-    let (path, mut vied) = final_snapshot_on("HUP", "d")?;
-    vied.wait_for("Recovery data deleted")?;
+    let (path, mut guru) = final_snapshot_on("HUP", "d")?;
+    guru.wait_for("Recovery data deleted")?;
     let home = std::path::PathBuf::from(&path)
         .parent()
         .ok_or("no directory")?
@@ -1067,8 +1067,8 @@ fn sighup_writes_a_final_snapshot_that_can_be_deleted() -> Result<(), Box<dyn Er
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    vied.type_keys(":q\r")?;
-    assert_eq!(vied.wait_exit()?, 0);
+    guru.type_keys(":q\r")?;
+    assert_eq!(guru.wait_exit()?, 0);
     assert_eq!(std::fs::read_to_string(path)?, "one\n");
     Ok(())
 }
@@ -1087,12 +1087,12 @@ fn resident_kib(pid: u32) -> Option<u64> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-impl Vied {
+impl Guru {
     fn output_len(&self) -> usize {
         self.output.lock().map(|o| o.len()).unwrap_or_default()
     }
 
-    /// Waits for `needle` like [`Vied::wait_for`], polling every millisecond.
+    /// Waits for `needle` like [`Guru::wait_for`], polling every millisecond.
     fn wait_for_closely(&self, needle: &str) -> Result<Duration, Box<dyn Error>> {
         let started = Instant::now();
         while started.elapsed() < TIMEOUT {
@@ -1105,7 +1105,7 @@ impl Vied {
     }
 
     /// Types `key` and returns how long the first output after it took: the next frame, since
-    /// vied draws only when something changed.
+    /// guru draws only when something changed.
     fn time_frame(&mut self, key: &str) -> Result<Duration, Box<dyn Error>> {
         let before = self.output_len();
         let started = Instant::now();
@@ -1131,33 +1131,33 @@ fn measure_startup_latency_and_memory() -> Result<(), Box<dyn Error>> {
     // NFR-2: the first frame for a 10,000-line file, from spawning the process.
     let home = home_with_file("small.txt", &numbered_lines(10_000))?;
     let started = Instant::now();
-    let mut vied = Vied::start(home, &["small.txt"], false)?;
-    vied.wait_for_closely("10000L")?;
+    let mut guru = Guru::start(home, &["small.txt"], false)?;
+    guru.wait_for_closely("10000L")?;
     let startup = started.elapsed();
-    let pid = vied.child.process_id().ok_or("no process id")?;
+    let pid = guru.child.process_id().ok_or("no process id")?;
     let small_rss = resident_kib(pid);
-    vied.type_keys(":q\r")?;
-    let _ = vied.wait_exit()?;
+    guru.type_keys(":q\r")?;
+    let _ = guru.wait_exit()?;
 
     // NFR-3: a 100 MiB file, until its text is shown.
     let line = "the quick brown fox jumps over the lazy dog, again and again\n";
     let lines = 100 * 1024 * 1024 / line.len();
     let home = home_with_file("huge.txt", &line.repeat(lines))?;
     let started = Instant::now();
-    let mut vied = Vied::start(home, &["huge.txt"], false)?;
-    vied.wait_for_closely(&format!("{lines}L"))?;
+    let mut guru = Guru::start(home, &["huge.txt"], false)?;
+    guru.wait_for_closely(&format!("{lines}L"))?;
     let huge_open = started.elapsed();
-    let pid = vied.child.process_id().ok_or("no process id")?;
+    let pid = guru.child.process_id().ok_or("no process id")?;
     let huge_rss = resident_kib(pid);
-    vied.type_keys(":q\r")?;
-    let _ = vied.wait_exit()?;
+    guru.type_keys(":q\r")?;
+    let _ = guru.wait_exit()?;
 
     // NFR-1: keystroke to frame on a 1,000,000-line file. Keys are 25 ms apart, so that the
     // 16 ms frame interval never holds a frame back.
     let home = home_with_file("large.txt", &numbered_lines(1_000_000))?;
-    let mut vied = Vied::start(home, &["large.txt"], false)?;
-    vied.wait_for_closely("1000000L")?;
-    let pid = vied.child.process_id().ok_or("no process id")?;
+    let mut guru = Guru::start(home, &["large.txt"], false)?;
+    guru.wait_for_closely("1000000L")?;
+    let pid = guru.child.process_id().ok_or("no process id")?;
     let mut samples = Vec::new();
     for i in 0..400 {
         let key = match i % 4 {
@@ -1165,12 +1165,12 @@ fn measure_startup_latency_and_memory() -> Result<(), Box<dyn Error>> {
             2 => "x",
             _ => "u",
         };
-        samples.push(vied.time_frame(key)?);
+        samples.push(guru.time_frame(key)?);
         std::thread::sleep(Duration::from_millis(25));
     }
     let large_rss = resident_kib(pid);
-    vied.type_keys(":q!\r")?;
-    let _ = vied.wait_exit()?;
+    guru.type_keys(":q!\r")?;
+    let _ = guru.wait_exit()?;
     samples.sort();
 
     let kib =

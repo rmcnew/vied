@@ -30,7 +30,7 @@ const MAX_CONTEXT: usize = 1_000_000;
 
 /// The line diff algorithm (`algorithm:{name}` in 'diffopt').
 ///
-/// vied's default is the histogram algorithm, where Vim's is Myers (design D22).
+/// guru's default is the histogram algorithm, where Vim's is Myers (design D22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Algorithm {
     /// A variant of patience diff that finds the least common lines first; it usually gives
@@ -69,7 +69,7 @@ pub enum Inline {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::diff::{Algorithm, DiffOptions};
+/// use guru::core::diff::{Algorithm, DiffOptions};
 ///
 /// let items = ["filler".to_string(), "context:3".to_string(), "algorithm:myers".to_string()];
 /// let options = DiffOptions::parse(&items)?;
@@ -134,7 +134,7 @@ impl Default for DiffOptions {
     }
 }
 
-/// An item of 'diffopt' that vied does not accept.
+/// An item of 'diffopt' that guru does not accept.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid 'diffopt' item `{item}`: {reason}")]
 pub struct DiffOptError {
@@ -153,10 +153,10 @@ pub enum DiffOptReason {
     /// `context:` needs a number.
     #[error("context takes a number")]
     Context,
-    /// `algorithm:` names an algorithm vied does not have.
+    /// `algorithm:` names an algorithm guru does not have.
     #[error("the algorithm is myers or histogram")]
     Algorithm,
-    /// `inline:` names a kind vied does not have.
+    /// `inline:` names a kind guru does not have.
     #[error("inline is none, simple, or char")]
     Inline,
     /// The item takes no value.
@@ -218,7 +218,7 @@ impl DiffOptions {
                 ("hiddenoff", None) => options.hidden_off = true,
                 ("followwrap", None) => options.follow_wrap = true,
                 ("indent-heuristic", None) => options.indent_heuristic = true,
-                // The internal diff is the only one vied has.
+                // The internal diff is the only one guru has.
                 ("internal", None) => {}
                 _ => return Err(error(DiffOptReason::Unknown)),
             }

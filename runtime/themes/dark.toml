@@ -1,4 +1,4 @@
-# vied's dark theme (`:colorscheme dark`), the default on terminals with 256 colors or more.
+# guru's dark theme (`:colorscheme dark`), the default on terminals with 256 colors or more.
 # Colors are downsampled on terminals with fewer. See `:help theme-files` for the format.
 
 [palette]

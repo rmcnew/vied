@@ -9,7 +9,7 @@
 //! changes per file. Files on the persistence skip list never appear (D38, G26); the editor
 //! leaves them out.
 //!
-//! This is plain data; the persistence service reads and writes it. Several vied instances
+//! This is plain data; the persistence service reads and writes it. Several guru instances
 //! can run at once, so each write merges what is on disk with what the instance has, by
 //! timestamp, as Vim's viminfo and Neovim's shada do ([`merge_history`]).
 
@@ -29,7 +29,7 @@ pub const STATE_VERSION: u32 = 1;
 /// # Examples
 ///
 /// ```
-/// use vied::core::state::{SavedHistoryEntry, SavedState};
+/// use guru::core::state::{SavedHistoryEntry, SavedState};
 ///
 /// let entry = |text: &str, time| SavedHistoryEntry {
 ///     text: text.to_string(),
@@ -68,7 +68,7 @@ pub struct SavedState {
     /// The global marks `A`–`Z`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<SavedMark>,
-    /// Where the cursor was when vied exited, oldest first: the newest is `'0`, the one
+    /// Where the cursor was when guru exited, oldest first: the newest is `'0`, the one
     /// before it `'1`, up to `'9`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exits: Vec<SavedPlace>,
@@ -140,7 +140,7 @@ pub const FILES_LIMIT: usize = 100;
 pub const JUMPS_LIMIT: usize = crate::core::marks::JUMP_LIST_SIZE;
 /// The most changes kept per file, as many as a buffer's change list holds.
 pub const CHANGES_LIMIT: usize = crate::core::marks::CHANGE_LIST_SIZE;
-/// The places vied exited at that are kept: `'0` to `'9`.
+/// The places guru exited at that are kept: `'0` to `'9`.
 pub const EXITS_LIMIT: usize = 10;
 /// The most lines of a register kept (shada's `<50`); a longer register is not kept.
 pub const REGISTER_LINES_LIMIT: usize = 50;
@@ -256,7 +256,7 @@ pub struct SavedMark {
     pub time: u64,
 }
 
-/// A place in a file: an entry of the jump list, or where vied exited.
+/// A place in a file: an entry of the jump list, or where guru exited.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SavedPlace {
     /// The file (see [`location_text`]).
@@ -319,8 +319,8 @@ impl SavedFile {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::{EnvPath, Location};
-/// use vied::core::state::{location_text, parse_location};
+/// use guru::core::location::{EnvPath, Location};
+/// use guru::core::state::{location_text, parse_location};
 ///
 /// let local = Location::local(EnvPath::new("/home/a/notes.txt")?);
 /// assert_eq!(location_text(&local).as_deref(), Some("/home/a/notes.txt"));
@@ -387,7 +387,7 @@ pub struct SavedHistoryEntry {
 /// # Examples
 ///
 /// ```
-/// use vied::core::state::{SavedHistoryEntry, merge_history};
+/// use guru::core::state::{SavedHistoryEntry, merge_history};
 ///
 /// let entry = |text: &str, time| SavedHistoryEntry {
 ///     text: text.to_string(),
@@ -418,7 +418,7 @@ pub fn merge_history(
 /// # Examples
 ///
 /// ```
-/// use vied::core::state::{SavedRecentFile, merge_recent};
+/// use guru::core::state::{SavedRecentFile, merge_recent};
 ///
 /// let file = |path: &str, time| SavedRecentFile { path: path.to_string(), time };
 /// let merged = merge_recent(&[file("/a", 1), file("/b", 2)], &[file("/a", 3)]);

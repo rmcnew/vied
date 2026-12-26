@@ -1,5 +1,5 @@
 //! The transcript of an agent session (design §16.4): what the user and the agent said, the
-//! agent's tool calls, plans, and commands, and vied's notes, rendered as Markdown for a
+//! agent's tool calls, plans, and commands, and guru's notes, rendered as Markdown for a
 //! read-only buffer, which tree-sitter highlights.
 //!
 //! The transcript is rendered entry by entry. Entries change as the agent streams its
@@ -49,7 +49,7 @@ pub enum Entry {
         turn: u64,
         /// The call.
         call: ToolCall,
-        /// What vied adds: the permission it waits for, or the files it wrote.
+        /// What guru adds: the permission it waits for, or the files it wrote.
         note: Option<String>,
     },
     /// The agent's plan.
@@ -72,7 +72,7 @@ pub enum Entry {
         /// How it ended, once it has.
         status: Option<String>,
     },
-    /// A note of vied's: a permission decided, a file written, an error, the end of a turn.
+    /// A note of guru's: a permission decided, a file written, an error, the end of a turn.
     Note {
         /// The turn, if it is about one.
         turn: u64,
@@ -446,7 +446,7 @@ fn render_entry(entry: &Entry, out: &mut String) {
             }
         }
         Entry::Note { text, .. } => {
-            out.push_str("> vied: ");
+            out.push_str("> guru: ");
             out.push_str(&one_line(text));
         }
     }

@@ -2450,7 +2450,7 @@ mod tests {
         ),
         (
             "/s.json",
-            "{\n  \"name\": \"vied\",\n  \"n\": 1,\n  \"ok\": true,\n  \"none\": null\n}",
+            "{\n  \"name\": \"guru\",\n  \"n\": 1,\n  \"ok\": true,\n  \"none\": null\n}",
         ),
         (
             "/s.lua",
@@ -2490,7 +2490,7 @@ mod tests {
         ),
         (
             "/s.yaml",
-            "# config\nname: vied\nlist:\n  - one\n  - 2\non: true",
+            "# config\nname: guru\nlist:\n  - one\n  - 2\non: true",
         ),
     ];
 
@@ -2851,7 +2851,7 @@ mod tests {
         let id = editor.picker().expect("a picker").id();
         let results = PickerResults {
             id,
-            note: Some("vied: cannot list the files: rg is not installed".to_string()),
+            note: Some("guru: cannot list the files: rg is not installed".to_string()),
             ..PickerResults::default()
         };
         let _ = editor.handle(Event::Service(ServiceMessage::PickerResults(Box::new(

@@ -1,13 +1,13 @@
 # Syntax highlighting and themes {#syntax} {#syntax.md} {#syntax.txt}
 
-vied highlights the text of a buffer with a tree-sitter grammar chosen by the buffer's file
+guru highlights the text of a buffer with a tree-sitter grammar chosen by the buffer's file
 type, and draws everything on the screen in the colors of a theme. Highlighting never makes
 typing wait: files are parsed in the background, and while a parse or a highlight is not
 ready, the lines show as they were before the last change, or as plain text.
 
 ## File types {#filetype} {#filetypes} {#filetype-detect}
 
-When a file is read, or a buffer gets a file name by `:w {file}` or `:saveas`, vied sets
+When a file is read, or a buffer gets a file name by `:w {file}` or `:saveas`, guru sets
 ['filetype'](#) from the first rule that matches, from the strongest:
 
 1. a value set with `:set filetype=` (or `:setlocal`), which is never replaced;
@@ -60,12 +60,12 @@ The built-in languages, by the 'filetype' name, with the other names they are kn
 | `typescriptreact` | `tsx` | `*.tsx` |
 | `yaml` | `yml` | `*.yaml`, `*.yml`, `.clang-format` |
 
-`:set filetype=` takes any of these names. A name vied has no grammar for is kept, and the
+`:set filetype=` takes any of these names. A name guru has no grammar for is kept, and the
 buffer shows as plain text.
 
 ### Languages in the configuration {#config-languages} {#languages}
 
-A `[languages.<name>]` table of the [configuration file](#vied-config) adds a language, or
+A `[languages.<name>]` table of the [configuration file](#guru-config) adds a language, or
 changes a built-in one when `<name>` is one of its names. Every field may be left out.
 
 ```toml
@@ -126,18 +126,18 @@ Shows the name of the theme.
 #### `:colo[rscheme] {name}` {#:colorscheme-name} {#E185}
 
 Switches to the theme `{name}`: the file `{name}.toml` in the `themes` directory beside the
-configuration file (`~/.config/vied/themes/`) when there is one, else the built-in theme of
+configuration file (`~/.config/guru/themes/`) when there is one, else the built-in theme of
 that name. Without either: "E185: Cannot find color scheme '{name}'". A theme file with an
 error is reported with its line and column, and the theme stays as it was. `<Tab>` completes
 `{name}` from the built-in themes and the theme files.
 
-vied has three built-in themes: `dark`, `light`, and `ansi`, which uses only the 16 colors of
+guru has three built-in themes: `dark`, `light`, and `ansi`, which uses only the 16 colors of
 the terminal's own palette, so that it follows the terminal's colors. `dark` is the default on
 terminals with 256 colors or more, `ansi` on the others.
 
 ### Color depth {#color-depth} {#COLORTERM}
 
-vied uses 24-bit color when `COLORTERM` is `truecolor` or `24bit`, 256 colors when `TERM`
+guru uses 24-bit color when `COLORTERM` is `truecolor` or `24bit`, 256 colors when `TERM`
 contains `256color`, and the 16 ANSI colors otherwise. A theme's colors are changed to the
 nearest ones the terminal has.
 

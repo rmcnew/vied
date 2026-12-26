@@ -1,13 +1,13 @@
 //! Logging (design §19).
 //!
-//! Logs go to `$XDG_STATE_HOME/vied/log/vied.log`, opened with mode 0600 and rotated by size at
+//! Logs go to `$XDG_STATE_HOME/guru/log/guru.log`, opened with mode 0600 and rotated by size at
 //! startup; writes happen on a background thread (`tracing-appender`'s non-blocking writer), so
 //! logging never blocks the event loop. Initializing the subscriber also forwards records from
 //! dependencies that use the `log` crate. A small layer keeps the latest lines in memory for
 //! crash reports, each cut to [`MAX_RECENT_LINE`] bytes. Logs never contain file contents at
 //! levels below `trace`.
 //!
-//! Log records quote file names, messages, and other text from outside vied, and users print
+//! Log records quote file names, messages, and other text from outside guru, and users print
 //! log files to their terminals, so control characters are written in visible form, as on
 //! screen; only line breaks are kept.
 
@@ -62,15 +62,15 @@ pub enum LoggingError {
 pub enum LevelSource {
     /// `--log-level`.
     CommandLine,
-    /// `VIED_LOG`.
+    /// `GURU_LOG`.
     Environment,
     /// The default, until configuration is read.
     Default,
 }
 
-/// Chooses the log level before configuration is read (G17: `--log-level`, then `VIED_LOG`,
+/// Chooses the log level before configuration is read (G17: `--log-level`, then `GURU_LOG`,
 /// then configuration, then `warn`). Returns the level, where it came from, and a warning if
-/// `VIED_LOG` is invalid.
+/// `GURU_LOG` is invalid.
 #[must_use]
 pub fn initial_level(
     cli: Option<LogLevel>,
@@ -85,7 +85,7 @@ pub fn initial_level(
             Err(message) => (
                 LogLevel::default(),
                 LevelSource::Default,
-                Some(format!("VIED_LOG: {message}")),
+                Some(format!("GURU_LOG: {message}")),
             ),
         },
         _ => (LogLevel::default(), LevelSource::Default, None),
@@ -224,9 +224,9 @@ async fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
         .unwrap_or_else(|join| Err(std::io::Error::other(join.to_string())))
 }
 
-/// Rotates `vied.log` to `vied.log.1` (and so on) if it has grown too large.
+/// Rotates `guru.log` to `guru.log.1` (and so on) if it has grown too large.
 async fn rotate(dir: &Path) {
-    let current = dir.join("vied.log");
+    let current = dir.join("guru.log");
     let Ok(meta) = tokio::fs::symlink_metadata(&current).await else {
         return;
     };
@@ -234,21 +234,21 @@ async fn rotate(dir: &Path) {
         return;
     }
     for n in (1..KEEP_FILES).rev() {
-        let from = dir.join(format!("vied.log.{n}"));
-        let to = dir.join(format!("vied.log.{}", n + 1));
+        let from = dir.join(format!("guru.log.{n}"));
+        let to = dir.join(format!("guru.log.{}", n + 1));
         let _ = tokio::fs::rename(&from, &to).await;
     }
-    let _ = tokio::fs::rename(&current, dir.join("vied.log.1")).await;
+    let _ = tokio::fs::rename(&current, dir.join("guru.log.1")).await;
 }
 
-/// Installs the global logger, writing to `dir/vied.log` at `level`.
+/// Installs the global logger, writing to `dir/guru.log` at `level`.
 ///
 /// # Errors
 ///
 /// Returns [`LoggingError`] if the log file cannot be opened or a logger is already installed.
 pub async fn init(dir: &Path, level: LogLevel) -> Result<Logging, LoggingError> {
     rotate(dir).await;
-    let path = dir.join("vied.log");
+    let path = dir.join("guru.log");
     let file = open_private(&path)
         .await
         .map_err(|source| LoggingError::Open { path, source })?;
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(initial_level(None, None).0, LogLevel::Warn);
         let (level, source, warning) = initial_level(None, Some(OsStr::new("noisy")));
         assert_eq!((level, source), (LogLevel::Warn, LevelSource::Default));
-        assert!(warning.is_some_and(|w| w.starts_with("VIED_LOG: unknown log level")));
+        assert!(warning.is_some_and(|w| w.starts_with("GURU_LOG: unknown log level")));
     }
 
     #[test]
@@ -321,12 +321,12 @@ mod tests {
     fn the_log_writer_shows_control_characters_and_keeps_line_breaks() -> io::Result<()> {
         use std::io::Write;
         let mut writer = SanitizingWriter(Vec::new());
-        let record = "WARN vied: could not read \"\u{1b}[2J\u{9b}\u{202e}x\"\tnow\n";
+        let record = "WARN guru: could not read \"\u{1b}[2J\u{9b}\u{202e}x\"\tnow\n";
         writer.write_all(record.as_bytes())?;
         let written = String::from_utf8_lossy(&writer.0).into_owned();
         assert_eq!(
             written,
-            "WARN vied: could not read \"^[[2J<9b><202e>x\" now\n"
+            "WARN guru: could not read \"^[[2J<9b><202e>x\" now\n"
         );
         Ok(())
     }
@@ -379,10 +379,10 @@ mod tests {
     async fn log_files_are_private_and_rotate() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir()?;
-        let log = tmp.path().join("vied.log");
+        let log = tmp.path().join("guru.log");
         std::fs::write(&log, vec![b'x'; usize::try_from(ROTATE_BYTES)?])?;
         rotate(tmp.path()).await;
-        assert!(tmp.path().join("vied.log.1").exists());
+        assert!(tmp.path().join("guru.log.1").exists());
         let _file = open_private(&log).await?;
         assert_eq!(std::fs::metadata(&log)?.permissions().mode() & 0o777, 0o600);
         Ok(())

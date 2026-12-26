@@ -1,4 +1,4 @@
-# Development image for vied: the Rust base image plus the tools that the integration tests
+# Development image for guru: the Rust base image plus the tools that the integration tests
 # and manual checks in plans/implementation_plan_2026-12-16.md need.
 FROM ghcr.io/canonical/ubuntu-26.04-rust-1.97-devcontainer:latest
 
@@ -7,7 +7,7 @@ FROM ghcr.io/canonical/ubuntu-26.04-rust-1.97-devcontainer:latest
 # - g++: the tree-sitter grammar crates compile C and C++ sources when the tests are built.
 # - git: the Git service's tests (src/git/tests.rs) run the real `git` (M6).
 # - ripgrep: `:grep` and the files picker run `rg`; tests/pty.rs checks `:grep` with it.
-# - procps: tests/pty.rs signals vied with `kill`.
+# - procps: tests/pty.rs signals guru with `kill`.
 # - podman, crun, fuse-overlayfs, uidmap, passt: container tests (M7), run with nested Podman.
 # - openssh-server, openssh-client: SSH tests (M7); the tests start their own sshd with a test
 #   configuration, make its keys with `ssh-keygen`, and connect with `ssh`.

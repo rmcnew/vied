@@ -65,30 +65,30 @@ jobs:
 
       - name: Show the version
         if: matrix.native
-        run: target/${{ matrix.target }}/release/vied --version
+        run: target/${{ matrix.target }}/release/guru --version
 
       - name: Package
         shell: bash
         run: |
-          name="vied-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="guru-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir "$name"
-          cp "target/${{ matrix.target }}/release/vied" LICENSE README.md "$name/"
+          cp "target/${{ matrix.target }}/release/guru" LICENSE README.md "$name/"
           tar -czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
       - name: Upload
         uses: actions/upload-artifact@v5
         with:
-          name: vied-${{ matrix.target }}
+          name: guru-${{ matrix.target }}
           path: |
-            vied-*.tar.gz
-            vied-*.tar.gz.sha256
+            guru-*.tar.gz
+            guru-*.tar.gz.sha256
           if-no-files-found: error
 
   release:
     name: Draft the GitHub release
     needs: build
-    if: github.repository == 'rmcnew/vied'
+    if: github.repository == 'rmcnew/guru'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,7 +97,7 @@ jobs:
       - name: Download the binaries
         uses: actions/download-artifact@v5
         with:
-          pattern: vied-*
+          pattern: guru-*
           merge-multiple: true
 
       # A draft: the maintainer checks the binaries and the notes, then publishes it.
@@ -109,6 +109,6 @@ jobs:
           --repo "$GITHUB_REPOSITORY"
           --draft
           --verify-tag
-          --title "vied $GITHUB_REF_NAME"
+          --title "guru $GITHUB_REF_NAME"
           --generate-notes
-          vied-*.tar.gz vied-*.tar.gz.sha256
+          guru-*.tar.gz guru-*.tar.gz.sha256

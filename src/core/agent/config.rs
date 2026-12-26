@@ -1,9 +1,9 @@
 //! The configuration of AI agents (design §16.1, §17.2, plan M8.1): the built-in presets and
 //! `[agents.<name>]` tables.
 //!
-//! Presets only name commands; vied installs nothing. An agent runs in the environment of the
+//! Presets only name commands; guru installs nothing. An agent runs in the environment of the
 //! project it works on (design D24), so its program, and its credentials, must be there
-//! (design Q2): nothing from vied's own environment is passed on to it but the variables its
+//! (design Q2): nothing from guru's own environment is passed on to it but the variables its
 //! `environment` table names.
 
 use std::fmt;
@@ -26,7 +26,7 @@ pub const DEFAULT_OUTPUT_LIMIT: usize = 1 << 20;
 /// How much of an agent's standard error `:Agent log` keeps: 256 KiB (design G28).
 pub const LOG_LIMIT: usize = 256 * 1024;
 
-/// When vied asks the user to review the files an agent wrote in a turn (design §16.5).
+/// When guru asks the user to review the files an agent wrote in a turn (design §16.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReviewPolicy {
     /// When the turn ends (`review = "always"`).
@@ -62,14 +62,14 @@ pub struct AgentConfig {
     /// session.
     pub confirm_commands: bool,
     /// Whether its writes inside the project are accepted for the whole session without
-    /// asking (design §16.5). Writes outside the project, and to `.git/`, `.vied/`, and
+    /// asking (design §16.5). Writes outside the project, and to `.git/`, `.guru/`, and
     /// `.devcontainer/`, are always confirmed (design G20).
     pub allow_writes: bool,
-    /// The longest message vied reads from it, in bytes (design G28).
+    /// The longest message guru reads from it, in bytes (design G28).
     pub message_limit: usize,
     /// How long a request other than a prompt may wait for its answer.
     pub request_timeout: Duration,
-    /// The most output of a command it runs that vied keeps, in bytes.
+    /// The most output of a command it runs that guru keeps, in bytes.
     pub output_limit: usize,
     /// How to install it, for the message when its program is missing.
     pub install_hint: Option<String>,
@@ -100,7 +100,7 @@ impl AgentConfig {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::agent::config::AgentConfig;
+    /// use guru::core::agent::config::AgentConfig;
     ///
     /// let agent = AgentConfig::new("mine", "my-agent", &["--acp"]);
     /// assert_eq!(agent.command_line(), "my-agent --acp");
@@ -199,7 +199,7 @@ fn presets() -> Vec<AgentConfig> {
     ]
 }
 
-/// Every agent vied knows: the presets, changed and added to by `[agents.<name>]`.
+/// Every agent guru knows: the presets, changed and added to by `[agents.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentsConfig {
     agents: Vec<Arc<AgentConfig>>,
@@ -218,7 +218,7 @@ impl AgentsConfig {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::agent::config::{AgentOverride, AgentsConfig};
+    /// use guru::core::agent::config::{AgentOverride, AgentsConfig};
     ///
     /// let mine = AgentOverride {
     ///     name: "mine".into(),

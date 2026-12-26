@@ -85,7 +85,7 @@ fn text_lines(text: &Text) -> Vec<Cow<'_, str>> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::diff::{DiffOptions, Hunk, diff_lines};
+/// use guru::core::diff::{DiffOptions, Hunk, diff_lines};
 ///
 /// let hunks = diff_lines(&["a", "b", "c"], &["a", "B", "c", "d"], &DiffOptions::default())?;
 /// assert_eq!(hunks, [Hunk { before: 1..2, after: 1..2 }, Hunk { before: 3..3, after: 3..4 }]);
@@ -155,8 +155,8 @@ pub fn diff_lines<S: AsRef<str>>(
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::diff::{DiffOptions, diff_texts};
-/// use vied::core::text::Text;
+/// use guru::core::diff::{DiffOptions, diff_texts};
+/// use guru::core::text::Text;
 ///
 /// let hunks = diff_texts(&Text::from("a\nb"), &Text::from("a\nc"), &DiffOptions::default())?;
 /// assert_eq!(hunks.len(), 1);
@@ -351,8 +351,8 @@ pub struct Comparison {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::diff::{DiffOptions, LineStatus, compare};
-/// use vied::core::text::Text;
+/// use guru::core::diff::{DiffOptions, LineStatus, compare};
+/// use guru::core::text::Text;
 ///
 /// let a = Text::from("one\ntwo\nthree");
 /// let b = Text::from("one\nTWO\nthree\nfour");
@@ -614,7 +614,7 @@ fn pieces(line: &str, options: &DiffOptions) -> Vec<Piece> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::diff::{DiffOptions, Inline, inline_changes};
+/// use guru::core::diff::{DiffOptions, Inline, inline_changes};
 ///
 /// let options = DiffOptions::default();
 /// assert_eq!(inline_changes("let x = 1;", "let y = 1;", &options), [4..5]);
@@ -977,8 +977,8 @@ pub struct DiffDone {
 /// # Examples
 ///
 /// ```
-/// use vied::core::diff::{DiffJob, DiffJobKind, DiffKey, DiffOptions, DiffOutcome, run_job};
-/// use vied::core::text::Text;
+/// use guru::core::diff::{DiffJob, DiffJobKind, DiffKey, DiffOptions, DiffOutcome, run_job};
+/// use guru::core::text::Text;
 ///
 /// let job = DiffJob {
 ///     key: DiffKey::Group(1),

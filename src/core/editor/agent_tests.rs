@@ -397,7 +397,7 @@ fn an_empty_prompt_is_not_sent() {
     let mut editor = ready();
     let effects = keys(&mut editor, "<CR>");
     assert!(agent_commands(&effects).is_empty());
-    assert_eq!(message_text(&editor), "vied: the prompt is empty");
+    assert_eq!(message_text(&editor), "guru: the prompt is empty");
 }
 
 #[test]
@@ -548,7 +548,7 @@ fn a_permission_is_asked_with_reject_first() {
     let mut editor = ready();
     send_prompt(&mut editor, "go");
     request(&mut editor, 7, permission());
-    // The agent's own answers, numbered, after vied's safe one (review M8 M-2).
+    // The agent's own answers, numbered, after guru's safe one (review M8 M-2).
     assert_eq!(
         choices(&editor),
         ["Reject", "1 Allow", "2 Always", "3 Reject"]
@@ -894,7 +894,7 @@ fn reject_restores_the_file_and_saves_it() {
     keys(&mut editor, ":Agent reject<CR>");
     assert_eq!(
         message_text(&editor),
-        "vied: no changes of the agent's to reject"
+        "guru: no changes of the agent's to reject"
     );
 }
 
@@ -972,11 +972,11 @@ fn reject_deletes_a_file_the_turn_created() {
 fn accept_forgets_the_turn() {
     let mut editor = after_a_write(ReviewPolicy::OnDemand);
     keys(&mut editor, ":Agent accept<CR>");
-    assert_eq!(message_text(&editor), "vied: accepted turn 1");
+    assert_eq!(message_text(&editor), "guru: accepted turn 1");
     keys(&mut editor, ":Agent reject<CR>");
     assert_eq!(
         message_text(&editor),
-        "vied: no changes of the agent's to reject"
+        "guru: no changes of the agent's to reject"
     );
     assert_eq!(buffer_text(&editor, "/test/a.rs"), "ONE");
 }
@@ -1153,7 +1153,7 @@ fn agent_commands_complete() {
 fn an_unknown_subcommand_is_an_error() {
     let mut editor = ready();
     keys(&mut editor, ":Agent dance<CR>");
-    assert_eq!(message_text(&editor), "vied: unknown :Agent command: dance");
+    assert_eq!(message_text(&editor), "guru: unknown :Agent command: dance");
 }
 
 #[test]
@@ -1622,7 +1622,7 @@ fn a_write_that_changes_nothing_is_not_the_turn_s() {
     keys(&mut editor, ":Agent reject<CR>");
     assert_eq!(
         message_text(&editor),
-        "vied: no changes of the agent's to reject"
+        "guru: no changes of the agent's to reject"
     );
 }
 
@@ -1771,7 +1771,7 @@ fn a_new_file_the_turn_could_not_save_is_dropped_on_reject() {
 #[test]
 fn deleting_a_created_file_the_user_changed_takes_its_buffer_too() {
     // Review M8 M-4: its changed buffer stayed, for a file that no longer exists, and kept
-    // vied from quitting.
+    // guru from quitting.
     let mut editor = ready_with(AgentOverride {
         allow_writes: Some(true),
         review: Some(ReviewPolicy::OnDemand),

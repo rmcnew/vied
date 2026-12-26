@@ -127,7 +127,7 @@ use visual::VisualState;
 pub const MAX_COMMAND_LINE: usize = 64 * 1024;
 
 /// The most text one command may make by repeating text a count of times (`999999999p`).
-/// More fails with Vim's E1240 instead: running out of memory would end vied at once, without
+/// More fails with Vim's E1240 instead: running out of memory would end guru at once, without
 /// restoring the terminal or journaling the last edits.
 pub const MAX_REPEATED_BYTES: usize = 256 * 1024 * 1024;
 
@@ -237,11 +237,11 @@ pub struct EditorConfig {
     pub cwd: Option<EnvPath>,
     /// The home directory, which `~/` in file names stands for.
     pub home: Option<EnvPath>,
-    /// Set 'readonly' for every file edited (`vied -R`).
+    /// Set 'readonly' for every file edited (`guru -R`).
     pub read_only: bool,
-    /// Set 'binary' for every file edited (`vied -b`).
+    /// Set 'binary' for every file edited (`guru -b`).
     pub binary: bool,
-    /// Recover the first file opened (`vied -r {file}`).
+    /// Recover the first file opened (`guru -r {file}`).
     pub recover: bool,
     /// The configuration file, for `:Config edit`.
     pub config_file: Option<EnvPath>,
@@ -433,7 +433,7 @@ pub struct Editor {
     diff_bind: Option<diff::BindState>,
     /// A check for changes made by others waits for Normal mode.
     check_wanted: bool,
-    /// Recover the first file opened (`vied -r {file}`).
+    /// Recover the first file opened (`guru -r {file}`).
     recover_first: bool,
     /// The buffer to recover once its file has been read (`:recover`).
     recover_on_load: Option<BufferId>,
@@ -818,11 +818,11 @@ impl Editor {
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
-    /// use vied::core::event::{Effect, Event, LoadedFile, ServiceMessage};
-    /// use vied::core::location::{EnvPath, Location};
-    /// use vied::core::text::{LineIdx, Text};
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
+    /// use guru::core::event::{Effect, Event, LoadedFile, ServiceMessage};
+    /// use guru::core::location::{EnvPath, Location};
+    /// use guru::core::text::{LineIdx, Text};
     ///
     /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// let effects = editor.open(vec![Location::local(EnvPath::new("/notes.txt")?)]);
@@ -1151,11 +1151,11 @@ impl Editor {
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
-    /// use vied::core::event::{Effect, Event, LoadedFile, ServiceMessage};
-    /// use vied::core::location::{EnvPath, Location};
-    /// use vied::core::text::{ByteCol, LineIdx, Position, Text};
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
+    /// use guru::core::event::{Effect, Event, LoadedFile, ServiceMessage};
+    /// use guru::core::location::{EnvPath, Location};
+    /// use guru::core::text::{ByteCol, LineIdx, Position, Text};
     ///
     /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// let effects = editor.open(vec![Location::local(EnvPath::new("/notes.txt")?)]);
@@ -1433,9 +1433,9 @@ impl Editor {
         } else if self.reloading.contains(&id)
             || matches!(buf.load_state(), LoadState::Loading { .. })
         {
-            format!("vied: \"{name}\" is still being read")
+            format!("guru: \"{name}\" is still being read")
         } else if buf.load_state() == LoadState::NotLoaded {
-            format!("vied: \"{name}\" has not been read; use :e to read it")
+            format!("guru: \"{name}\" has not been read; use :e to read it")
         } else {
             return true;
         };
@@ -1700,7 +1700,7 @@ impl Editor {
             ServiceMessage::Busy { service } => {
                 self.set_message(
                     MessageKind::Error,
-                    format!("vied: the {service} is busy; try again"),
+                    format!("guru: the {service} is busy; try again"),
                 );
             }
             ServiceMessage::ClipboardText {
@@ -1838,7 +1838,7 @@ impl Editor {
                     LoadFailureKind::NotFound => {
                         format!("E211: File \"{name}\" no longer available")
                     }
-                    _ => format!("vied: could not read \"{name}\" again: {}", failure.detail),
+                    _ => format!("guru: could not read \"{name}\" again: {}", failure.detail),
                 };
                 self.error(text);
             }
@@ -1867,23 +1867,23 @@ impl Editor {
             LoadFailureKind::KeptChanging => (
                 LoadState::Failed,
                 MessageKind::Error,
-                format!("vied: could not read \"{name}\": it kept changing while being read"),
+                format!("guru: could not read \"{name}\": it kept changing while being read"),
             ),
             LoadFailureKind::TooLarge => (
                 LoadState::Failed,
                 MessageKind::Error,
-                format!("vied: could not read \"{name}\": {}", failure.detail),
+                format!("guru: could not read \"{name}\": {}", failure.detail),
             ),
             // Nothing was read, so the buffer can be read again later.
             LoadFailureKind::Busy => (
                 LoadState::NotLoaded,
                 MessageKind::Error,
-                format!("vied: \"{name}\" was not read: {}", failure.detail),
+                format!("guru: \"{name}\" was not read: {}", failure.detail),
             ),
             LoadFailureKind::Other => (
                 LoadState::Failed,
                 MessageKind::Error,
-                format!("vied: could not read \"{name}\": {}", failure.detail),
+                format!("guru: could not read \"{name}\": {}", failure.detail),
             ),
         };
         buf.set_load_state(state);
@@ -2004,7 +2004,7 @@ impl Editor {
         let terminal = self.clipboard_access == ClipboardAccess::WriteOnly;
         if terminal && osc52_encoded_len(text.as_str().len()) > OSC52_PAYLOAD_LIMIT {
             self.info(format!(
-                "vied: the text is too large for the terminal's clipboard ({} bytes)",
+                "guru: the text is too large for the terminal's clipboard ({} bytes)",
                 text.as_str().len()
             ));
             return;
@@ -2078,7 +2078,7 @@ impl Editor {
                 let value = register_value_from_clipboard(text.as_str());
                 self.registers.set_clipboard(register, value);
             }
-            None => self.info("vied: could not read the clipboard; using the last text yanked"),
+            None => self.info("guru: could not read the clipboard; using the last text yanked"),
         }
         self.resume_after_clipboard(selection, wait.resume);
     }
@@ -2087,7 +2087,7 @@ impl Editor {
         let Some(wait) = self.clipboard_wait.take() else {
             return;
         };
-        self.info("vied: the clipboard did not answer; using the last text yanked");
+        self.info("guru: the clipboard did not answer; using the last text yanked");
         self.resume_after_clipboard(wait.selection, wait.resume);
     }
 
@@ -2165,7 +2165,7 @@ impl Editor {
         let buf = self.buffers.get_mut(id)?;
         if let Err(fault) = transaction.validate(buf.text()) {
             crate::core::violation::report("Editor::apply_edits", WELL_FORMED);
-            self.error(format!("vied: internal error: {fault}"));
+            self.error(format!("guru: internal error: {fault}"));
             return None;
         }
         self.note_line_undo(&transaction);
@@ -2178,7 +2178,7 @@ impl Editor {
                 Some(change)
             }
             Err(error) => {
-                self.error(format!("vied: internal error: {error}"));
+                self.error(format!("guru: internal error: {error}"));
                 None
             }
         }

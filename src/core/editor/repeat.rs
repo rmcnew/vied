@@ -328,7 +328,7 @@ impl Editor {
     /// more. When they run out, `<Esc>` ends a command that waits for more: Insert mode, the
     /// command line, a pending operator, or a question. Returns the keys not run because a
     /// command waits (for the clipboard, a file, or a job), to run once the wait is over, or
-    /// because vied exits.
+    /// because guru exits.
     pub(super) fn run_queued_now(&mut self, queued: VecDeque<Stuffed>) -> VecDeque<Stuffed> {
         let depth = self.typeahead.depth;
         let outer = std::mem::take(&mut self.typeahead);
@@ -690,8 +690,8 @@ fn next_numbered(command: NormalCommand) -> Option<NormalCommand> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::editor::{decode_keys, encode_keys};
-/// use vied::core::keymap::{parse_keys, NotationContext};
+/// use guru::core::editor::{decode_keys, encode_keys};
+/// use guru::core::keymap::{parse_keys, NotationContext};
 ///
 /// let keys = parse_keys("ihi<Esc><Up><C-a>", NotationContext::default())?;
 /// let text = encode_keys(&keys);

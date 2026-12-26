@@ -358,7 +358,7 @@ impl Editor {
                 true
             }
             Err(err) => {
-                self.error(format!("vied: {err}"));
+                self.error(format!("guru: {err}"));
                 false
             }
         }
@@ -478,7 +478,7 @@ impl Editor {
                 self.redraw = true;
             }
             Ok(_) => {}
-            Err(err) => self.error(format!("vied: {err}")),
+            Err(err) => self.error(format!("guru: {err}")),
         }
     }
 
@@ -571,15 +571,15 @@ impl Editor {
         self.set_diff_window_options(self.window_id(), follow);
     }
 
-    /// Puts every window of the current tab page in diff mode, as `vied -d` starts (Vim's
+    /// Puts every window of the current tab page in diff mode, as `guru -d` starts (Vim's
     /// `diff_win_options()` for each window), and returns the effects to carry out.
     ///
     /// # Examples
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use vied::core::clock::ManualClock;
-    /// use vied::core::editor::{Editor, EditorConfig};
+    /// use guru::core::clock::ManualClock;
+    /// use guru::core::editor::{Editor, EditorConfig};
     ///
     /// let mut editor = Editor::new(EditorConfig::default(), Arc::new(ManualClock::default()));
     /// let _effects = editor.diff_windows_of_tab();

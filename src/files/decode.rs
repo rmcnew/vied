@@ -50,7 +50,7 @@ pub struct Decoded {
 /// How to decode a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DecodeOptions {
-    /// Read the file byte for byte (`vied -b`): ISO-8859-1, no line-ending detection.
+    /// Read the file byte for byte (`guru -b`): ISO-8859-1, no line-ending detection.
     pub binary: bool,
     /// Decode with this encoding instead of detecting one (`:e ++enc`).
     pub encoding: Option<Encoding>,

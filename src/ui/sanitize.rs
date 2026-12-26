@@ -17,7 +17,7 @@ use crate::core::text::make_visible;
 /// # Examples
 ///
 /// ```
-/// use vied::ui::sanitize;
+/// use guru::ui::sanitize;
 ///
 /// assert_eq!(sanitize("evil\u{1b}]0;pwned\u{7}name"), "evil^[]0;pwned^Gname");
 /// ```
@@ -33,11 +33,11 @@ pub fn sanitize(text: &str) -> Cow<'_, str> {
 /// # Examples
 ///
 /// ```
-/// use vied::ui::sanitize_lines;
+/// use guru::ui::sanitize_lines;
 ///
 /// assert_eq!(
-///     sanitize_lines("error: bad value \u{1b}[2J\n\nUsage: vied\r\n"),
-///     "error: bad value ^[[2J\n\nUsage: vied^M\n"
+///     sanitize_lines("error: bad value \u{1b}[2J\n\nUsage: guru\r\n"),
+///     "error: bad value ^[[2J\n\nUsage: guru^M\n"
 /// );
 /// ```
 #[must_use]

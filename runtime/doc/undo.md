@@ -33,8 +33,8 @@ With ['undofile'](#) on, as it is by default, writing the whole buffer to its fi
 its undo tree, and reading the file in a later session brings the tree back: `u` undoes the
 changes of the earlier session, and `:earlier 1h` reaches them by their time.
 
-Each file's tree is kept in its own file in `$XDG_STATE_HOME/vied/undo/`
-(`~/.local/state/vied/undo/` when `XDG_STATE_HOME` is not set), named by the BLAKE3 hash of the
+Each file's tree is kept in its own file in `$XDG_STATE_HOME/guru/undo/`
+(`~/.local/state/guru/undo/` when `XDG_STATE_HOME` is not set), named by the BLAKE3 hash of the
 file's name, with mode 0600 in a directory of mode 0700. The undo file holds a version
 number, the BLAKE3 hash of the file's contents as written, and the tree as JSON. It is written
 after the write succeeds, and only if the text did not change while it was written; writing
@@ -46,11 +46,11 @@ hash it was written with, and if every change in it applies to the text. Otherwi
 discarded, and the message says why:
 
 - `"{file}" changed since its undo file was written; undo history discarded`: the file was
-  changed by something other than vied, or by vied with 'undofile' off. The undo file is
+  changed by something other than guru, or by guru with 'undofile' off. The undo file is
   removed.
-- `vied: the undo file of "{file}" cannot be used: ...`: the undo file is damaged. It is
+- `guru: the undo file of "{file}" cannot be used: ...`: the undo file is damaged. It is
   removed.
-- `"{file}": the undo file was written by a newer vied and is left alone`.
+- `"{file}": the undo file was written by a newer guru and is left alone`.
 
 A change made before the undo file has been read keeps the new history.
 

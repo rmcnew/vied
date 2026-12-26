@@ -173,7 +173,7 @@ impl Editor {
         if let Some(problem) = &found.problem {
             self.set_message(
                 MessageKind::Error,
-                format!("vied: the recovery data for \"{name}\" cannot be used: {problem}"),
+                format!("guru: the recovery data for \"{name}\" cannot be used: {problem}"),
             );
             return;
         }
@@ -181,7 +181,7 @@ impl Editor {
         if found.in_use {
             if explicit {
                 self.error(format!(
-                    "E325: \"{name}\" is being edited by another vied ({owner})"
+                    "E325: \"{name}\" is being edited by another guru ({owner})"
                 ));
                 return;
             }
@@ -189,7 +189,7 @@ impl Editor {
             self.ask(
                 Prompt {
                     message: format!(
-                        "E325: ATTENTION\nAnother vied ({owner}) is editing \"{name}\".\n\
+                        "E325: ATTENTION\nAnother guru ({owner}) is editing \"{name}\".\n\
                          Its edits and yours would overwrite each other."
                     ),
                     choices,
@@ -351,7 +351,7 @@ impl Editor {
             // A warning from a background service fails no command.
             self.set_message(
                 MessageKind::Error,
-                format!("vied: edits to \"{name}\" are not protected from a crash: {problem}"),
+                format!("guru: edits to \"{name}\" are not protected from a crash: {problem}"),
             );
         }
     }
@@ -575,7 +575,7 @@ mod tests {
     fn reading_a_file_asks_for_its_recovery_data() {
         let (_, _, _, effects) = open_with(EditorConfig::default(), "abc");
         assert_eq!(find_request(&effects), Some((false, false)));
-        // `vied -r FILE`: the request is explicit.
+        // `guru -r FILE`: the request is explicit.
         let recover = EditorConfig {
             recover: true,
             ..EditorConfig::default()
@@ -834,7 +834,7 @@ mod tests {
         assert!(
             prompt
                 .message
-                .contains("Another vied (process 77 on host box)")
+                .contains("Another guru (process 77 on host box)")
         );
         assert_eq!(
             prompt.choices_line(),

@@ -11,7 +11,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// A register name (`:help registers`). The expression register `=` does not exist, because
-/// vied has no expression language (design §6.8).
+/// guru has no expression language (design §6.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RegisterName {
     /// `"`: the unnamed register, which refers to the register written last.
@@ -51,7 +51,7 @@ impl RegisterName {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::registers::RegisterName;
+    /// use guru::core::registers::RegisterName;
     ///
     /// assert_eq!(
     ///     RegisterName::from_char('A'),
@@ -312,7 +312,7 @@ pub enum ClipboardOption {
 /// # Examples
 ///
 /// ```
-/// use vied::core::registers::{RegisterName, RegisterValue, Registers, WriteReason};
+/// use guru::core::registers::{RegisterName, RegisterValue, Registers, WriteReason};
 ///
 /// let mut registers = Registers::default();
 /// registers.write(None, RegisterValue::linewise("one\n"), WriteReason::Yank);

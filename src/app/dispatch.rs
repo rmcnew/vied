@@ -215,7 +215,7 @@ fn remote_busy(
 /// # Examples
 ///
 /// ```
-/// use vied::app::dispatch::LatestSlot;
+/// use guru::app::dispatch::LatestSlot;
 ///
 /// let (slot, receiver) = LatestSlot::new();
 /// slot.publish(1);
@@ -888,7 +888,7 @@ impl Dispatcher {
                     (Some(jobs), ShellMode::Captured { .. }) => jobs.start(*job),
                     _ => feedback.push(Event::Service(ServiceMessage::ShellDone {
                         id: job.id,
-                        result: Err("vied: shell commands cannot run here".to_string()),
+                        result: Err("guru: shell commands cannot run here".to_string()),
                     })),
                 }
                 None
@@ -904,7 +904,7 @@ impl Dispatcher {
                     Some(jobs) => jobs.start(*job),
                     None => feedback.push(Event::Service(ServiceMessage::JobDone {
                         id: job.id,
-                        result: Err("vied: jobs cannot run here".to_string()),
+                        result: Err("guru: jobs cannot run here".to_string()),
                     })),
                 }
                 None
@@ -920,7 +920,7 @@ impl Dispatcher {
                     feedback.push(Event::Service(ServiceMessage::PickerResults(Box::new(
                         PickerResults {
                             id,
-                            note: Some("vied: the picker service is not available".to_string()),
+                            note: Some("guru: the picker service is not available".to_string()),
                             ..PickerResults::default()
                         },
                     ))));
@@ -1077,7 +1077,7 @@ mod tests {
         let store = crate::persist::StateStore::new(dir.path());
         let approved = crate::core::trust::ProjectConfigFile {
             root: EnvPath::new("/p")?,
-            path: EnvPath::new("/p/.vied/config.toml")?,
+            path: EnvPath::new("/p/.guru/config.toml")?,
             text: "[editor]\ntabstop = 4\n".into(),
             hash: "abc123".into(),
             commands: Vec::new(),
@@ -1108,7 +1108,7 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, dir.path().join("trust/abc.toml"))?;
         let approved = crate::core::trust::ProjectConfigFile {
             root: EnvPath::new("/p")?,
-            path: EnvPath::new("/p/.vied/config.toml")?,
+            path: EnvPath::new("/p/.guru/config.toml")?,
             text: "[editor]\n".into(),
             hash: "abc".into(),
             commands: Vec::new(),

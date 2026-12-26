@@ -2,7 +2,7 @@
 //! and the results below, their matched characters highlighted, and beside it, when the
 //! screen is wide enough, the preview of the selected result.
 //!
-//! Item text, file names, and preview lines come from outside vied, so every one of them goes
+//! Item text, file names, and preview lines come from outside guru, so every one of them goes
 //! through [`sanitize`](super::sanitize) before it is drawn.
 
 use ratatui::buffer::Buffer;

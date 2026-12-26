@@ -152,7 +152,7 @@ impl Iterator for LineMatches<'_> {
 /// # Examples
 ///
 /// ```
-/// use vied::core::search::{CaseRule, Pattern, Search, search};
+/// use guru::core::search::{CaseRule, Pattern, Search, search};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let pattern = Pattern::new("ab", CaseRule::default())?;
@@ -289,7 +289,7 @@ fn last_before(
 /// # Examples
 ///
 /// ```
-/// use vied::core::search::{CaseRule, Pattern, count_matches};
+/// use guru::core::search::{CaseRule, Pattern, count_matches};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let pattern = Pattern::new("a", CaseRule::default())?;

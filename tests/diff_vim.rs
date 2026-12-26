@@ -1,4 +1,4 @@
-//! Spike S8 of the implementation plan, kept as a test: vied's line diff (`imara-diff`) gives
+//! Spike S8 of the implementation plan, kept as a test: guru's line diff (`imara-diff`) gives
 //! the same hunks as Vim's internal diff (xdiff) on fixture files and on generated texts, for
 //! each algorithm and ignore item of 'diffopt' (design §13, D22).
 //!
@@ -17,8 +17,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use guru::core::diff::{Algorithm, DiffOptions, diff_lines};
 use serde::Deserialize;
-use vied::core::diff::{Algorithm, DiffOptions, diff_lines};
 
 const VIM_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -159,7 +159,7 @@ struct VimHunk {
 }
 
 #[test]
-fn vied_and_vim_find_the_same_hunks() {
+fn guru_and_vim_find_the_same_hunks() {
     if !vim_available() {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -239,7 +239,7 @@ fn vied_and_vim_find_the_same_hunks() {
         }
         if ours != *vim {
             report.push_str(&format!(
-                "{} with {:?} ({}):\n  vied: {ours:?}\n  vim:  {vim:?}\n",
+                "{} with {:?} ({}):\n  guru: {ours:?}\n  vim:  {vim:?}\n",
                 case.name,
                 items,
                 if options.algorithm == Algorithm::Myers {

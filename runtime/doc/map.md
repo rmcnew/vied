@@ -49,7 +49,7 @@ With nothing to remove: "E31: No such mapping".
 | {#:smapclear} {#:smapc} `:smapc[lear]` {#:omapclear} {#:omapc} `:omapc[lear]` | in Select or Operator-pending mode |
 | {#:mapclear!} `:mapc[lear]!` {#:imapclear} {#:imapc} `:imapc[lear]` {#:cmapclear} {#:cmapc} `:cmapc[lear]` | in Insert and Command-line mode, Insert, or Command-line |
 
-vied has no Select mode yet, so Select-mode mappings are kept but never used.
+guru has no Select mode yet, so Select-mode mappings are kept but never used.
 
 #### Arguments {#:map-arguments} {#:map-<nowait>} {#:map-<unique>} {#map-nowait} {#E227}
 
@@ -59,9 +59,9 @@ Arguments come first, before `{lhs}`:
   waiting for keys that could make a longer mapping match. Keys already typed still decide.
 - `<unique>`: the command fails if `{lhs}` is already mapped in one of its modes ("E227:
   Mapping already exists for {lhs}").
-- `<silent>` and `<special>` are accepted and change nothing: vied never echoes the commands
+- `<silent>` and `<special>` are accepted and change nothing: guru never echoes the commands
   of a mapping, and always reads key notation.
-- `<buffer>`, `<expr>`, and `<script>` are not supported: "vied: <buffer> is not supported in
+- `<buffer>`, `<expr>`, and `<script>` are not supported: "guru: <buffer> is not supported in
   mappings".
 
 #### Writing {lhs} and {rhs} {#map-special-keys} {#map-bar} {#map_bar} {#<Nop>}
@@ -73,8 +73,8 @@ for a `|`. `CTRL-V` quotes the next character. `{lhs}` is at most 50 keys. A `{r
 
 ## How mappings apply {#map-typing} {#recursive_mapping}
 
-As keys are typed, vied looks for a mapping whose `{lhs}` they match. When the keys could
-still become a longer mapping, vied waits for the next key; after ['timeoutlen'](#)
+As keys are typed, guru looks for a mapping whose `{lhs}` they match. When the keys could
+still become a longer mapping, guru waits for the next key; after ['timeoutlen'](#)
 milliseconds without one (when ['timeout'](#) is set), the longest mapping that matches is
 used, or the keys mean what they mean without mappings. Pending keys are shown at the right of
 the command line.
@@ -105,7 +105,7 @@ as typed, before mappings apply.
 `<Leader>` in a mapping stands for the key set by `leader` in the configuration, `\` by
 default. It is replaced when the mapping is made.
 
-vied has default mappings of its own, in Normal mode except where the table says, which `:map`
+guru has default mappings of its own, in Normal mode except where the table says, which `:map`
 lists with the others:
 
 | Keys | Does |
@@ -146,7 +146,7 @@ leader = ","
 
 The sections are `normal`, `visual` (Visual and Select), `select`, `operator`, `insert`, and
 `command`. A value is a string of keys, not mapped again; a table with `keys` and `remap`
-(`remap = true` maps them again); or a table with an `action`, one of vied's named actions:
+(`remap = true` maps them again); or a table with an `action`, one of guru's named actions:
 
 | Action | Does |
 |--------|------|
@@ -209,7 +209,7 @@ not start a known name stands for itself; in the configuration file, an unknown 
 error.
 
 {#map-keys-fails} {#kitty-keyboard-protocol} Most terminals also send the same for `<C-i>`
-and `<Tab>`, for `<C-m>` and `<CR>`, and for `<C-[>` and `<Esc>`. vied asks the terminal for
+and `<Tab>`, for `<C-m>` and `<CR>`, and for `<C-[>` and `<Esc>`. guru asks the terminal for
 the kitty keyboard protocol, with which a terminal that has it (kitty, WezTerm, foot, Ghostty,
 and others) sends them differently. Then a mapping of `<C-i>` applies to `<C-i>` alone when
 `<Tab>` has a mapping of its own, and the other way round; a key that no mapping of its own

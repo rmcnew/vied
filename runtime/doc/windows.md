@@ -8,7 +8,7 @@ has a status line unless ['laststatus'](#) leaves it out for the last one.
 ## The status line {#status-line} {#config-statusline}
 
 A window's status line shows, from the left: the mode (in the current window only), the
-file name, and flags (`[+]` for changes, `[Help]`, `[RO]` for a file vied may not write,
+file name, and flags (`[+]` for changes, `[Help]`, `[RO]` for a file guru may not write,
 `[New]` for a file not written yet, and `[unprotected]` while edits would be lost by a
 crash, see [recovery](#)); and at the right: ['filetype'](#), the file's encoding and line
 ending (`utf-8[unix]`), and the cursor's line and column with where the window is in the
@@ -35,7 +35,7 @@ server reports it is doing), and `git` {#statusline-git} (the branch with the co
 ahead and behind, and the file's status letter: `main ↑1 M`; `Git off: untrusted` in a
 project that is not trusted; see [git-status](#)). `diagnostics` and `lsp` are at the right by
 default, before `filetype`, and show nothing without a language server; `git` is at the left,
-after `flags`, and shows nothing outside a repository. A name vied does not know is an error, and that side
+after `flags`, and shows nothing outside a repository. A name guru does not know is an error, and that side
 keeps its default.
 
 ## Splitting {#opening-window}
@@ -85,7 +85,7 @@ Closes every other window of the tab page. A window whose buffer has changes sta
 
 #### `CTRL-W z` {#CTRL-W_z}
 
-Closes the preview window; vied has none, so it does nothing.
+Closes the preview window; guru has none, so it does nothing.
 
 ## Moving between windows {#window-move-cursor}
 

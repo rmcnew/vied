@@ -94,7 +94,7 @@ impl HelpPage {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::help::HelpPage;
+    /// use guru::core::help::HelpPage;
     ///
     /// let page = HelpPage::render("demo.md", "# Demo {#demo}\n\nSee [the index](#index).");
     /// assert_eq!(page.lines().nth(2), Some("See |the index|."));

@@ -48,7 +48,7 @@ pub fn write_report(dir: &Path, report: &CrashReport) -> std::io::Result<PathBuf
         .map_or(0, |d| d.as_secs());
     let path = dir.join(format!("crash-{secs}-{}.txt", std::process::id()));
     let mut text = String::new();
-    let _ = writeln!(text, "vied {} crashed", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(text, "guru {} crashed", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(text, "message: {}", make_visible(&report.message));
     if let Some(location) = &report.location {
         let _ = writeln!(text, "location: {}", make_visible(location));
@@ -82,7 +82,7 @@ pub fn append_backtrace(path: &Path, backtrace: &str) -> std::io::Result<()> {
 }
 
 /// Runs the hook's steps for one panic. Each step's failure is ignored so that the later steps,
-/// and finally `previous` (the panic hook that was installed before vied's), still run.
+/// and finally `previous` (the panic hook that was installed before guru's), still run.
 /// `final_snapshots` writes recovery snapshots; `make_report` gathers the report's contents,
 /// after the terminal is reset.
 pub fn on_panic(
@@ -94,7 +94,7 @@ pub fn on_panic(
 ) {
     // 1. Recovery snapshots: the user's edits come first.
     final_snapshots();
-    // 2. ratatui's hook restores raw mode and the alternate screen; the other modes are vied's.
+    // 2. ratatui's hook restores raw mode and the alternate screen; the other modes are guru's.
     reset_terminal();
     // 3. The crash report.
     let report = make_report();
@@ -107,7 +107,7 @@ pub fn on_panic(
     previous();
 }
 
-/// Installs vied's panic hook. Call it before `ui::terminal::enter`.
+/// Installs guru's panic hook. Call it before `ui::terminal::enter`.
 pub fn install(dir: PathBuf, recent: RecentLines, registry: RecoveryRegistry) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -145,7 +145,7 @@ mod tests {
         CrashReport {
             message: "boom".into(),
             location: Some("src/x.rs:1:1".into()),
-            recent: Some(vec!["WARN vied: something".into()]),
+            recent: Some(vec!["WARN guru: something".into()]),
         }
     }
 
@@ -156,7 +156,7 @@ mod tests {
         append_backtrace(&path, "frame 0")?;
         let text = std::fs::read_to_string(&path)?;
         assert!(text.contains("message: boom"));
-        assert!(text.contains("WARN vied: something"));
+        assert!(text.contains("WARN guru: something"));
         assert!(text.contains("backtrace:\nframe 0"));
         assert_eq!(
             std::fs::metadata(&path)?.permissions().mode() & 0o777,

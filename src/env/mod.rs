@@ -273,16 +273,16 @@ pub enum StdioSpec {
     /// Nothing (`/dev/null`).
     #[default]
     Null,
-    /// A pipe that vied reads or writes.
+    /// A pipe that guru reads or writes.
     Piped,
-    /// vied's own stream.
+    /// guru's own stream.
     Inherit,
 }
 
 /// The process group a child process starts in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ProcessGroup {
-    /// vied's own, so that a process given the terminal can read it.
+    /// guru's own, so that a process given the terminal can read it.
     #[default]
     Inherit,
     /// A new group, so that killing the process also kills the processes it started, such
@@ -296,7 +296,7 @@ pub enum ProcessGroup {
 /// # Examples
 ///
 /// ```
-/// use vied::env::{CommandSpec, StdioSpec};
+/// use guru::env::{CommandSpec, StdioSpec};
 ///
 /// let spec = CommandSpec::new("git")
 ///     .arg("status")
@@ -367,13 +367,13 @@ impl CommandSpec {
         self
     }
 
-    /// Keeps a variable of vied's own environment from the process. Variables added with
+    /// Keeps a variable of guru's own environment from the process. Variables added with
     /// [`CommandSpec::env`] are set after the removals, so they are kept.
     ///
     /// # Examples
     ///
     /// ```
-    /// use vied::env::CommandSpec;
+    /// use guru::env::CommandSpec;
     ///
     /// let spec = CommandSpec::new("git").env_remove("GIT_DIR");
     /// assert_eq!(spec.removed_env_vars(), ["GIT_DIR"]);
@@ -436,7 +436,7 @@ impl CommandSpec {
         &self.env
     }
 
-    /// Returns the variables of vied's environment kept from the process.
+    /// Returns the variables of guru's environment kept from the process.
     #[must_use]
     pub fn removed_env_vars(&self) -> &[OsString] {
         &self.env_removed
@@ -681,7 +681,7 @@ pub trait Environment: Send + Sync + fmt::Debug {
         None
     }
 
-    /// The local command that runs `command` in this environment with vied's terminal (design
+    /// The local command that runs `command` in this environment with guru's terminal (design
     /// §7.6, §10.3): the command itself on the local machine, `ssh -t` over the connection for
     /// an SSH host, `podman exec -it` for a container.
     ///
@@ -694,7 +694,7 @@ pub trait Environment: Send + Sync + fmt::Debug {
     }
 }
 
-/// The facade through which the rest of vied uses an environment.
+/// The facade through which the rest of guru uses an environment.
 ///
 /// It holds the boundary checks (contracts for programming errors) and helpers such as
 /// [`EnvHandle::read_to_end`]. Cloning is cheap.
@@ -934,7 +934,7 @@ impl EnvHandle {
         self.env.idle_for(now)
     }
 
-    /// The local command that runs `command` with vied's terminal in this environment; see
+    /// The local command that runs `command` with guru's terminal in this environment; see
     /// [`Environment::terminal_command`].
     ///
     /// # Errors

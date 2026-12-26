@@ -3,7 +3,7 @@
 //! The core describes a command as a [`ShellJob`] and the app runs it: with the terminal
 //! handed over (`:!`, `:shell`, `K`), or with its input and output captured (filters, `:r !`,
 //! `:w !`). While a command runs, typed keys wait, as they do in Vim, which runs it before it
-//! takes another key; `CTRL-C` stops a captured command. Afterwards vied checks whether files
+//! takes another key; `CTRL-C` stops a captured command. Afterwards guru checks whether files
 //! changed (`:checktime`). Inside `:g`, `:normal`, and `:cdo`, the command waits as any
 //! command does that the app answers (see the `global` module), and they go on once it has
 //! ended.
@@ -110,7 +110,7 @@ impl Editor {
     /// Asks the app to run `command` with 'shell' (or the shell itself), connected as `mode`.
     fn start_shell(&mut self, command: Option<String>, mode: ShellMode, purpose: ShellPurpose) {
         if self.shell_job.is_some() {
-            self.error("vied: a shell command is already running");
+            self.error("guru: a shell command is already running");
             return;
         }
         let mode = match mode {
@@ -417,12 +417,12 @@ impl Editor {
             .stuff_front(&keys, self.typeahead.depth, Remap::No);
     }
 
-    /// `CTRL-Z` (`:help CTRL-Z`): suspends vied.
+    /// `CTRL-Z` (`:help CTRL-Z`): suspends guru.
     pub(super) fn suspend(&mut self) {
         self.effects.push(Effect::Suspend);
     }
 
-    /// vied was resumed after `CTRL-Z`: the screen is drawn again and files are checked.
+    /// guru was resumed after `CTRL-Z`: the screen is drawn again and files are checked.
     pub(super) fn resumed(&mut self) {
         self.redraw = true;
         self.ex_checktime();
@@ -442,7 +442,7 @@ impl Editor {
     /// A shell command ended (or could not be started): its output is used as its purpose
     /// says, files are checked, and the keys typed meanwhile run.
     /// Hands the terminal to an agent's sign-in (design §16.2): `command`, shell code that
-    /// vied built with every word quoted, runs with `environment` in `place`, and the session
+    /// guru built with every word quoted, runs with `environment` in `place`, and the session
     /// opens again once it has ended.
     pub(super) fn start_agent_shell(
         &mut self,
@@ -453,7 +453,7 @@ impl Editor {
         method: String,
     ) {
         if self.shell_job.is_some() {
-            self.error("vied: a shell command is already running");
+            self.error("guru: a shell command is already running");
             return;
         }
         let id = self.next_shell_id;
@@ -514,7 +514,7 @@ impl Editor {
     fn use_shell_outcome(&mut self, purpose: ShellPurpose, outcome: ShellOutcome) {
         if outcome.over_limit {
             self.error(format!(
-                "vied: the command's output is over the limit of {} MiB; nothing was changed",
+                "guru: the command's output is over the limit of {} MiB; nothing was changed",
                 self.shell_output_limit >> 20
             ));
             return;
@@ -584,7 +584,7 @@ impl Editor {
                 .current_buffer()
                 .is_some_and(|b| b.revision() == revision);
         if !same {
-            self.error("vied: the text changed while the command ran; its output was not used");
+            self.error("guru: the text changed while the command ran; its output was not used");
         }
         same
     }

@@ -193,7 +193,7 @@ impl Editor {
         let buf = self.buffers.get_mut(id)?;
         if let Err(fault) = transaction.validate(buf.text()) {
             crate::core::violation::report("Editor::apply_unrecorded", super::WELL_FORMED);
-            self.error(format!("vied: internal error: {fault}"));
+            self.error(format!("guru: internal error: {fault}"));
             return None;
         }
         match buf.apply(transaction) {
@@ -202,7 +202,7 @@ impl Editor {
                 Some(change)
             }
             Err(error) => {
-                self.error(format!("vied: internal error: {error}"));
+                self.error(format!("guru: internal error: {error}"));
                 None
             }
         }

@@ -140,7 +140,7 @@ pub enum ExError {
     /// `:help!` without a subject outside a help buffer (`:help E478`).
     #[error("E478: Don't panic!")]
     DontPanic,
-    /// `CTRL-]` outside a help buffer: vied has no tags files.
+    /// `CTRL-]` outside a help buffer: guru has no tags files.
     #[error("E433: No tags file")]
     NoTagsFile,
     /// `CTRL-]` outside a help buffer found no tag for the identifier.
@@ -150,7 +150,7 @@ pub enum ExError {
         tag: String,
     },
     /// A `+cmd` argument (`:e +10 file`), which no command takes.
-    #[error("vied: +{command} is not supported; a file name that starts with + needs ./")]
+    #[error("guru: +{command} is not supported; a file name that starts with + needs ./")]
     CommandArgument {
         /// The command, `$` for `+` alone.
         command: String,
@@ -251,7 +251,7 @@ fn command_name(text: &str) -> (&str, &str) {
         return split(1);
     }
     if first.is_ascii_uppercase() {
-        // vied's own commands are capitalized and may contain digits.
+        // guru's own commands are capitalized and may contain digits.
         let len = text
             .find(|c: char| !c.is_ascii_alphanumeric())
             .unwrap_or(text.len());
@@ -295,8 +295,8 @@ fn substitute_with_flags(text: &str) -> bool {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::ex::{CommandId, parse_command};
-/// use vied::core::registers::RegisterName;
+/// use guru::core::ex::{CommandId, parse_command};
+/// use guru::core::registers::RegisterName;
 ///
 /// let (command, next) = parse_command(":2,3d a | q!")?;
 /// assert_eq!(command.id(), Some(CommandId::Delete));
@@ -684,7 +684,7 @@ pub enum CompletionContext {
 /// # Examples
 ///
 /// ```
-/// use vied::core::ex::{CommandId, CompletionContext, completion_context};
+/// use guru::core::ex::{CommandId, CompletionContext, completion_context};
 ///
 /// assert_eq!(completion_context("'<,'>so"), CompletionContext::Command(5));
 /// let CompletionContext::Argument(spec, start) = completion_context("set ts=4 sw") else {
@@ -798,7 +798,7 @@ fn unescaped(text: &str, wanted: char) -> Option<usize> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::ex::file_name;
+/// use guru::core::ex::file_name;
 ///
 /// assert_eq!(file_name(r"my\ file.txt")?, Some("my file.txt".to_string()));
 /// assert!(file_name("a b").is_err());

@@ -796,7 +796,7 @@ mod tests {
     use crate::core::options::{OptionId, OptionValue};
 
     // Expected output was checked against Vim 9.1, whose Ex mode (`vim -es`) puts the cursor
-    // on the last line of a file it reads, where vied, like interactive Vim, puts it on the
+    // on the last line of a file it reads, where guru, like interactive Vim, puts it on the
     // first.
 
     #[test]

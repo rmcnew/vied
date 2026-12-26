@@ -317,7 +317,7 @@ pub enum ServiceMessage {
     RecoveryFound {
         /// The buffer.
         buffer: BufferId,
-        /// The user asked for recovery (`:recover`, `vied -r`).
+        /// The user asked for recovery (`:recover`, `guru -r`).
         explicit: bool,
         /// What was found; `None` if there is no recovery data.
         found: Option<Box<FoundRecovery>>,
@@ -425,14 +425,14 @@ pub enum ServiceMessage {
         /// How it ended, or why it could not run.
         result: Result<JobEnd, String>,
     },
-    /// vied was suspended with `CTRL-Z` and has been resumed (`:help CTRL-Z`).
+    /// guru was suspended with `CTRL-Z` and has been resumed (`:help CTRL-Z`).
     Resumed,
     /// The state kept between sessions was read (design §18).
     StateLoaded {
         /// What was read; empty if there was nothing.
         state: Box<crate::core::state::SavedState>,
         /// Something the user should know: the file was damaged and set aside, or was written
-        /// by a newer vied and is left alone.
+        /// by a newer guru and is left alone.
         notice: Option<String>,
     },
     /// The syntax worker parsed a buffer ([`Effect::Parse`]).
@@ -474,7 +474,7 @@ pub enum ServiceMessage {
 }
 
 /// A shell command for the app to run (plan M2.10, design §7.6): `{shell} -c {command}`, or
-/// the shell alone. It is the one place where vied runs text through a shell, because the
+/// the shell alone. It is the one place where guru runs text through a shell, because the
 /// user wrote that text as shell code. Its [`Debug`] output leaves out the values of
 /// `environment`, which may hold keys.
 #[derive(Clone, PartialEq, Eq)]
@@ -491,7 +491,7 @@ pub struct ShellJob {
     pub command: Option<String>,
     /// How it is connected.
     pub mode: ShellMode,
-    /// Variables set for the command, in addition to vied's own environment: an agent's
+    /// Variables set for the command, in addition to guru's own environment: an agent's
     /// `environment` while the user signs in to it (design §16.2).
     pub environment: Vec<(String, String)>,
 }
@@ -514,7 +514,7 @@ impl std::fmt::Debug for ShellJob {
 /// How a shell command is connected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellMode {
-    /// With the terminal, which vied hands over while it runs (design §8.5): `:!`, `:shell`,
+    /// With the terminal, which guru hands over while it runs (design §8.5): `:!`, `:shell`,
     /// and `K`.
     Terminal {
         /// Wait for a key once it has ended ("Press ENTER"); the key is returned. A key that
@@ -538,8 +538,8 @@ pub enum ShellMode {
 /// # Examples
 ///
 /// ```
-/// use vied::core::event::prompt_ignores;
-/// use vied::core::keymap::{Key, KeyInput};
+/// use guru::core::event::prompt_ignores;
+/// use guru::core::keymap::{Key, KeyInput};
 ///
 /// assert!(prompt_ignores(KeyInput::char('k')));
 /// assert!(prompt_ignores(KeyInput::key(Key::PageUp)));
@@ -703,7 +703,7 @@ pub enum UndoRead {
     Restored(Box<crate::core::undo::UndoTree>),
     /// The file changed since its undo file was written; the undo file was removed.
     Mismatch,
-    /// A newer version of vied wrote the undo file, which is left alone.
+    /// A newer version of guru wrote the undo file, which is left alone.
     Newer,
     /// The undo file cannot be used, for the reason given; it was removed.
     Unusable(String),
@@ -716,7 +716,7 @@ pub struct FoundRecovery {
     pub pid: u32,
     /// The host it ran on.
     pub host: String,
-    /// Another vied instance holds the data's lock: it is editing the file now.
+    /// Another guru instance holds the data's lock: it is editing the file now.
     pub in_use: bool,
     /// The text recovered from the snapshot and the journal; `None` while in use or when the
     /// snapshot is damaged.
@@ -753,7 +753,7 @@ pub enum ClipboardSelection {
 /// # Examples
 ///
 /// ```
-/// use vied::core::event::ClipboardText;
+/// use guru::core::event::ClipboardText;
 ///
 /// let text = ClipboardText::new("secret");
 /// assert_eq!(text.as_str(), "secret");
@@ -812,8 +812,8 @@ impl ExitStatus {
     pub const FAILURE: Self = Self(1);
 }
 
-/// The settings of the configuration file that apply while vied runs, read again for
-/// `:Config reload`. The others, such as `[files]`, apply when vied starts.
+/// The settings of the configuration file that apply while guru runs, read again for
+/// `:Config reload`. The others, such as `[files]`, apply when guru starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigUpdate {
     /// The options `[editor]` sets, in file order.
@@ -970,7 +970,7 @@ pub enum Effect {
         /// The project configuration the user approved (design §17.1).
         project: Option<Box<crate::core::trust::ProjectConfigFile>>,
     },
-    /// Look for a project configuration (`.vied/config.toml`) at or above `dir`; the answer
+    /// Look for a project configuration (`.guru/config.toml`) at or above `dir`; the answer
     /// is [`ServiceMessage::ProjectConfigFound`].
     FindProjectConfig {
         /// Where to start looking.
@@ -1010,7 +1010,7 @@ pub enum Effect {
         /// The job's id.
         id: u64,
     },
-    /// Suspend vied, giving the terminal back to the shell that started it (`CTRL-Z`); the
+    /// Suspend guru, giving the terminal back to the shell that started it (`CTRL-Z`); the
     /// answer, once resumed, is [`ServiceMessage::Resumed`].
     Suspend,
     /// List a directory, for completing file names; the answer is

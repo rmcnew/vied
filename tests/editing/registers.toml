@@ -102,7 +102,7 @@ before = "|a\nb\nc\nx"
 keys = 'dddddd"1p..'
 after = "x\nc\nb\n|a"
 
-# The harness's Vim runs without a display, so it has no clipboard; these cases run in vied only.
+# The harness's Vim runs without a display, so it has no clipboard; these cases run in guru only.
 [[case]]
 name = "clipboard_register_round_trip"
 help = "quote+"

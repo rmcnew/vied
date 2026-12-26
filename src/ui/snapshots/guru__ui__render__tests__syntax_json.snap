@@ -3,7 +3,7 @@ source: src/ui/render.rs
 expression: shown
 ---
 {                                       
-  "name": "vied",                       
+  "name": "guru",                       
   "n": 1,                               
   "ok": true,                           
   "none": null                          

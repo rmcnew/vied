@@ -338,7 +338,7 @@ impl Editor {
                 if let Some(server) = self.lsp.servers.get_mut(&key) {
                     server.status = ServerStatus::Failed(error.clone());
                 }
-                self.error(format!("vied: {} could not start: {error}", key.name));
+                self.error(format!("guru: {} could not start: {error}", key.name));
             }
             LspEvent::Exited {
                 key,
@@ -392,12 +392,12 @@ impl Editor {
         self.forget_server_state(&key);
         match restart_in {
             Some(wait) => self.warn(format!(
-                "vied: {} exited ({reason}); starting it again in {} s",
+                "guru: {} exited ({reason}); starting it again in {} s",
                 key.name,
                 wait.as_secs()
             )),
             None => self.error(format!(
-                "vied: {} exited ({reason}) and crashed too often to start again; \
+                "guru: {} exited ({reason}) and crashed too often to start again; \
                  :Lsp restart starts it",
                 key.name
             )),
@@ -991,7 +991,7 @@ impl Editor {
                 attachment.result_id = Some(same.unchanged_document_diagnostic_report.result_id);
                 return;
             }
-            // Partial results come only for a partial result token, which vied never sends.
+            // Partial results come only for a partial result token, which guru never sends.
             DocumentDiagnosticReportResult::Partial(_) => return,
         };
         self.lsp_set_diagnostics(pending.buffer, &pending.key, Report::Pulled, &items);
@@ -1350,7 +1350,7 @@ impl Editor {
                 Some(key) => self
                     .effects
                     .push(Effect::Lsp(Box::new(LspCommand::ReadLog { key }))),
-                None => self.error("vied: no language server runs for this buffer"),
+                None => self.error("guru: no language server runs for this buffer"),
             },
             ("diagnostics", []) => self.lsp_diagnostics_to_loclist(),
             ("format", []) => {
@@ -1362,7 +1362,7 @@ impl Editor {
                     "info" | "restart" | "stop" | "log" | "diagnostics" | "format"
                 ) =>
             {
-                self.error(format!("vied: unknown :Lsp action \"{action}\""));
+                self.error(format!("guru: unknown :Lsp action \"{action}\""));
             }
             (_, [extra, ..]) => self.error(format!("E488: Trailing characters: {extra}")),
             (_, []) => {}
@@ -1400,7 +1400,7 @@ impl Editor {
     fn lsp_restart(&mut self, names: &[&str]) {
         let keys = self.lsp_servers_of(names);
         if keys.is_empty() {
-            self.error("vied: no language server is attached to this buffer");
+            self.error("guru: no language server is attached to this buffer");
             return;
         }
         for key in keys {
@@ -1429,7 +1429,7 @@ impl Editor {
     fn lsp_stop(&mut self, names: &[&str]) {
         let keys = self.lsp_servers_of(names);
         if keys.is_empty() {
-            self.error("vied: no language server is attached to this buffer");
+            self.error("guru: no language server is attached to this buffer");
             return;
         }
         for key in keys {

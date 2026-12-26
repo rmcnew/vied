@@ -56,9 +56,9 @@ pub struct FinalSnapshots {
 /// # Examples
 ///
 /// ```
-/// use vied::core::buffer::BufferId;
-/// use vied::core::text::Text;
-/// use vied::persist::RecoveryRegistry;
+/// use guru::core::buffer::BufferId;
+/// use guru::core::text::Text;
+/// use guru::persist::RecoveryRegistry;
 ///
 /// let registry = RecoveryRegistry::new();
 /// registry.publish(BufferId::default(), &Text::from("draft"), 1);

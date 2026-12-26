@@ -29,10 +29,10 @@ pub const MAX_INCREMENTAL_EDITS: usize = 1024;
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::lsp::position::PositionEncoding;
-/// use vied::core::lsp::protocol::ContentChange;
-/// use vied::core::lsp::sync::changes;
-/// use vied::core::text::{ByteIdx, Edit, Text, Transaction};
+/// use guru::core::lsp::position::PositionEncoding;
+/// use guru::core::lsp::protocol::ContentChange;
+/// use guru::core::lsp::sync::changes;
+/// use guru::core::text::{ByteIdx, Edit, Text, Transaction};
 ///
 /// let mut copy = Text::from("ab\ncd");
 /// let edits = Transaction::new(vec![

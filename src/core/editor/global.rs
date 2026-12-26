@@ -14,7 +14,7 @@
 //! # Commands that run commands
 //!
 //! `:g`, `:normal`, and `:cdo` run other commands, and each can run inside another, as in
-//! Vim. Vim runs them to the end before it takes the next key; vied cannot, because reading
+//! Vim. Vim runs them to the end before it takes the next key; guru cannot, because reading
 //! a file, writing one, running a job, and reading the system clipboard are done by the app
 //! and answered later. So each running command is kept as a frame, numbered in the order
 //! started (`frame_seq`): the innermost is the one with the highest number. When a command
@@ -493,7 +493,7 @@ impl Editor {
                 }
                 return;
             }
-            // vied exits: what is left goes back, as with any key not run.
+            // guru exits: what is left goes back, as with any key not run.
             self.typeahead.unrun(rest);
         }
     }

@@ -96,7 +96,7 @@ impl StatusComponent {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::presentation::StatusComponent;
+    /// use guru::core::presentation::StatusComponent;
     ///
     /// assert_eq!(StatusComponent::from_name("filetype"), Some(StatusComponent::FileType));
     /// assert_eq!(StatusComponent::from_name("clock"), None);

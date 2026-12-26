@@ -1,6 +1,6 @@
 //! The built-in tree-sitter grammars and their queries (design §9.2, D20, plan M3.0).
 //!
-//! Each grammar is compiled into vied behind a `lang-*` Cargo feature; a build without the
+//! Each grammar is compiled into guru behind a `lang-*` Cargo feature; a build without the
 //! feature still knows the grammar's name, so that file-type detection works, but shows its
 //! files as plain text. Queries come from the grammar crates. Grammars whose highlighting
 //! builds on another's (C++ on C, TypeScript on JavaScript) concatenate the queries in the
@@ -8,7 +8,7 @@
 //!
 //! Queries are compiled the first time a grammar is used, on whichever thread uses it first
 //! (normally the syntax worker), and shared from then on: a grammar's compiled queries never
-//! change while vied runs.
+//! change while guru runs.
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -127,7 +127,7 @@ impl Grammar {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::syntax::Grammar;
+    /// use guru::core::syntax::Grammar;
     ///
     /// assert_eq!(Grammar::from_name("rust"), Some(Grammar::Rust));
     /// assert_eq!(Grammar::from_name("cobol"), None);
@@ -174,7 +174,7 @@ impl Grammar {
         matches!(self, Grammar::MarkdownInline)
     }
 
-    /// Returns `true` if this build of vied includes the grammar.
+    /// Returns `true` if this build of guru includes the grammar.
     #[must_use]
     pub fn is_built_in(self) -> bool {
         self.sources().is_some()
@@ -339,7 +339,7 @@ impl Grammar {
     ///
     /// # Errors
     ///
-    /// Returns [`SyntaxError::NotBuiltIn`] if this build of vied does not include the
+    /// Returns [`SyntaxError::NotBuiltIn`] if this build of guru does not include the
     /// grammar, [`SyntaxError::Version`] if tree-sitter cannot load it, and
     /// [`SyntaxError::Query`] if one of its queries does not compile.
     pub fn syntax(self) -> Result<&'static GrammarSyntax, SyntaxError> {

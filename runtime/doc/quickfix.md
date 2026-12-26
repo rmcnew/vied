@@ -14,7 +14,7 @@ no error format recognizes ([error-formats](#)) becomes an entry with only its t
 not valid: the list keeps it so that the quickfix window shows all of the output, and the
 commands that go through the list skip it, unless no entry is valid.
 
-vied keeps 10 lists. A new list goes after the current one and becomes current: the lists
+guru keeps 10 lists. A new list goes after the current one and becomes current: the lists
 newer than the current one are dropped first, and past 10 the oldest is.
 
 #### `:col[der] [count]` {#:colder} {#:col} {#E380}
@@ -112,7 +112,7 @@ that is current then, until they have run `{cmd}` once for each entry (or file) 
 when they started. So a `{cmd}` that goes to another entry, or makes another list current,
 changes where they go next, as in Vim. A command that fails does not stop the run; failing
 to go to the next entry does, with that error, such as "E553: No more items". So does an
-entry whose file could not be read (it is too large, a directory, or not readable): vied
+entry whose file could not be read (it is too large, a directory, or not readable): guru
 stops there with why the read failed, where Vim runs `{cmd}` in the empty buffer
 ([diff-quickfix](#)).
 
@@ -169,7 +169,7 @@ list, it is forgotten, and a `:lgrep` or `:lmake` that fills it is stopped.
 Runs ['grepprg'](#) with `{arguments}` in the background and makes a new list of the places
 its output names. By default 'grepprg' is `rg --vimgrep --smart-case`, so the arguments are
 a pattern and, optionally, files and directories: `:grep -w TODO src`. Where `rg` is not
-installed, and 'grepprg' has its default, vied runs `grep -rnIH -D skip` with the same
+installed, and 'grepprg' has its default, guru runs `grep -rnIH -D skip` with the same
 arguments instead, in the working directory when they name only a pattern (a pattern given
 with `-e` or `-f` is not counted as a file, and the value of an option such as `-m 5` is not
 either). `-H` names the file on every line, also when only one file is searched, and devices
@@ -198,7 +198,7 @@ comes, 10 lines high below the last window, while the cursor stays where it was.
 fills as the output comes, and the first valid entry becomes current. `CTRL-C` {#job-CTRL-C}
 in the window stops the command. When it ends:
 
-- If the list has valid entries, the window shows the list, and vied goes to the current
+- If the list has valid entries, the window shows the list, and guru goes to the current
   entry (for a new list, its first valid entry), unless the command was given with `!` or a
   key was typed since it was given ([diff-jobs](#)). Otherwise the message says how many
   entries there are: ":grep TODO: 3 entries".
@@ -210,7 +210,7 @@ The output ends with how the command ended: "[exited 0]", "[killed by signal 9]"
 
 A new `:grep` or `:make` for the same list stops the one before it. Inside
 [`:global`](#), [`:normal`](#), or [`:cdo`](#), the command waits for it, as in Vim, and so
-do typed keys; when it ends, vied goes to the current entry unless the command was given
+do typed keys; when it ends, guru goes to the current entry unless the command was given
 with `!`, and then the command goes on. `CTRL-C` stops the job and the command that waits
 for it. The same goes for the commands after it on a line, after `|`, and for what comes
 after a write or a jump to another file on one, as in Vim: `:make | cnext` goes to the second
@@ -219,7 +219,7 @@ before its buffer is deleted. A command that fails, such as a write that cannot 
 ends the rest of its line.
 
 The output a command may give is limited, 64 MiB by default (`[grep] output_limit_mib` and
-`[make] output_limit_mib`, see [config-grep](#)): past the limit, vied stops the command,
+`[make] output_limit_mib`, see [config-grep](#)): past the limit, guru stops the command,
 keeps the list it has, and says so. Error formats read only the first 64 KiB of a line; the
 job's buffer keeps the whole line ([diff-quickfix](#)). The command runs in a process group
 of its own, and stopping it kills every process it started. A line of output that is not
@@ -249,7 +249,7 @@ group (or the whole line) is added to the message on a line of its own, and thei
 groups fill in what the entry lacks. In the quickfix window and in `:clist`, the lines of a
 message are joined with spaces.
 
-vied has these formats built in:
+guru has these formats built in:
 
 | Name | Recognizes |
 |------|------------|
@@ -266,7 +266,7 @@ place of `rg`. `:make` uses `gcc`, `rustc`, `go`, `python`, and `typescript`.
 
 #### Configuration {#config-grep} {#config-make}
 
-The `[grep]` and `[make]` sections of the configuration file ([vied-config](#)) set the
+The `[grep]` and `[make]` sections of the configuration file ([guru-config](#)) set the
 program, the formats, and the limit of each:
 
 ```toml
@@ -297,7 +297,7 @@ default formats.
 
 ## Jobs {#jobs}
 
-`:grep` and `:make` run as jobs. vied keeps the jobs that run and the last 10 that ended,
+`:grep` and `:make` run as jobs. guru keeps the jobs that run and the last 10 that ended,
 with their output, and numbers them from 1 in each session.
 
 #### `:Job [list]` {#:Job} {#:Job-list}

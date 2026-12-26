@@ -1,6 +1,6 @@
 # Options {#options} {#options.md} {#options.txt} {#option}
 
-Options change how vied behaves. Each has a type, a default, and a scope, shown on the line
+Options change how guru behaves. Each has a type, a default, and a scope, shown on the line
 under its name below. Set them with [`:set`](#) while editing, or in the `[editor]` table of
 the configuration file ([config-editor](#)), which sets their global values.
 
@@ -101,7 +101,7 @@ is removed again.
 ### autoread {#'autoread'} {#'ar'} {#'noautoread'} {#'noar'}
 boolean (default on), global or local to buffer
 
-When a file has been changed outside vied and its buffer has no changes, the file is read
+When a file has been changed outside guru and its buffer has no changes, the file is read
 again without asking. See [timestamp](#).
 
 ### backspace {#'backspace'} {#'bs'}
@@ -181,13 +181,13 @@ Options for diff mode (see [diff-mode](#)), any of:
 | `closeoff` | Closing the last window but one in diff mode ends diff mode in the other |
 | `hiddenoff` | A buffer that becomes hidden leaves diff mode |
 | `followwrap` | Diff mode leaves ['wrap'](#) as it is |
-| `internal` | Use the internal diff, the only one vied has |
+| `internal` | Use the internal diff, the only one guru has |
 | `indent-heuristic` | Place a change where the indentation suggests it belongs |
 | `algorithm:{name}` | `histogram` or `myers` |
 | `inline:{kind}` | `char` (each changed run of characters), `simple` (from the first change in a line to the last), or `none` |
 
 The default uses the histogram algorithm, where Vim's uses Myers; without `inline:`, changes
-within lines are shown as with `inline:char`. vied refuses Vim's `patience` and `minimal`
+within lines are shown as with `inline:char`. guru refuses Vim's `patience` and `minimal`
 algorithms, `linematch:`, `foldcolumn:`, and `inline:word`.
 
 ### display {#'display'} {#'dy'}
@@ -198,7 +198,7 @@ Reserved: `lastline`, `truncate`, and `uhex`, as in Vim.
 ### endofline {#'endofline'} {#'eol'} {#'noendofline'} {#'noeol'}
 boolean (default on), local to buffer
 
-Whether the file ends with a line break. vied sets it when it reads a file; with
+Whether the file ends with a line break. guru sets it when it reads a file; with
 ['fixendofline'](#) on, a line break is written at the end whatever its value. See
 [editing.md](#editing-files).
 
@@ -212,7 +212,7 @@ them the same size at once.
 string (default empty), global or local to buffer
 
 The program that [`=`](#) runs lines through, as [`:{range}!`](#:range!) does; empty uses
-vied's own indenting.
+guru's own indenting.
 
 ### expandtab {#'expandtab'} {#'et'} {#'noexpandtab'} {#'noet'}
 boolean (default off), local to buffer
@@ -225,7 +225,7 @@ string (default empty), local to buffer
 
 The encoding the file is written in, set when the file is read: `utf-8`, `latin1`,
 `utf-16`, `utf-16le`, or another name that `++enc` accepts (see [encoding](#)). Empty means
-the encoding the file was read in. Writing with a name vied does not know fails with
+the encoding the file was read in. Writing with a name guru does not know fails with
 "E213: Cannot convert", and writing a character the encoding cannot hold fails with
 [E513](#).
 
@@ -238,7 +238,7 @@ read. `mac` is accepted, and a buffer with it is written with LF.
 ### fileformats {#'fileformats'} {#'ffs'}
 string list (default `unix,dos`), global
 
-Reserved: the line endings tried when a file is read. vied reads a file as `dos` when every
+Reserved: the line endings tried when a file is read. guru reads a file as `dos` when every
 line ends in CRLF, else as `unix`.
 
 ### filetype {#'filetype'} {#'ft'}
@@ -258,8 +258,8 @@ off). Not used with ['binary'](#).
 string (default empty), global or local to buffer
 
 The program that [`gq`](#) runs lines through, as [`:{range}!`](#:range!) does, before the
-cursor goes to the last line it filtered; empty uses vied's own formatting. [`gw`](#) always
-uses vied's own.
+cursor goes to the last line it filtered; empty uses guru's own formatting. [`gw`](#) always
+uses guru's own.
 
 ### gdefault {#'gdefault'} {#'gd'} {#'nogdefault'} {#'nogd'}
 boolean (default off), global
@@ -271,7 +271,7 @@ then replaces only the first.
 string (default `rg --vimgrep --smart-case`), global
 
 The program [`:grep`](#) runs, through ['shell'](#); `$*` stands for the arguments, which
-otherwise go at the end. With the default, vied runs `grep -rnIH` where `rg` is not installed.
+otherwise go at the end. With the default, guru runs `grep -rnIH` where `rg` is not installed.
 The configuration can set it in `[grep] program` ([config-grep](#)).
 
 ### helpheight {#'helpheight'} {#'hh'}
@@ -344,7 +344,7 @@ boolean (default off), local to window
 
 List mode: tabs, spaces, and line ends show as ['listchars'](#) says, and
 [`:print`](#) shows lines as [`:list`](#) does. Without a `tab:` item in 'listchars', a tab
-shows as `^I` followed by blanks to its width ([vied-differences](#)), and the cursor on a
+shows as `^I` followed by blanks to its width ([guru-differences](#)), and the cursor on a
 tab is at its start.
 
 ### listchars {#'listchars'} {#'lcs'}
@@ -403,10 +403,10 @@ with {#E21} "E21: Cannot make changes, 'modifiable' is off". Help buffers have i
 ### mouse {#'mouse'}
 flag list (default `nvi`), global
 
-The modes in which vied uses the mouse (see [mouse-using](#)): `n` Normal, `v` Visual, `i`
+The modes in which guru uses the mouse (see [mouse-using](#)): `n` Normal, `v` Visual, `i`
 Insert and Replace, `c` Command-line, `r` the prompt that continues after a listing, `h` all
 of them while the current buffer is help, and `a` all of them. In the other modes, and with
-an empty value, the terminal keeps the mouse for selecting and copying text. vied does
+an empty value, the terminal keeps the mouse for selecting and copying text. guru does
 nothing with the mouse in Command-line mode, at a prompt, in output that waits for a key, or
 in the [picker](#), so the terminal keeps it there too, whatever the value: `c` and `r` are
 accepted, as in Vim, and change nothing.
@@ -435,7 +435,7 @@ The least width of the line-number column, with the space after the numbers: 1 t
 ### readonly {#'readonly'} {#'ro'} {#'noreadonly'} {#'noro'}
 boolean (default off), local to buffer
 
-Writing the buffer needs `!`. Set by the `-R` argument and for files vied may not write.
+Writing the buffer needs `!`. Set by the `-R` argument and for files guru may not write.
 Changing a buffer with it set shows {#W10} "W10: Warning: Changing a readonly file".
 
 ### relativenumber {#'relativenumber'} {#'rnu'} {#'norelativenumber'} {#'nornu'}
@@ -461,7 +461,7 @@ boolean (default off), local to window
 
 When a window that has it set scrolls up or down, every other window of the tab page that
 has it set scrolls by as many lines; in diff mode, the windows show corresponding lines (see
-[diff-mode](#)). vied binds only vertical scrolling, as with Vim's 'scrollopt' `ver`.
+[diff-mode](#)). guru binds only vertical scrolling, as with Vim's 'scrollopt' `ver`.
 
 ### scrolloff {#'scrolloff'} {#'so'}
 number (default `5`), global or local to window
@@ -473,8 +473,8 @@ the cursor line stays in the middle.
 string (default `/bin/sh`), global
 
 The shell that runs [`:!`](#), [filters](#filter), [`:r !`](#:r!), [`:w !`](#:w_c), and
-[`K`](#), as `{shell} -c {command}`; [`:shell`](#) starts it alone. When vied starts, it is
-set to `$SHELL`, unless the configuration sets it. A command whose output vied reads runs as
+[`K`](#), as `{shell} -c {command}`; [`:shell`](#) starts it alone. When guru starts, it is
+set to `$SHELL`, unless the configuration sets it. A command whose output guru reads runs as
 `({command}) 2>&1`, so its error output is part of its output.
 
 ### shiftround {#'shiftround'} {#'sr'} {#'noshiftround'} {#'nosr'}
@@ -575,7 +575,7 @@ is also the width for [`gq`](#); 0 switches the wrapping off. See [auto-format](
 boolean (default on), global
 
 Stops waiting for the rest of a mapped key sequence after ['timeoutlen'](#). When it is off,
-vied waits until the keys decide the mapping.
+guru waits until the keys decide the mapping.
 
 ### timeoutlen {#'timeoutlen'} {#'tm'}
 number (default `1000`), global
@@ -586,16 +586,16 @@ The milliseconds to wait for the rest of a mapped key sequence.
 boolean (default off), global
 
 Sets the terminal window's title to the file name, a `+` when the buffer has changes, the
-file's directory, and "vied": `main.rs + (~/src) - vied`. Control characters, and the
+file's directory, and "guru": `main.rs + (~/src) - guru`. Control characters, and the
 characters that the screen shows in hex (such as the bidirectional controls), are left out,
-and the title is cut to ['titlelen'](#). The title the terminal had is put back when vied
+and the title is cut to ['titlelen'](#). The title the terminal had is put back when guru
 exits.
 
 ### titlelen {#'titlelen'}
 number (default `85`), global
 
 The widest the title may be, in percent of the screen's columns; a longer title has `...` in
-place of its middle. 0 sets no limit, though vied never writes a title wider than 256
+place of its middle. 0 sets no limit, though guru never writes a title wider than 256
 columns.
 
 ### ttimeoutlen {#'ttimeoutlen'} {#'ttm'}

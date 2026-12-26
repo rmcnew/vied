@@ -46,10 +46,10 @@ impl Editor {
         }
         let names: Vec<&str> = PickerSource::ALL.iter().map(|s| s.name()).collect();
         let text = if name.is_empty() {
-            format!("vied: :Pick needs a source: {}", names.join(", "))
+            format!("guru: :Pick needs a source: {}", names.join(", "))
         } else {
             format!(
-                "vied: unknown picker source: {name} (sources: {})",
+                "guru: unknown picker source: {name} (sources: {})",
                 names.join(", ")
             )
         };
@@ -60,14 +60,14 @@ impl Editor {
     /// Opens a picker over `source`, replacing one that is open.
     pub(super) fn open_picker(&mut self, source: PickerSource) {
         if source == PickerSource::Symbols && self.lsp_symbols_server().is_none() {
-            self.error("vied: no running language server offers workspace symbols");
+            self.error("guru: no running language server offers workspace symbols");
             self.fail();
             return;
         }
         let feed = match source {
             PickerSource::Files | PickerSource::Grep => {
                 let Some(root) = self.current_dir().cloned() else {
-                    self.error("vied: there is no working directory to pick from");
+                    self.error("guru: there is no working directory to pick from");
                     self.fail();
                     return;
                 };
@@ -259,7 +259,7 @@ impl Editor {
             return;
         };
         if matches!(picker.source(), PickerSource::Commands | PickerSource::Help) {
-            self.error("vied: these results are not places in files");
+            self.error("guru: these results are not places in files");
             return;
         }
         let id = picker.id();
@@ -336,7 +336,7 @@ impl Editor {
         }
         if more {
             self.warn(format!(
-                "vied: the quickfix list holds the first {MAX_PICKER_EXPORT} results"
+                "guru: the quickfix list holds the first {MAX_PICKER_EXPORT} results"
             ));
         } else {
             let noun = if count == 1 { "entry" } else { "entries" };
@@ -619,7 +619,7 @@ impl Editor {
             } => {
                 let current = self.quickfix.current().map(QuickfixList::id) == Some(list);
                 if !current || self.picked_entry(list, index, &location).is_none() {
-                    self.error("vied: the quickfix list has changed since it was picked from");
+                    self.error("guru: the quickfix list has changed since it was picked from");
                 } else if self.window_for_opening(how) {
                     let _ = self.go_to_entry(ListTarget::Quickfix, index, false);
                 }
@@ -770,16 +770,16 @@ mod tests {
         let _ = keys(&mut editor, ":Pick<CR>");
         assert_eq!(
             message_text(&editor),
-            "vied: :Pick needs a source: files, buffers, recent, grep, commands, help, quickfix, symbols"
+            "guru: :Pick needs a source: files, buffers, recent, grep, commands, help, quickfix, symbols"
         );
         let _ = keys(&mut editor, ":Pick nothing<CR>");
-        assert!(message_text(&editor).starts_with("vied: unknown picker source: nothing"));
+        assert!(message_text(&editor).starts_with("guru: unknown picker source: nothing"));
         assert!(editor.picker().is_none());
         // Workspace symbols need a language server.
         let _ = keys(&mut editor, ":Pick symbols<CR>");
         assert_eq!(
             message_text(&editor),
-            "vied: no running language server offers workspace symbols"
+            "guru: no running language server offers workspace symbols"
         );
         assert!(editor.picker().is_none());
     }
@@ -1387,7 +1387,7 @@ mod tests {
         assert_eq!(current_name(&editor), "a.txt");
         assert_eq!(
             message_text(&editor),
-            "vied: the quickfix list has changed since it was picked from"
+            "guru: the quickfix list has changed since it was picked from"
         );
     }
 
@@ -1420,7 +1420,7 @@ mod tests {
         );
         assert_eq!(
             message_text(&editor),
-            format!("vied: the quickfix list holds the first {MAX_PICKER_EXPORT} results")
+            format!("guru: the quickfix list holds the first {MAX_PICKER_EXPORT} results")
         );
         assert_eq!(editor.quickfix_list().map(|l| l.len()), Some(1));
     }
@@ -1439,7 +1439,7 @@ mod tests {
             );
             assert_eq!(
                 message_text(&editor),
-                "vied: these results are not places in files"
+                "guru: these results are not places in files"
             );
             assert!(editor.picker().is_some());
             let _ = keys(&mut editor, "<Esc>");

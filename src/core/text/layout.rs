@@ -16,7 +16,7 @@ use super::grapheme::Graphemes;
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::{CellContent, LineCells};
+/// use guru::core::text::{CellContent, LineCells};
 ///
 /// let rope = Rope::from_str("a\tb\u{1b}");
 /// let cells: Vec<(usize, usize)> = LineCells::new(rope.slice(..), 4)
@@ -89,7 +89,7 @@ pub fn line_width(line: RopeSlice<'_>, tabstop: usize) -> usize {
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::wrapped_rows;
+/// use guru::core::text::wrapped_rows;
 ///
 /// let rope = Rope::from_str("abcdefghij");
 /// assert_eq!(wrapped_rows(rope.slice(..), 8, 4, 100), 3);
@@ -152,7 +152,7 @@ fn laid_out_rows(line: RopeSlice<'_>, tabstop: usize, width: usize, max_rows: us
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::{ByteCol, CellContent, cell_at};
+/// use guru::core::text::{ByteCol, CellContent, cell_at};
 ///
 /// let rope = Rope::from_str("a\tb");
 /// let cell = cell_at(rope.slice(..), ByteCol::new(1), 4).ok_or("no cell")?;
@@ -214,7 +214,7 @@ pub struct CellHit {
 ///
 /// ```
 /// use ropey::Rope;
-/// use vied::core::text::{ByteCol, CellHit, cell_hit};
+/// use guru::core::text::{ByteCol, CellHit, cell_hit};
 ///
 /// let rope = Rope::from_str("abcdef");
 /// let hit = cell_hit(rope.slice(..), 8, Some(4), 1, 1);

@@ -40,7 +40,7 @@ const MAP_ARGUMENTS: &[&str] = &[
     "<unique>",
 ];
 
-/// vied's default Normal-mode mappings, each `<Leader>` and the keys after it (design
+/// guru's default Normal-mode mappings, each `<Leader>` and the keys after it (design
 /// Appendix A).
 const DEFAULT_MAPPINGS: &[(&str, NamedAction)] = &[
     ("e", NamedAction::TreeToggle),
@@ -59,7 +59,7 @@ const DEFAULT_MAPPINGS: &[(&str, NamedAction)] = &[
     ("ac", NamedAction::AgentAdd),
 ];
 
-/// vied's default Visual-mode mappings, as [`DEFAULT_MAPPINGS`].
+/// guru's default Visual-mode mappings, as [`DEFAULT_MAPPINGS`].
 const DEFAULT_VISUAL_MAPPINGS: &[(&str, NamedAction)] = &[("ac", NamedAction::AgentAdd)];
 
 /// What the typeahead gives next, after mappings.
@@ -132,7 +132,7 @@ impl Editor {
     }
 
     /// The mapping that `keys` trigger: with `lsp`, the LSP keys of a buffer with a language
-    /// server (design G16) join the mappings. They replace vied's default mappings with the
+    /// server (design G16) join the mappings. They replace guru's default mappings with the
     /// same keys, and a mapping of the user's with the same keys replaces them. As within
     /// one set of mappings, the longest that the keys start with applies, a longer one that
     /// could still follow is waited for, and a user's `<nowait>` mapping is not kept waiting
@@ -425,7 +425,7 @@ impl Editor {
         }
     }
 
-    /// Defines vied's default mappings (design Appendix A) with the current leader, in place
+    /// Defines guru's default mappings (design Appendix A) with the current leader, in place
     /// of the ones defined before. Keys that another mapping uses keep it.
     pub(super) fn define_default_mappings(&mut self) {
         self.keymaps.remove_origin(MapOrigin::Default);
@@ -792,7 +792,7 @@ mod tests {
         let (mut editor, _) = editor_with("abc", 40, 10);
         assert_eq!(
             printed(&mut editor, "nmap <lt>buffer> a b"),
-            ["vied: <buffer> is not supported in mappings"]
+            ["guru: <buffer> is not supported in mappings"]
         );
         assert_eq!(
             printed(&mut editor, "mapclear x"),
@@ -843,7 +843,7 @@ mod tests {
     #[test]
     fn config_mappings_apply_from_startup_and_reload_replaces_them() {
         let config = super::super::EditorConfig {
-            config_file: Some(EnvPath::new("/home/u/.config/vied/config.toml").expect("path")),
+            config_file: Some(EnvPath::new("/home/u/.config/guru/config.toml").expect("path")),
             mappings: vec![
                 config_definition(
                     "Q",
@@ -864,7 +864,7 @@ mod tests {
         else {
             panic!("the action asks for the configuration: {effects:?}");
         };
-        assert_eq!(path.to_string(), "/home/u/.config/vied/config.toml");
+        assert_eq!(path.to_string(), "/home/u/.config/guru/config.toml");
         let update = ConfigUpdate {
             options: vec![(OptionId::Number, OptionValue::Bool(true))],
             leader: KeyInput::char(' '),
@@ -960,7 +960,7 @@ mod tests {
         );
         assert_eq!(
             message_text(&editor),
-            "vied: the configuration file is not known"
+            "guru: the configuration file is not known"
         );
     }
 

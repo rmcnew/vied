@@ -170,10 +170,10 @@ pub struct RepoStatus {
     pub files: Vec<FileStatus>,
 }
 
-/// Output of `git` that vied cannot read.
+/// Output of `git` that guru cannot read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum GitParseError {
-    /// A record of `git status` has a type vied does not know or too few fields.
+    /// A record of `git status` has a type guru does not know or too few fields.
     #[error("unexpected git status record: {record}")]
     Status {
         /// The record, shown with invalid UTF-8 replaced.
@@ -203,7 +203,7 @@ pub enum GitParseError {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::git::{parse_status, StatusKind};
+/// use guru::core::git::{parse_status, StatusKind};
 ///
 /// let output = b"# branch.oid 1234567890abcdef\0# branch.head main\0? new file.txt\0";
 /// let status = parse_status(output)?;
@@ -382,7 +382,7 @@ fn civil_date(time: i64) -> (i64, u32, u32) {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::git::parse_blame;
+/// use guru::core::git::parse_blame;
 ///
 /// let output = "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d 3 3 1\nauthor Ada\n\
 ///               author-time 1766448000\nsummary Add the parser\n\tlet x = 1;\n";
@@ -438,7 +438,7 @@ pub enum ConflictMarker {
 /// # Examples
 ///
 /// ```
-/// use vied::core::git::{ConflictMarker, conflict_marker};
+/// use guru::core::git::{ConflictMarker, conflict_marker};
 ///
 /// assert_eq!(conflict_marker("<<<<<<< HEAD"), Some(ConflictMarker::Ours));
 /// assert_eq!(conflict_marker("======="), Some(ConflictMarker::Separator));
@@ -480,7 +480,7 @@ pub enum GitError {
         /// Its message, sanitized for showing.
         message: String,
     },
-    /// The file in the index is larger than vied reads (design G28).
+    /// The file in the index is larger than guru reads (design G28).
     #[error("the index version is {size} bytes, over the limit of {limit}")]
     TooLarge {
         /// Its size.
@@ -488,7 +488,7 @@ pub enum GitError {
         /// The limit.
         limit: u64,
     },
-    /// `git` gave more output than vied reads (design G28).
+    /// `git` gave more output than guru reads (design G28).
     #[error("{command} gave more than {limit} bytes of output")]
     OutputTooLarge {
         /// The git subcommand.
@@ -508,7 +508,7 @@ pub enum GitError {
         /// What went wrong.
         message: String,
     },
-    /// The index version is not valid in the encoding of the buffer's file; vied does not
+    /// The index version is not valid in the encoding of the buffer's file; guru does not
     /// show it with characters replaced, which a reset would put into the buffer.
     #[error("the index version is not valid {encoding}")]
     Undecodable {
@@ -521,10 +521,10 @@ pub enum GitError {
     OtherRepository {
         /// The top directory `git` gave.
         found: EnvPath,
-        /// The directory where vied found `.git`.
+        /// The directory where guru found `.git`.
         root: EnvPath,
     },
-    /// `git` gave output vied cannot read.
+    /// `git` gave output guru cannot read.
     #[error(transparent)]
     Parse(#[from] GitParseError),
 }
@@ -695,14 +695,14 @@ pub const DEFAULT_INDEX_LIMIT: u64 = 1024 * 1024 * 1024;
 /// # Examples
 ///
 /// ```
-/// use vied::core::git::GitSettings;
+/// use guru::core::git::GitSettings;
 ///
 /// let settings = GitSettings::default();
 /// assert!(settings.enabled && settings.signs && !settings.blame);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GitSettings {
-    /// Whether vied uses Git at all (`enabled`).
+    /// Whether guru uses Git at all (`enabled`).
     pub enabled: bool,
     /// Whether the sign column shows changes against the index (`signs`).
     pub signs: bool,

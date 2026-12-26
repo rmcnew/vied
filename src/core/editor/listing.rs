@@ -297,7 +297,7 @@ impl Editor {
             self.about.platform.as_str()
         };
         self.show_output(vec![
-            format!("vied {} ({platform}, {build})", env!("CARGO_PKG_VERSION")),
+            format!("guru {} ({platform}, {build})", env!("CARGO_PKG_VERSION")),
             "A terminal text editor with Vim key bindings".to_string(),
             "License: GNU Affero General Public License v3.0".to_string(),
             format!(
@@ -481,10 +481,10 @@ mod tests {
         use crate::core::editor::tests::{editor_with_config, printed};
         use crate::core::editor::{About, EditorConfig};
         let config = EditorConfig {
-            config_file: Some(EnvPath::new("/home/u/.config/vied/config.toml").expect("path")),
+            config_file: Some(EnvPath::new("/home/u/.config/guru/config.toml").expect("path")),
             about: About {
                 platform: "linux x86_64".to_string(),
-                state_dir: Some(EnvPath::new("/home/u/.local/state/vied").expect("path")),
+                state_dir: Some(EnvPath::new("/home/u/.local/state/guru").expect("path")),
             },
             ..EditorConfig::default()
         };
@@ -497,10 +497,10 @@ mod tests {
         };
         assert_eq!(
             lines.first().map(String::as_str),
-            Some(format!("vied {} (linux x86_64, {build})", env!("CARGO_PKG_VERSION")).as_str())
+            Some(format!("guru {} (linux x86_64, {build})", env!("CARGO_PKG_VERSION")).as_str())
         );
-        assert!(lines.contains(&"Configuration file: /home/u/.config/vied/config.toml".into()));
-        assert!(lines.contains(&"State directory: /home/u/.local/state/vied".into()));
+        assert!(lines.contains(&"Configuration file: /home/u/.config/guru/config.toml".into()));
+        assert!(lines.contains(&"State directory: /home/u/.local/state/guru".into()));
         let languages = lines
             .iter()
             .find_map(|line| line.strip_prefix("Languages: "))

@@ -1,4 +1,4 @@
-//! `[language_servers.<name>]` (design §11.1, §17.2, plan M5.2): how vied starts each language
+//! `[language_servers.<name>]` (design §11.1, §17.2, plan M5.2): how guru starts each language
 //! server. The servers of each language are named by `language_servers` in
 //! `[languages.<name>]`, read with the other language keys.
 

@@ -4,9 +4,9 @@ use std::error::Error;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use vied::env::{EnvHandle, EnvPath, LocalEnv};
-use vied::testing::conformance::{self, FixtureWriter};
-use vied::testing::{MemoryEnv, ScriptedProcess};
+use guru::env::{EnvHandle, EnvPath, LocalEnv};
+use guru::testing::conformance::{self, FixtureWriter};
+use guru::testing::{MemoryEnv, ScriptedProcess};
 
 struct LocalFixtures;
 
@@ -115,7 +115,7 @@ async fn local_reads_refuse_fifos_without_waiting_for_a_writer() -> Result<(), B
         .map_err(|_| "reading a FIFO waited for a writer")?;
     assert_eq!(
         result.err().map(|e| e.kind()),
-        Some(vied::env::EnvErrorKind::InvalidInput)
+        Some(guru::env::EnvErrorKind::InvalidInput)
     );
     Ok(())
 }
@@ -147,7 +147,7 @@ async fn local_read_only_follows_the_users_write_access() -> Result<(), Box<dyn 
         (0, 0o644),
         "this test expects /etc/hosts to be root's with mode 0644"
     );
-    // A file vied creates belongs to the user vied runs as.
+    // A file guru creates belongs to the user guru runs as.
     let running_as_root = std::fs::metadata(&mine)?.uid() == 0;
     let stat = env.stat(&EnvPath::from_local(hosts)?).await?;
     assert_eq!(stat.read_only, !running_as_root);
@@ -168,8 +168,8 @@ async fn listing(mem: &MemoryEnv, dir: &str) -> Result<Vec<String>, Box<dyn Erro
 #[tokio::test]
 async fn a_failure_at_any_step_of_a_replacing_write_keeps_the_original()
 -> Result<(), Box<dyn Error>> {
-    use vied::env::{EnvErrorKind, WriteOptions};
-    use vied::testing::WriteStep;
+    use guru::env::{EnvErrorKind, WriteOptions};
+    use guru::testing::WriteStep;
     for step in [
         WriteStep::CreateTemp,
         WriteStep::Data,
@@ -223,8 +223,8 @@ async fn a_failure_at_any_step_of_a_replacing_write_keeps_the_original()
 #[tokio::test]
 async fn a_failed_in_place_write_restores_the_original_and_reports_the_backup()
 -> Result<(), Box<dyn Error>> {
-    use vied::env::{EnvErrorKind, WriteMethod, WriteOptions};
-    use vied::testing::WriteStep;
+    use guru::env::{EnvErrorKind, WriteMethod, WriteOptions};
+    use guru::testing::WriteStep;
     let options = WriteOptions {
         backup_dir: Some(EnvPath::new("/state/backup")?),
     };
@@ -289,7 +289,7 @@ async fn a_failed_in_place_write_restores_the_original_and_reports_the_backup()
 }
 
 /// A stream that yields one chunk and then never ends, so the write can only be cancelled.
-fn stalled() -> vied::env::ByteStream {
+fn stalled() -> guru::env::ByteStream {
     use futures::StreamExt;
     futures::stream::once(async { Ok(Bytes::from_static(b"partial")) })
         .chain(futures::stream::pending())
@@ -299,8 +299,8 @@ fn stalled() -> vied::env::ByteStream {
 #[tokio::test]
 async fn a_cancelled_write_leaves_the_original_and_no_temporary_file() -> Result<(), Box<dyn Error>>
 {
+    use guru::env::WriteOptions;
     use std::time::Duration;
-    use vied::env::WriteOptions;
     let none = WriteOptions::default();
 
     let mem = MemoryEnv::new();
@@ -347,8 +347,8 @@ async fn a_cancelled_write_leaves_the_original_and_no_temporary_file() -> Result
 #[tokio::test]
 async fn a_link_to_another_file_system_is_written_in_the_targets_directory()
 -> Result<(), Box<dyn Error>> {
+    use guru::env::{WriteMethod, WriteOptions};
     use std::os::unix::fs::MetadataExt;
-    use vied::env::{WriteMethod, WriteOptions};
     // The temporary file goes next to the link's target: one next to the link would be on the
     // wrong file system, where the rename fails with EXDEV.
     let shm = std::path::Path::new("/dev/shm");

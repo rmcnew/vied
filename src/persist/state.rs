@@ -1,13 +1,13 @@
-//! The state file, `$XDG_STATE_HOME/vied/state.json` (design §18, plan M2.11).
+//! The state file, `$XDG_STATE_HOME/guru/state.json` (design §18, plan M2.11).
 //!
 //! The file holds a [`SavedState`] as JSON, with a format version: `{"version":1, ...}`.
-//! Several vied instances can run at once, so a write never just replaces the file. It takes
+//! Several guru instances can run at once, so a write never just replaces the file. It takes
 //! an advisory lock on `state.lock`, waiting a bounded time, re-reads the file, merges it with
 //! the instance's state by timestamp ([`SavedState::merge`]), and replaces the file atomically:
 //! the new contents go to a temporary file of mode 0600, which is synced and renamed over the
 //! old one. Two instances that exit together therefore keep each other's entries.
 //!
-//! A file written by a newer vied (a later format version) is left untouched: the instance
+//! A file written by a newer guru (a later format version) is left untouched: the instance
 //! keeps its state in memory and says so. A corrupt file is moved aside to
 //! `state.json.corrupt-<seconds>` (with `-1`, `-2`, ... added if that name is taken, so an
 //! earlier backup is never replaced) and a new file is started. A file that cannot be read at
@@ -46,16 +46,16 @@ const BACKUP_NAMES: u32 = 1000;
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
     /// Another instance held the lock longer than the bounded wait.
-    #[error("{path} is locked by another vied: gave up after {waited:?}")]
+    #[error("{path} is locked by another guru: gave up after {waited:?}")]
     Busy {
         /// The lock file.
         path: PathBuf,
         /// How long the write waited.
         waited: Duration,
     },
-    /// The file was written by a newer vied; it is left untouched.
+    /// The file was written by a newer guru; it is left untouched.
     #[error(
-        "{path} was written by a newer vied (format {version}, this one reads {STATE_VERSION}); \
+        "{path} was written by a newer guru (format {version}, this one reads {STATE_VERSION}); \
          it is left untouched and this session's state is not saved"
     )]
     Newer {
@@ -152,8 +152,8 @@ enum OnDisk {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::state::{SavedHistoryEntry, SavedState};
-/// use vied::persist::StateStore;
+/// use guru::core::state::{SavedHistoryEntry, SavedState};
+/// use guru::persist::StateStore;
 ///
 /// let dir = tempfile::tempdir()?;
 /// let store = StateStore::new(dir.path());
@@ -179,7 +179,7 @@ pub struct StateStore {
 }
 
 impl StateStore {
-    /// The state file in `dir`, which must exist (vied's state directory, mode 0700).
+    /// The state file in `dir`, which must exist (guru's state directory, mode 0700).
     #[must_use]
     pub fn new(dir: &Path) -> Self {
         StateStore {
@@ -205,7 +205,7 @@ impl StateStore {
     ///
     /// A missing file gives an empty state. A corrupt file is moved aside, if the lock can
     /// be taken, and an empty state is returned with a notice; so is one written by a newer
-    /// vied, which is left untouched, and one that cannot be read. Reading never waits for
+    /// guru, which is left untouched, and one that cannot be read. Reading never waits for
     /// the lock longer than the bounded wait, and reads without it after that: a write
     /// replaces the file atomically, so a read never sees half of one.
     #[ensures(

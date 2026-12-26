@@ -8,16 +8,16 @@ use crossterm::event::{
 use crate::core::event::{MouseAction, MouseButton, MouseInput, TerminalEvent};
 use crate::core::keymap::{Key, KeyInput, Modifiers};
 
-/// Converts a crossterm event; returns `None` for events vied does not use (key releases,
+/// Converts a crossterm event; returns `None` for events guru does not use (key releases,
 /// and mouse motion without a button down).
 ///
 /// # Examples
 ///
 /// ```
 /// use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-/// use vied::core::event::TerminalEvent;
-/// use vied::core::keymap::KeyInput;
-/// use vied::ui::decode_event;
+/// use guru::core::event::TerminalEvent;
+/// use guru::core::keymap::KeyInput;
+/// use guru::ui::decode_event;
 ///
 /// let event = Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
 /// assert_eq!(decode_event(event), Some(TerminalEvent::Key(KeyInput::ctrl('w'))));
@@ -37,7 +37,7 @@ pub fn decode_event(event: CtEvent) -> Option<TerminalEvent> {
     }
 }
 
-/// Converts a mouse event; `None` for motion without a button down, which vied does not ask
+/// Converts a mouse event; `None` for motion without a button down, which guru does not ask
 /// the terminal for.
 #[must_use]
 pub fn decode_mouse(mouse: MouseEvent) -> Option<MouseInput> {

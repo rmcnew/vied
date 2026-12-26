@@ -86,7 +86,7 @@ impl Editor {
         match call.command.args.trim() {
             "" | "toggle" => self.tree_toggle(),
             "reveal" => self.tree_reveal(),
-            other => self.error(format!("vied: unknown :Tree subcommand: {other}")),
+            other => self.error(format!("guru: unknown :Tree subcommand: {other}")),
         }
     }
 
@@ -121,7 +121,7 @@ impl Editor {
             self.current_buffer().and_then(|b| b.location().cloned())
         };
         let Some(file) = file else {
-            self.error("vied: the window shows no file");
+            self.error("guru: the window shows no file");
             return;
         };
         let id = match self.tree_window() {
@@ -229,7 +229,7 @@ impl Editor {
     fn open_tree_window(&mut self, focus: bool) -> Option<WindowId> {
         let root = self.tab.cwd.clone().or_else(|| self.cwd.clone());
         let Some(root) = root else {
-            self.error("vied: the working directory is not known");
+            self.error("guru: the working directory is not known");
             return None;
         };
         let previous = self.window_id();
@@ -441,7 +441,7 @@ impl Editor {
             }
         };
         if let Err(reason) = result {
-            self.error(format!("vied: {reason}"));
+            self.error(format!("guru: {reason}"));
             // A failed copy or deletion of a directory may have done part of its work, which
             // the listings show.
             for dir in operation.changed_directories() {
@@ -886,7 +886,7 @@ impl Editor {
     /// a new name when the name is taken there.
     fn tree_paste(&mut self, buffer: BufferId, row: usize) {
         let Some(from) = self.tree_clipboard.clone() else {
-            self.error("vied: nothing to paste; c copies the entry under the cursor");
+            self.error("guru: nothing to paste; c copies the entry under the cursor");
             return;
         };
         let Some(tree) = self.trees.get(&buffer) else {
@@ -920,7 +920,7 @@ impl Editor {
 
     fn tree_copy_to(&mut self, from: Location, to: Location) {
         if from.env == to.env && is_within(&to.path, &from.path) {
-            self.error("vied: a directory cannot be copied into itself");
+            self.error("guru: a directory cannot be copied into itself");
             return;
         }
         self.effects
@@ -994,7 +994,7 @@ impl Editor {
             InputPurpose::Create { dir } => {
                 let directory = text.ends_with('/');
                 let Some(path) = name_in(&dir.path, text.trim_end_matches('/')) else {
-                    self.error(format!("vied: invalid name: {text}"));
+                    self.error(format!("guru: invalid name: {text}"));
                     return;
                 };
                 self.effects
@@ -1005,7 +1005,7 @@ impl Editor {
             }
             InputPurpose::Rename { from, root } => {
                 let Some(path) = name_in(&root, text.trim_end_matches('/')) else {
-                    self.error(format!("vied: invalid name: {text}"));
+                    self.error(format!("guru: invalid name: {text}"));
                     return;
                 };
                 if path != from.path {
@@ -1019,7 +1019,7 @@ impl Editor {
             }
             InputPurpose::Copy { from, dir } => {
                 let Some(path) = name_in(&dir.path, text.trim_end_matches('/')) else {
-                    self.error(format!("vied: invalid name: {text}"));
+                    self.error(format!("guru: invalid name: {text}"));
                     return;
                 };
                 let to = Location { env: dir.env, path };
@@ -1508,7 +1508,7 @@ mod tests {
             "two buffers never have one name"
         );
         let message = crate::core::editor::tests::message_text(&editor);
-        assert_eq!(message, "vied: /test/src/main.rs already exists");
+        assert_eq!(message, "guru: /test/src/main.rs already exists");
         assert!(
             !editor
                 .message_history

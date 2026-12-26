@@ -46,7 +46,7 @@ the newest.
 
 ### Kept between sessions {#state-file} {#viminfo} {#shada} {#state.json}
 
-vied keeps in `$XDG_STATE_HOME/vied/state.json` (`~/.local/state/vied/state.json` when
+guru keeps in `$XDG_STATE_HOME/guru/state.json` (`~/.local/state/guru/state.json` when
 `XDG_STATE_HOME` is not set), a private JSON file of mode 0600:
 
 - the `:` and search histories, the newest ['history'](#) entries of each;
@@ -54,7 +54,7 @@ vied keeps in `$XDG_STATE_HOME/vied/state.json` (`~/.local/state/vied/state.json
   at most 10240 columns wide), as Neovim's default 'shada' keeps them; never the clipboard registers `+` and `*`, and never text
   yanked or deleted from a file on the persistence skip list. With `[persist] registers =
   false` in the configuration no register is kept. {#persist-registers}
-- the global marks `A`–`Z`, and where vied exited: `'0` the last time, `'1` the time before,
+- the global marks `A`–`Z`, and where guru exited: `'0` the last time, `'1` the time before,
   up to `'9` ([mark-motions](#));
 - the jump list of the window that is current at exit, at most 100 jumps;
 - for each of the last 100 files edited: its marks `a`–`z`, its change list (at most 100
@@ -69,13 +69,13 @@ line is still in the file, as the autocommand of Vim's `defaults.vim` does; not 
 message (a file type with `commit` in its name), and not when a mark, a jump, or an earlier
 visit in this session says where the cursor goes. {#restore-cursor} {#last-position-jump}
 
-vied reads the file in the background when it starts, so what is set before it has been read
+guru reads the file in the background when it starts, so what is set before it has been read
 wins: lines typed before come after the saved ones, a register already set keeps its text,
 and a file already read gets its last position only if the cursor has not moved since. A file
 that a global mark or a jump names, and that has no buffer, gets an unlisted one
 ([unlisted-buffer](#)), read when the mark or jump is used.
 
-vied writes the file when it exits. Several vied instances can run at once: on exit each reads
+guru writes the file when it exits. Several guru instances can run at once: on exit each reads
 the file again and merges it with what it has by time. A line counts at the time it was last
 used; a register, mark, jump, or file's record that the session changed counts at the time of
 the exit, and one it left as it was read keeps the time it had. The newest of each is kept,
@@ -84,10 +84,10 @@ writing the file; after that it does not save.
 
 `--clean` neither reads nor writes the file.
 
-A file written by a newer vied is left untouched, and the state of the session is not saved.
+A file written by a newer guru is left untouched, and the state of the session is not saved.
 A file that cannot be parsed, or that is larger than 64 MiB, is moved to
 `state.json.corrupt-{seconds}`, with a number added if that name is taken, and a new one is
-started. Both are reported when vied starts.
+started. Both are reported when guru starts.
 
 ## Completion {#cmdline-completion} {#c_<Tab>} {#wildmenu}
 
@@ -109,7 +109,7 @@ A command name may be abbreviated as far as `:help` shows its optional part in b
 (`:s[ubstitute]`). `|` separates commands, except for those that take it as part of their
 argument, such as `:normal`, `:global`, and `:vertical`; for `:help`, see [:help](#). In a
 mapping command, `\|` and `<Bar>` stand for a `|` (see [map-bar](#)). Errors use Vim's
-numbers and messages where vied has the same error, as in "E492: Not an editor command".
+numbers and messages where guru has the same error, as in "E492: Not an editor command".
 
 `"` starts a comment where a command takes no argument that could contain it.
 

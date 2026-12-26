@@ -192,7 +192,7 @@ pub enum RemoteCommand {
 /// # Examples
 ///
 /// ```
-/// use vied::core::remote::ssh_config_hosts;
+/// use guru::core::remote::ssh_config_hosts;
 ///
 /// let config = "Host build-01 build-02\n  HostName 10.0.0.1\nHost *.corp !x\nhost Dev\n";
 /// assert_eq!(ssh_config_hosts(config), ["build-01", "build-02", "Dev"]);

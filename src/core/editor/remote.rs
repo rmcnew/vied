@@ -98,7 +98,7 @@ pub(super) struct RemoteState {
 }
 
 impl RemoteState {
-    /// The names of the remote environments vied has used, sorted, for completion.
+    /// The names of the remote environments guru has used, sorted, for completion.
     pub(super) fn env_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.envs.keys().map(ToString::to_string).collect();
         names.sort();
@@ -180,7 +180,7 @@ impl Editor {
         let connect = || {
             if connected {
                 Unlocated::Message(format!(
-                    "vied: {} did not tell its home directory",
+                    "guru: {} did not tell its home directory",
                     name.env
                 ))
             } else {
@@ -201,13 +201,13 @@ impl Editor {
         };
         EnvPath::new(path)
             .map(|path| Location::new(name.env.clone(), path))
-            .map_err(|error| Unlocated::Message(format!("vied: {error}")))
+            .map_err(|error| Unlocated::Message(format!("guru: {error}")))
     }
 
     /// A file name needs `env` to connect first: the command running now runs again once it
     /// has (see [`Editor::run_ex`]).
     pub(super) fn await_env(&mut self, env: EnvId) {
-        self.info(format!("vied: connecting to {env}"));
+        self.info(format!("guru: connecting to {env}"));
         self.remote.awaiting = Some(env);
     }
 
@@ -240,7 +240,7 @@ impl Editor {
     /// Startup waits for `envs` to connect (see `startup`).
     pub(super) fn wait_to_start(&mut self, startup: super::Startup, envs: Vec<EnvId>) {
         if let Some(first) = envs.first() {
-            self.info(format!("vied: connecting to {first}"));
+            self.info(format!("guru: connecting to {first}"));
         }
         self.remote.startup = Some(startup);
         for env in envs {
@@ -350,14 +350,14 @@ impl Editor {
                 self.remote.pending.retain(|(e, _)| *e != env);
                 self.drop_askpass_of(&env);
                 if had != self.remote.pending.len() || self.buffer_env_is(&env) {
-                    self.error(format!("vied: cannot connect to {env}: {message}"));
+                    self.error(format!("guru: cannot connect to {env}: {message}"));
                 }
                 self.startup_env_settled();
             }
             EnvState::Disconnected { reason } => {
                 self.drop_askpass_of(&env);
                 if self.buffer_env_is(&env) {
-                    self.warn(format!("vied: {env} disconnected: {reason}"));
+                    self.warn(format!("guru: {env} disconnected: {reason}"));
                 }
             }
             EnvState::Connecting => {}
@@ -415,7 +415,7 @@ impl Editor {
                 self.effects.push(Effect::Remote(Box::new(command)));
             }
             _ => self.error(format!(
-                "vied: :Remote {args}: use ssh {{host}}, reconnect, disconnect, or list"
+                "guru: :Remote {args}: use ssh {{host}}, reconnect, disconnect, or list"
             )),
         }
     }
@@ -432,18 +432,18 @@ impl Editor {
                     Ok(Some(name)) => name.env,
                     Ok(None) => EnvId::Local,
                     Err(error) => {
-                        self.error(format!("vied: {error}"));
+                        self.error(format!("guru: {error}"));
                         return None;
                     }
                 },
                 Err(error) => {
-                    self.error(format!("vied: {error}"));
+                    self.error(format!("guru: {error}"));
                     return None;
                 }
             }
         };
         if env.is_local() {
-            self.error("vied: the local machine has no connection");
+            self.error("guru: the local machine has no connection");
             return None;
         }
         Some(env)
@@ -452,7 +452,7 @@ impl Editor {
     /// `:Remote` lists the remote environments and their states.
     fn list_envs(&mut self) {
         if self.remote.envs.is_empty() {
-            self.info("vied: no remote environments");
+            self.info("guru: no remote environments");
             return;
         }
         let mut lines: Vec<String> = self
@@ -479,11 +479,11 @@ impl Editor {
         let remote = match RemoteName::parse(name) {
             Ok(Some(remote)) => remote,
             Ok(None) => {
-                self.error(format!("vied: not a remote location: {name}"));
+                self.error(format!("guru: not a remote location: {name}"));
                 return;
             }
             Err(error) => {
-                self.error(format!("vied: {error}"));
+                self.error(format!("guru: {error}"));
                 return;
             }
         };
@@ -491,7 +491,7 @@ impl Editor {
             Ok(location) => location,
             Err(Unlocated::Connect(env)) => {
                 // Not through the command line: this also runs for a service's answer.
-                self.info(format!("vied: connecting to {env}"));
+                self.info(format!("guru: connecting to {env}"));
                 self.wait_for_env(env, Pending::Tab(name.to_owned()));
                 return;
             }
@@ -530,7 +530,7 @@ impl Editor {
             }
             "up" => self.container_up(rest),
             _ => self.error(format!(
-                "vied: :Container {args}: use attach [name] or up [config]"
+                "guru: :Container {args}: use attach [name] or up [config]"
             )),
         }
     }
@@ -541,8 +541,8 @@ impl Editor {
             return;
         }
         match result {
-            Err(message) => self.error(format!("vied: cannot list containers: {message}")),
-            Ok(list) if list.is_empty() => self.info("vied: no running containers"),
+            Err(message) => self.error(format!("guru: cannot list containers: {message}")),
+            Ok(list) if list.is_empty() => self.info("guru: no running containers"),
             Ok(list) if list.len() == 1 => {
                 if let Some(only) = list.first() {
                     let name = format!("container://{}", only.name);
@@ -570,19 +570,19 @@ impl Editor {
     /// `:Container up [config]`: starts the devcontainer of the local working directory.
     fn container_up(&mut self, config: &str) {
         if self.remote.container_log.is_some() {
-            self.error("vied: :Container up is already running");
+            self.error("guru: :Container up is already running");
             return;
         }
         if self.remote.container_up_waiting.is_some() {
-            self.error("vied: :Container up is waiting for the trust question");
+            self.error("guru: :Container up is waiting for the trust question");
             return;
         }
         let Some(dir) = self.current_dir().cloned() else {
-            self.error("vied: :Container up needs a working directory");
+            self.error("guru: :Container up needs a working directory");
             return;
         };
         if !dir.env.is_local() {
-            self.error("vied: :Container up starts devcontainers of local folders");
+            self.error("guru: :Container up starts devcontainers of local folders");
             return;
         }
         let config = if config.is_empty() {
@@ -591,7 +591,7 @@ impl Editor {
             match self.resolve_file(config) {
                 Some(location) if location.env.is_local() => Some(location.path),
                 Some(_) => {
-                    self.error("vied: the devcontainer.json must be a local file");
+                    self.error("guru: the devcontainer.json must be a local file");
                     return;
                 }
                 None => return,
@@ -603,7 +603,7 @@ impl Editor {
         match self.trust_of(EnvId::Local, &dir.path) {
             Some(true) => self.start_container_up(dir.path, config),
             Some(false) => {
-                self.error("vied: :Container up needs a trusted folder (:Trust asks again)");
+                self.error("guru: :Container up needs a trusted folder (:Trust asks again)");
             }
             None => {
                 self.remote.container_up_waiting = Some((dir.path.clone(), config));
@@ -615,7 +615,7 @@ impl Editor {
     /// Runs `:Container up` in `workspace`, a trusted folder.
     fn start_container_up(&mut self, workspace: EnvPath, config: Option<EnvPath>) {
         self.remote.container_log = Some(String::new());
-        self.info(format!("vied: starting the devcontainer of {workspace}"));
+        self.info(format!("guru: starting the devcontainer of {workspace}"));
         self.effects
             .push(Effect::Remote(Box::new(RemoteCommand::ContainerUp {
                 workspace,
@@ -652,7 +652,7 @@ impl Editor {
         if self.trust_of(EnvId::Local, &workspace) == Some(true) {
             self.start_container_up(workspace, config);
         } else {
-            self.error("vied: :Container up needs a trusted folder");
+            self.error("guru: :Container up needs a trusted folder");
         }
     }
 
@@ -698,7 +698,7 @@ impl Editor {
                     .collect();
                 lines.push((
                     super::MessageKind::Error,
-                    format!("vied: :Container up failed: {message}"),
+                    format!("guru: :Container up failed: {message}"),
                 ));
                 self.open_output(lines);
                 self.failed = true;
@@ -809,7 +809,7 @@ impl Editor {
         self.remote.askpass_held.clear();
     }
 
-    /// Clears a password being typed, from memory too, when vied exits (G23).
+    /// Clears a password being typed, from memory too, when guru exits (G23).
     pub(super) fn drop_askpass_input(&mut self) {
         if self.askpass_input_active() {
             let typed = Zeroizing::new(std::mem::take(&mut self.command_line));
@@ -1177,7 +1177,7 @@ mod tests {
     }
 
     /// Regression: keys wait while the window's file is read, and the read of a remote file
-    /// waited for the password, so the password could not be typed and vied hung.
+    /// waited for the password, so the password could not be typed and guru hung.
     #[test]
     fn a_password_can_be_typed_while_the_remote_file_it_is_for_is_read() {
         let (mut editor, _) = editor_with_config("", files_config());
@@ -1300,9 +1300,9 @@ mod tests {
         assert_eq!(answers(&effects), [(8, Some("hunter2!".to_owned()))]);
     }
 
-    /// Regression (L-3): a password half typed when vied was told to exit stayed in memory.
+    /// Regression (L-3): a password half typed when guru was told to exit stayed in memory.
     #[test]
-    fn a_password_being_typed_is_cleared_when_vied_exits() {
+    fn a_password_being_typed_is_cleared_when_guru_exits() {
         let (mut editor, _) = editor_with_config("", files_config());
         let _ = remote(&mut editor, prompt(9, AskpassKind::Secret));
         let _ = keys(&mut editor, "half");
@@ -1600,7 +1600,7 @@ mod tests {
         assert!(!container_up_run(&effects));
         assert_eq!(
             message(&editor),
-            "vied: :Container up needs a trusted folder"
+            "guru: :Container up needs a trusted folder"
         );
         // "Not now" holds for this session: `:Container up` says how to ask again.
         let effects = keys(&mut editor, ":Container up<CR>");
@@ -1608,7 +1608,7 @@ mod tests {
         assert!(editor.prompt().is_none());
         assert_eq!(
             message(&editor),
-            "vied: :Container up needs a trusted folder (:Trust asks again)"
+            "guru: :Container up needs a trusted folder (:Trust asks again)"
         );
         // Once trusted, it runs.
         let _ = keys(&mut editor, ":Trust<CR>t");

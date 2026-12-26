@@ -68,8 +68,8 @@ enum State {
 /// # Examples
 ///
 /// ```
-/// use vied::core::edit::{Motion, NormalCommand, NormalParser, Operator, ParseContext, ParseStep, Target};
-/// use vied::core::keymap::KeyInput;
+/// use guru::core::edit::{Motion, NormalCommand, NormalParser, Operator, ParseContext, ParseStep, Target};
+/// use guru::core::keymap::KeyInput;
 ///
 /// let mut parser = NormalParser::default();
 /// let context = ParseContext::default();

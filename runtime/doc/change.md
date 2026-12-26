@@ -87,8 +87,8 @@ way.
 
 With ['clipboard'](#) set to `unnamed` or `unnamedplus`, deletes and yanks also go to `"*` or
 `"+`, and `p` without a name reads it. A command that reads the clipboard waits for its text,
-at most 100 ms; then the last text vied wrote there is used, with a message. Inside an SSH
-session, or where no clipboard can be reached, vied writes to the clipboard with the
+at most 100 ms; then the last text guru wrote there is used, with a message. Inside an SSH
+session, or where no clipboard can be reached, guru writes to the clipboard with the
 terminal's OSC 52 sequence.
 
 #### `:reg[isters] [arg]` {#:registers} {#:reg} {#:display} {#:di}

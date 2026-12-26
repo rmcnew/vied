@@ -1220,7 +1220,7 @@ impl Editor {
             // The read's own error is shown.
             self.fail();
         } else {
-            self.error(format!("vied: \"{name}\" could not be read"));
+            self.error(format!("guru: \"{name}\" could not be read"));
         }
     }
 
@@ -2247,7 +2247,7 @@ mod tests {
                 assert!(editor.list_runs.is_empty());
                 assert_eq!(
                     message_text(&editor),
-                    "vied: \"/test/big.txt\" could not be read",
+                    "guru: \"/test/big.txt\" could not be read",
                     "{kind:?}"
                 );
             }

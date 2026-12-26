@@ -20,7 +20,7 @@ pub const CONTAINER_SCHEME: &str = "container://";
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::EnvId;
+/// use guru::core::location::EnvId;
 ///
 /// let host: EnvId = "ssh://alice@build-01:2222".parse()?;
 /// assert_eq!(host.to_string(), "ssh://alice@build-01:2222");
@@ -31,7 +31,7 @@ pub const CONTAINER_SCHEME: &str = "container://";
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum EnvId {
-    /// The machine vied runs on.
+    /// The machine guru runs on.
     #[default]
     Local,
     /// An SSH host (design §10.3).
@@ -161,7 +161,7 @@ impl EnvName {
     /// # Examples
     ///
     /// ```
-    /// use vied::core::location::{EnvName, NameKind};
+    /// use guru::core::location::{EnvName, NameKind};
     ///
     /// assert!(EnvName::new(NameKind::Host, "build-01").is_ok());
     /// assert!(EnvName::new(NameKind::Host, "-oProxyCommand=x").is_err());
@@ -237,7 +237,7 @@ impl SshHost {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use vied::core::location::SshHost;
+    /// use guru::core::location::SshHost;
     ///
     /// let host = SshHost::new(Some("alice"), "build-01", Some(2222))?;
     /// assert_eq!(host.to_string(), "alice@build-01:2222");
@@ -350,7 +350,7 @@ pub enum RemotePath {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::{RemoteName, RemotePath};
+/// use guru::core::location::{RemoteName, RemotePath};
 ///
 /// let name = RemoteName::parse("ssh://build-01/~/notes.md")?.ok_or("not remote")?;
 /// assert_eq!(name.path, RemotePath::Home("notes.md".to_owned()));
@@ -502,7 +502,7 @@ pub enum PathError {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::EnvPath;
+/// use guru::core::location::EnvPath;
 ///
 /// let path = EnvPath::new("/home/alice/notes.md")?;
 /// assert_eq!(path.file_name(), Some(&b"notes.md"[..]));

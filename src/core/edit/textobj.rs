@@ -48,10 +48,10 @@ pub struct ObjectError;
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::edit::textobj::{ObjectContext, select};
-/// use vied::core::edit::word::Keywords;
-/// use vied::core::edit::{TextObject, TextObjectKind};
-/// use vied::core::text::{ByteCol, LineIdx, Position, Text};
+/// use guru::core::edit::textobj::{ObjectContext, select};
+/// use guru::core::edit::word::Keywords;
+/// use guru::core::edit::{TextObject, TextObjectKind};
+/// use guru::core::text::{ByteCol, LineIdx, Position, Text};
 ///
 /// let text = Text::from("call(a, b)");
 /// let keywords = Keywords::default();

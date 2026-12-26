@@ -110,8 +110,8 @@ fn is_blank(c: char) -> bool {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::options::OptionId;
-/// use vied::core::options::set::{SetAction, SetArgument, SetOperation, parse_set_argument};
+/// use guru::core::options::OptionId;
+/// use guru::core::options::set::{SetAction, SetArgument, SetOperation, parse_set_argument};
 ///
 /// let Some((argument, typed, rest)) = parse_set_argument("ts=4 nonu")? else {
 ///     return Err("an argument".into());
@@ -304,8 +304,8 @@ fn parse_number(text: &str) -> Option<i64> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::options::{OptionId, OptionValue};
-/// use vied::core::options::set::{SetOperation, apply_operation};
+/// use guru::core::options::{OptionId, OptionValue};
+/// use guru::core::options::set::{SetOperation, apply_operation};
 ///
 /// let current = OptionValue::StringList(vec!["indent".into(), "start".into()]);
 /// let value = apply_operation(OptionId::Backspace, &current, SetOperation::Add, "eol", "bs+=eol")?;

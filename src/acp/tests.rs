@@ -235,7 +235,7 @@ async fn another_protocol_version_fails_the_start() {
         AgentEvent::StartFailed { error, .. } => {
             assert_eq!(
                 error,
-                "the agent speaks ACP version 2; vied speaks version 1"
+                "the agent speaks ACP version 2; guru speaks version 1"
             );
         }
         other => panic!("expected StartFailed, got {other:?}"),
@@ -1027,7 +1027,7 @@ fn earlier_update(update: Value) -> crate::lsp::jsonrpc::Message {
 
 #[tokio::test(start_paused = true)]
 async fn the_conversation_a_loaded_session_replays_is_not_shown_again() {
-    // Review M8 H-4: `session/load` replays the conversation before it answers, and vied's
+    // Review M8 H-4: `session/load` replays the conversation before it answers, and guru's
     // transcript, which holds it already, showed it twice.
     let mut h = harness();
     with_sign_in(&h.fake, true);

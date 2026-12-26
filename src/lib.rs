@@ -1,4 +1,4 @@
-//! `vied`: a terminal text editor with Vim key bindings, written in async Rust.
+//! `guru`: a terminal text editor with Vim key bindings, written in async Rust.
 //!
 //! # Layers (design §4.2)
 //!
@@ -16,7 +16,7 @@
 //!
 //! | Crate | Purpose |
 //! |-------|---------|
-//! | `agent-client-protocol-schema` | The types of the Agent Client Protocol, which vied's own JSON-RPC transport carries to AI agents (design §16.1, D14) |
+//! | `agent-client-protocol-schema` | The types of the Agent Client Protocol, which guru's own JSON-RPC transport carries to AI agents (design §16.1, D14) |
 //! | `arboard` | The system clipboard (`"+` and `"*`) |
 //! | `blake3` | Content hashes in file fingerprints (design D37), names and checksums of recovery data, and the hash of an approved project configuration (design D29) |
 //! | `bytes` | Chunks of file data in environment streams |
@@ -28,7 +28,7 @@
 //! | `futures` | Boxed futures and streams for the `Environment` trait |
 //! | `imara-diff` | Line and character diffs for diff mode and Git's change signs (design §13, D22): the histogram and Myers algorithms |
 //! | `ignore` | `.gitignore` rules in the file tree, the picker's walk of local files (design §14), and the directories and glob patterns of language servers' file watches |
-//! | `lsp-types` | The types of the Language Server Protocol, which vied's own JSON-RPC transport carries (design §11.2, D19) |
+//! | `lsp-types` | The types of the Language Server Protocol, which guru's own JSON-RPC transport carries (design §11.2, D19) |
 //! | `notify` | Watching open local files for changes made by other programs, the files language servers register to be told about, and the index and `HEAD` of Git repositories |
 //! | `nucleo` | Fuzzy matching for the picker, on a small thread pool of its own (design D21) |
 //! | `openssh`, `openssh-sftp-client` | SSH environments (design §10.3, D12): commands over the system `ssh`'s multiplexed connection, and files over SFTP in the same connection |

@@ -53,7 +53,7 @@ const INPUT_QUEUE: usize = 1024;
 /// How long shutdown waits for a background task.
 const TASK_SHUTDOWN: Duration = Duration::from_secs(1);
 
-/// How long the LSP service may take to stop its servers as vied exits: their `shutdown`
+/// How long the LSP service may take to stop its servers as guru exits: their `shutdown`
 /// timeout and the kill after it.
 const LSP_SHUTDOWN: Duration = Duration::from_secs(5);
 /// How long shutdown waits for the journal writer to flush or remove recovery data.
@@ -62,7 +62,7 @@ const PERSIST_SHUTDOWN: Duration = Duration::from_secs(3);
 /// bounded wait for another instance's lock.
 const STATE_SHUTDOWN: Duration = Duration::from_secs(3);
 
-/// An error that stops vied from starting.
+/// An error that stops guru from starting.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     /// The directories could not be found or created.
@@ -162,9 +162,9 @@ async fn file_locations(files: &[&Path]) -> Result<Vec<StartupFile>, AppError> {
     Ok(found)
 }
 
-/// Handles the signals that stop vied, and SIGINT. While a program has the terminal
-/// (`handed_over`), SIGQUIT is ignored: `CTRL-\\` typed for that program reaches vied too, as
-/// Vim ignores it then. Otherwise it stops vied like SIGTERM.
+/// Handles the signals that stop guru, and SIGINT. While a program has the terminal
+/// (`handed_over`), SIGQUIT is ignored: `CTRL-\\` typed for that program reaches guru too, as
+/// Vim ignores it then. Otherwise it stops guru like SIGTERM.
 fn spawn_signals(
     tx: mpsc::Sender<ShutdownReason>,
     interrupt: Arc<AtomicBool>,
@@ -223,14 +223,14 @@ async fn stop_task(name: &str, handle: JoinHandle<()>) {
     }
 }
 
-/// Runs vied: the binary's whole job after parsing arguments.
+/// Runs guru: the binary's whole job after parsing arguments.
 ///
 /// The terminal is restored on every path out of this function, and by the panic hooks if it
 /// panics.
 ///
 /// # Errors
 ///
-/// Returns an error if vied cannot start: its directories, logging, or the terminal cannot be
+/// Returns an error if guru cannot start: its directories, logging, or the terminal cannot be
 /// set up, a file name is invalid, or the `+{command}` arguments are more than ten or not
 /// valid UTF-8.
 pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
@@ -247,11 +247,11 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         .await
         .map_err(AppError::from)?;
     let (level, source, level_warning) =
-        logging::initial_level(args.log_level, env.var_os("VIED_LOG").as_deref());
+        logging::initial_level(args.log_level, env.var_os("GURU_LOG").as_deref());
     let logging = logging::init(&dirs.log_dir(), level)
         .await
         .map_err(AppError::from)?;
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "vied starting");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "guru starting");
     let recovery = RecoveryRegistry::new();
     crash::install(dirs.crash_dir(), logging.recent(), recovery.clone());
     if args.recover && args.paths().next().is_none() {
@@ -295,7 +295,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
     let remote = remote_setup(&dirs, &env, &config.remote).await;
     let test_hooks = cfg!(feature = "test-util")
         && env
-            .var_os("VIED_TEST_HOOKS")
+            .var_os("GURU_TEST_HOOKS")
             .is_some_and(|value| value == "1");
 
     let mut terminal = match ui::terminal::enter() {
@@ -412,7 +412,7 @@ pub async fn run(args: Args) -> Result<ExitCode, crate::Error> {
         // After SIGHUP the terminal is gone (EIO, ENOTTY); shutting down continues regardless.
         tracing::debug!(%error, "could not restore the terminal");
     }
-    tracing::info!(status = status.0, "vied exiting");
+    tracing::info!(status = status.0, "guru exiting");
     drop(logging);
     Ok(ExitCode::from(status.0))
 }
@@ -478,7 +478,7 @@ async fn skip_list(patterns: Option<&[String]>, env: &impl EnvLookup) -> SkipLis
     }
 }
 
-/// Prints the recovery data found, for `vied -r` (`:help -r`).
+/// Prints the recovery data found, for `guru -r` (`:help -r`).
 async fn print_recovery_list(dirs: &paths::Dirs) {
     use std::io::Write as _;
     let roots: Vec<PathBuf> = std::iter::once(dirs.recovery_dir())
@@ -501,7 +501,7 @@ async fn print_recovery_list(dirs: &paths::Dirs) {
     let _ = stdout.flush();
 }
 
-/// The list `vied -r` prints. Paths and host names come from files and are shown with control
+/// The list `guru -r` prints. Paths and host names come from files and are shown with control
 /// characters made visible.
 fn recovery_report(
     listed: &[(
@@ -561,7 +561,7 @@ fn recovery_report(
     if !any {
         out.push_str("No recovery data found.\n");
     } else {
-        out.push_str("Run `vied -r FILE` to recover a file.\n");
+        out.push_str("Run `guru -r FILE` to recover a file.\n");
     }
     out
 }
@@ -660,7 +660,7 @@ async fn run_editor(
     editor.report_errors(startup_errors);
     if persist.is_none() {
         editor.report_errors(&[
-            "vied: crash recovery is off: the journal writer could not be started".to_string(),
+            "guru: crash recovery is off: the journal writer could not be started".to_string(),
         ]);
     }
     // The files in their order, even remote names that wait for a connection (review M7
@@ -678,7 +678,7 @@ async fn run_editor(
         .clone()
         .map(|store| spawn_state_load(store, service_tx.clone(), cancel.child_token()));
     if state.is_none() {
-        // No state file (`--clean`): no trust decisions are kept, and vied asks again.
+        // No state file (`--clean`): no trust decisions are kept, and guru asks again.
         let _ = service_tx.try_send(ServiceMessage::StateLoaded {
             state: Box::default(),
             notice: None,
@@ -846,7 +846,7 @@ async fn run_editor(
     status
 }
 
-/// How long the remote service may take to close its connections when vied exits.
+/// How long the remote service may take to close its connections when guru exits.
 const REMOTE_SHUTDOWN: Duration = Duration::from_secs(8);
 
 /// What the remote service needs, prepared before the terminal is taken.
@@ -873,7 +873,7 @@ async fn remote_setup(
         .runtime
         .iter()
         .cloned()
-        .chain([dirs.state.join("run"), tmp.join(format!("vied-{uid}"))]);
+        .chain([dirs.state.join("run"), tmp.join(format!("guru-{uid}"))]);
     let socket_name = format!("askpass-{}.sock", std::process::id());
     for dir in candidates {
         let control = dir.join("ssh");
@@ -937,7 +937,7 @@ fn start_remote(
         };
     };
     let mut tasks = Vec::new();
-    // `ssh` runs vied itself as its askpass helper.
+    // `ssh` runs guru itself as its askpass helper.
     let askpass = match std::env::current_exe() {
         Ok(program) => match askpass::AskpassServer::start(
             socket,
@@ -955,7 +955,7 @@ fn start_remote(
             }
         },
         Err(error) => {
-            tracing::warn!(%error, "vied's own program is not known; no askpass helper");
+            tracing::warn!(%error, "guru's own program is not known; no askpass helper");
             None
         }
     };
@@ -1004,7 +1004,7 @@ fn spawn_state_load(
                 }
                 ServiceMessage::StateLoaded {
                     state: Box::new(loaded.state),
-                    notice: loaded.notice.map(|notice| format!("vied: {notice}")),
+                    notice: loaded.notice.map(|notice| format!("guru: {notice}")),
                 }
             }
             Err(error) => {
@@ -1099,7 +1099,7 @@ mod tests {
         assert_eq!(
             report,
             "Recovery data found:\n  /home/a/notes^[[2J.txt\n      made by process 7 on host \
-             box^G, 5 minutes ago, in use\nRun `vied -r FILE` to recover a file.\n"
+             box^G, 5 minutes ago, in use\nRun `guru -r FILE` to recover a file.\n"
         );
         let none = recovery_report(&[(tmp.path().join("x"), Ok(Vec::new()))], modified);
         assert_eq!(none, "No recovery data found.\n");

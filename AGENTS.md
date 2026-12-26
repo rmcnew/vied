@@ -1,6 +1,6 @@
-# Agent Guide for vied
+# Agent Guide for guru
 
-This document is the entry point for AI coding agents and automated tools working in the `vied`
+This document is the entry point for AI coding agents and automated tools working in the `guru`
 repository. It describes the project, the mandatory rules every change must follow, the
 conventions that keep the codebase consistent, and the verification steps required before a
 task is reported as complete.
@@ -69,7 +69,7 @@ These rules apply to every change. Each one is explained in more detail later in
 
 ### 2.1 Purpose
 
-`vied` is a modern terminal text editor with `vim` key bindings and grammar, written in async
+`guru` is a modern terminal text editor with `vim` key bindings and grammar, written in async
 Rust. It provides a lean and efficient, mostly `vim`-compatible editing experience, adds
 features `vim` lacks, and changes behavior where the maintainers consider `vim`'s design a
 shortcoming.
@@ -114,7 +114,7 @@ and command-line history kept between sessions; and tree-sitter syntax highlight
 languages, themes, the status line and gutter, the mouse, the file tree, and the fuzzy finder
 (the picker); and quickfix and location lists, filled by `:grep` and `:make`, which run as
 background jobs and read their output with regex error formats; and a Language Server Protocol
-client over vied's own JSON-RPC transport, with project trust and project configuration; and
+client over guru's own JSON-RPC transport, with project trust and project configuration; and
 Vim's diff mode, and Git integration through the `git` program (the status, change signs,
 hunks, blame, and conflicts) in trusted projects; and remote environments: SSH hosts through
 the system `ssh` (with an askpass helper for interactive authentication) and containers through
@@ -167,7 +167,7 @@ The layout follows `rust-instructions.md` and design §24.1:
 - `src/lib.rs`: the library crate root, holding all editor logic; its documentation lists each
   dependency and its purpose.
 - `src/main.rs`: a thin binary that parses arguments, starts the runtime, and calls
-  `vied::app::run`, which sets up and restores the terminal.
+  `guru::app::run`, which sets up and restores the terminal.
 - `src/<module>/mod.rs`: one module per subsystem (see [§8](#8-architecture-principles)):
   `core/` (pure editor logic, including syntax highlighting in `core/syntax/` and the line
   diff in `core/diff/`), `ui/`, `env/`, `files/`, `config/`, `clipboard/`, `persist/`,
@@ -217,7 +217,7 @@ Update the table above whenever a top-level file or directory is added.
   Zellij. It names every package the tests need, including those the base image already has.
   Downloaded tools are pinned by version and SHA-256 hash; update both together.
 - The devcontainer runs privileged so that Podman can run containers inside it. Their images
-  and containers live in the `vied-podman-storage` volume. A privileged container is not an
+  and containers live in the `guru-podman-storage` volume. A privileged container is not an
   isolation boundary: code run inside it (builds, tests, language servers, agents) has about
   the same access to the host as the user who runs the container engine.
 - The crate uses **Rust edition 2024**.
@@ -302,10 +302,10 @@ project-specific detail. It does not replace that document.
 - Do **not** use `panic!`, `unreachable!`, `todo!`, or unchecked indexing (`slice[i]`) in
   paths where the input could be out of range. Prefer `.get(i)` and return an error.
 - Define error types with [`thiserror`](https://docs.rs/thiserror) (version 2). Each module
-  that can fail exposes its own error enum; the crate-level error type, `vied::Error` in
+  that can fail exposes its own error enum; the crate-level error type, `guru::Error` in
   [`src/error.rs`](src/error.rs), aggregates them with `#[from]` conversions.
   [`tests/error_types.rs`](tests/error_types.rs) fails if a `thiserror` type outside
-  `src/testing/` is neither a variant of `vied::Error` nor listed there as carried inside
+  `src/testing/` is neither a variant of `guru::Error` nor listed there as carried inside
   another error.
   - Give every variant an `#[error("...")]` message, and keep the underlying cause with
     `#[source]` or `#[from]` so that the error chain is preserved.
@@ -366,7 +366,7 @@ project-specific detail. It does not replace that document.
 
 ## 7. Design by Contract
 
-`vied` uses Design by Contract to define and enforce the agreements between modules. Contracts
+`guru` uses Design by Contract to define and enforce the agreements between modules. Contracts
 are written with the [`contracts`](https://docs.rs/contracts) crate.
 
 ### 7.1 Contracts vs. error handling
@@ -565,8 +565,8 @@ them without a strong reason.
 | Text buffer | [`ropey`](https://docs.rs/ropey) (1.6.x) | Built with `default-features = false` (only `simd`), so that `\n` is its only line break (design D32). Store ranges, marks, and cursors as byte offsets; convert to `ropey`'s char indices only at its API boundary. Hand rope clones (O(1)) to background work instead of sharing locks. Design: §5 |
 | Syntax highlighting | [`tree-sitter`](https://docs.rs/tree-sitter) (0.27.x) plus per-language grammar crates | Grammars are compiled in, each behind a `lang-*` Cargo feature (the default `lang-all` enables them all); loading grammars at runtime would need `unsafe` ([§6.3](#63-unsafe-code)). Grammar crates for the languages listed in design §9.2 may be added; others need approval, and updates are reviewed ([§16](#16-git-commits-and-pull-requests)). Queries come from the grammar crates. Parse in the syntax worker (`app::syntax`); the core runs highlight queries for a frame within a match limit and a time budget. Design: §9 |
 | Configuration | [`serde`](https://docs.rs/serde) (1.x) with [`toml`](https://docs.rs/toml) (1.x) | TOML files only; reject unknown keys (`deny_unknown_fields`) and report errors with file, line, and key path. Design: §17 |
-| SSH | [`openssh`](https://docs.rs/openssh) (0.11.x) with [`openssh-sftp-client`](https://docs.rs/openssh-sftp-client) (0.15.x) | Uses the system `ssh` with native multiplexing (`native-mux` only); vied starts the master itself with `StrictHostKeyChecking=yes`, because the crate's launcher always sets `BatchMode=yes`, and attaches with `Session::resume_mux`; file I/O over SFTP. Build remote commands with `arg` (shell-escaped), never `raw_arg` with untrusted text; values reach remote shells as positional parameters (`env/posix.rs`). `openssh-mux-client` is held at 0.17.9 in `Cargo.lock`, whose `typed-builder` builds with Rust 1.97. Design: §10.3 |
-| AI agents | [`agent-client-protocol-schema`](https://docs.rs/agent-client-protocol-schema) (1.26.x) | `vied` is an ACP client only, on stable protocol v1. Built with `default-features = false` (no `schemars`). The schema crate gives the protocol's types; vied carries them over its own JSON-RPC code (`crate::lsp::jsonrpc`, one message per line, `crate::acp::transport`) with a size limit on every message and bounded queues, because the SDK (`agent-client-protocol`) has neither (D14). It turns on `serde_json`'s `preserve_order` for the whole build, so JSON keys keep the order they were written in. Agents run in the project's environment, with the project root as working directory. Design: §16 |
+| SSH | [`openssh`](https://docs.rs/openssh) (0.11.x) with [`openssh-sftp-client`](https://docs.rs/openssh-sftp-client) (0.15.x) | Uses the system `ssh` with native multiplexing (`native-mux` only); guru starts the master itself with `StrictHostKeyChecking=yes`, because the crate's launcher always sets `BatchMode=yes`, and attaches with `Session::resume_mux`; file I/O over SFTP. Build remote commands with `arg` (shell-escaped), never `raw_arg` with untrusted text; values reach remote shells as positional parameters (`env/posix.rs`). `openssh-mux-client` is held at 0.17.9 in `Cargo.lock`, whose `typed-builder` builds with Rust 1.97. Design: §10.3 |
+| AI agents | [`agent-client-protocol-schema`](https://docs.rs/agent-client-protocol-schema) (1.26.x) | `guru` is an ACP client only, on stable protocol v1. Built with `default-features = false` (no `schemars`). The schema crate gives the protocol's types; guru carries them over its own JSON-RPC code (`crate::lsp::jsonrpc`, one message per line, `crate::acp::transport`) with a size limit on every message and bounded queues, because the SDK (`agent-client-protocol`) has neither (D14). It turns on `serde_json`'s `preserve_order` for the whole build, so JSON keys keep the order they were written in. Agents run in the project's environment, with the project root as working directory. Design: §16 |
 
 "Design" refers to the sections of
 [`designs/initial_design_2026-12-13.md`](designs/initial_design_2026-12-13.md).
@@ -587,7 +587,7 @@ when the decision was made; use the version in `Cargo.lock` once the crate is ad
 - **Initialize with `ratatui::try_init()`**, not `ratatui::init()`, because `init()` panics on
   failure. Call it after any other panic hooks are installed (ratatui installs a hook that
   restores the terminal), and call `ratatui::restore()` on every exit path.
-- **Keep one crossterm.** vied depends on `crossterm` directly for its `event-stream`
+- **Keep one crossterm.** guru depends on `crossterm` directly for its `event-stream`
   feature, at the version ratatui uses. CI and the `pre-commit` hook fail if
   `cargo tree --duplicates` shows a second copy; update both crates together.
 - **Redraw on demand.** Redraw when state changes or the terminal is resized, rather than on
@@ -605,7 +605,7 @@ when the decision was made; use the version in `Cargo.lock` once the crate is ad
 
 ## 9. Async and Concurrency
 
-`vied` uses [`tokio`](https://docs.rs/tokio) as its async runtime.
+`guru` uses [`tokio`](https://docs.rs/tokio) as its async runtime.
 
 - **The UI never blocks.** The input-and-render loop must not wait on disk, network, child
   processes, or other slow operations. Offload them to tokio tasks and deliver results through
@@ -651,7 +651,7 @@ when the decision was made; use the version in `Cargo.lock` once the crate is ad
   test name.
 - **Edge cases matter.** Test counts, empty buffers, the first and last lines, empty lines,
   multi-byte and wide characters, tabs, and line endings.
-- **Deviations are deliberate and documented.** Where `vied` intentionally differs from Vim,
+- **Deviations are deliberate and documented.** Where `guru` intentionally differs from Vim,
   get the user's agreement, document the difference in user-facing documentation, and add a
   test that pins the new behavior.
 - **Unicode correctness.** Cursor movement and rendering operate on grapheme clusters and
@@ -744,7 +744,7 @@ replacement (the `\` is removed), and every other `\` stays with the character a
 `\\` before the delimiter does not escape it. Then make each `\\` one `\`, as Perl does, and
 pass the rest to the expander as written; do not translate other Perl replacement syntax.
 
-| Purpose | vied (fancy-regex) | Perl |
+| Purpose | guru (fancy-regex) | Perl |
 |---------|--------------------|------|
 | Numbered group | `$1`, `${1}` | `$1`, `${1}` |
 | Numbered group followed by a letter or `_` | `${1}x` only (`$1x` means a group named `1x`) | `${1}x` or `$1x` |
@@ -779,7 +779,7 @@ pass the rest to the expander as written; do not translate other Perl replacemen
 
 ## 11. Security
 
-`vied` opens untrusted files, runs external programs, talks to remote hosts, and sends data to
+`guru` opens untrusted files, runs external programs, talks to remote hosts, and sends data to
 AI providers. Treat every boundary as hostile.
 
 - **Sanitize terminal output.** File contents, file names, Git output, LSP messages, and AI
@@ -857,10 +857,10 @@ AI providers. Treat every boundary as hostile.
   dev-dependency go in `tests/support/`. Integration tests that use them declare
   `required-features = ["test-util"]` in `Cargo.toml`.
 - **Editing cases.** [`tests/editing.rs`](tests/editing.rs) runs the table-driven cases in
-  [`tests/editing/`](tests/editing/) in vied's core and, where `vim` is installed, in Vim,
+  [`tests/editing/`](tests/editing/) in guru's core and, where `vim` is installed, in Vim,
   which must agree unless `tests/editing/vim_deviations.toml` lists the case. Cases that Vim
   cannot run (`vim = false`) say why in a comment. A case can load a quickfix or location
-  list (`quickfix`, `loclist`), which vied sets directly and Vim through `setqflist()` and
+  list (`quickfix`, `loclist`), which guru sets directly and Vim through `setqflist()` and
   `setloclist()`, and check the current entries (`qfidx`, `llidx`). A case can compare the
   file with a second one in diff mode (`other`, checked afterwards with `other_after`), which
   both open with `:vert diffsplit`. Captured shell commands
@@ -888,10 +888,10 @@ AI providers. Treat every boundary as hostile.
   on a free local port, with a generated host key, user key, `known_hosts`, and an
   `ssh_config` passed with `-F`, so the user's SSH configuration is never read; it checks
   conformance, reconnecting, refused host keys, and a key passphrase relayed through the
-  askpass helper (the real binary, `CARGO_BIN_EXE_vied`), a lost connection, and remote
+  askpass helper (the real binary, `CARGO_BIN_EXE_guru`), a lost connection, and remote
   processes killed when dropped. Its container tests run Alpine and a shell-less image
   (`registry.k8s.io/pause`) with Podman, check that links in a bind mount never reach host
-  files, that mounts are verified (a single-file mount, a container user other than vied's),
+  files, that mounts are verified (a single-file mount, a container user other than guru's),
   and run `:Container up` with the Dev Containers CLI. All are ignored by default (plan A8).
   In the default suite, `env::container`'s unit tests use a fake engine, a shell script whose
   `exec` runs commands on this machine and whose `inspect` prints a JSON file, and `env::ssh`'s
@@ -909,16 +909,16 @@ AI providers. Treat every boundary as hostile.
   pseudo-terminal (`portable-pty`) with a temporary home and XDG directories. They check what is
   on screen through the harness's screen model, because ratatui writes only the cells that
   change. Test-only hooks in the binary, such as `:DebugPanic`, exist only with the `test-util`
-  feature and run only when `VIED_TEST_HOOKS=1` is set. The harness also sets `XDG_RUNTIME_DIR`,
+  feature and run only when `GURU_TEST_HOOKS=1` is set. The harness also sets `XDG_RUNTIME_DIR`,
   because test files under the system's temporary directory are on the persistence skip list. A
-  test can give vied a `PATH` of its own (`Vied::start_with_path`), so that the fallback for a
+  test can give guru a `PATH` of its own (`Guru::start_with_path`), so that the fallback for a
   program that is not installed (`grep` for `rg`) runs on every machine, not only on those
   without the program. The agent pane's tests run a fake ACP agent written in POSIX `sh`, set as
-  `[agents.fake]` in the test's configuration, which reads vied's messages one line at a time
+  `[agents.fake]` in the test's configuration, which reads guru's messages one line at a time
   and finds their ids with `sed` (JSON keys keep the order they were written in, so `"jsonrpc"`
-  comes first). Crash-recovery tests kill vied (SIGKILL, SIGTERM, SIGHUP), restart it on the
+  comes first). Crash-recovery tests kill guru (SIGKILL, SIGTERM, SIGHUP), restart it on the
   same home, and recover; they wait for the recovery data by replaying it with
-  `vied::persist::format`. Esc goes to the terminal alone, because Esc followed by a key in the
+  `guru::persist::format`. Esc goes to the terminal alone, because Esc followed by a key in the
   same read is decoded as Alt and that key.
 - **No process-global state in tests.** Code reads environment variables through an injected
   lookup (`app::paths::EnvLookup`), so tests never call `std::env::set_var`, which is `unsafe`
@@ -944,9 +944,9 @@ AI providers. Treat every boundary as hostile.
   mode with `--ignored --nocapture`. The baseline is recorded in the implementation plan, with
   the M3 measurements of highlighting, typing in a highlighted 1,000,000-line file, and the
   picker's first results from 100,000 files.
-- **Fuzz targets.** Every parser of input from outside vied has a fuzz target in
+- **Fuzz targets.** Every parser of input from outside guru has a fuzz target in
   [`tests/fuzz.rs`](tests/fuzz.rs): a property test over arbitrary bytes, text made of the
-  parser's special characters, and valid inputs damaged at random. Files vied reads back from
+  parser's special characters, and valid inputs damaged at random. Files guru reads back from
   earlier sessions are also fed through the whole editor (`a_tampered_undo_file_never_breaks_undo`,
   `a_hostile_state_file_never_breaks_the_editor`). They run with 256 cases in the default suite.
   The weekly `fuzz` CI job runs them with many more, set with `PROPTEST_CASES`. A new parser of
@@ -983,7 +983,7 @@ AI providers. Treat every boundary as hostile.
   ///
   /// ```
   /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-  /// let count = vied::grammar::parse_count("3")?;
+  /// let count = guru::grammar::parse_count("3")?;
   /// assert_eq!(count, 3);
   /// # Ok(())
   /// # }
@@ -1069,7 +1069,7 @@ Notes:
 - Pull request descriptions summarize the change, explain the motivation, list how it was
   verified, and call out any intentional Vim deviations, new dependencies, or contract changes.
 - A change that updates a tree-sitter grammar crate gets its own review of the grammar's
-  changes: its C sources are compiled into vied but are outside `cargo audit`'s coverage
+  changes: its C sources are compiled into guru but are outside `cargo audit`'s coverage
   (design §24.2), and a changed query changes how that language is highlighted (check its
   rendering snapshot).
 - Contributions are licensed under AGPL-3.0 (see [`LICENSE`](LICENSE)). Do not copy code from

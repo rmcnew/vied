@@ -1,28 +1,28 @@
 # Git {#git} {#git.md}
 
-vied shows where a file stands in its Git repository: the branch in the status line, the
+guru shows where a file stands in its Git repository: the branch in the status line, the
 status of files in the file tree, and signs beside the lines changed since the version in the
 index. It moves between the changes, previews them, puts the index's lines back, tells who
 last changed a line, and compares a buffer with its index version in diff mode. Staging,
 committing, and history are left to `git` itself.
 
-vied runs the `git` program found in `PATH`, with the repository's own configuration, hooks,
+guru runs the `git` program found in `PATH`, with the repository's own configuration, hooks,
 and file system monitor. Without `git`, Git features are off, with the message "git is not
 installed; Git features are off".
 
-`git` works on the repository vied found and no other. vied leaves out of its environment
+`git` works on the repository guru found and no other. guru leaves out of its environment
 the variables that point `git` at another repository or change what it reads (`GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_COUNT`, and the others that `git rev-parse
---local-env-vars` lists) and those that name an author or committer, so that running vied
+--local-env-vars` lists) and those that name an author or committer, so that running guru
 from a Git hook changes nothing; `git` also looks no higher than the repository's directory.
-If `git` still takes another directory for the top of the repository, vied stops with the
+If `git` still takes another directory for the top of the repository, guru stops with the
 message "git found the repository at {found}, not at {root}".
 
 ## Trusted projects only {#git-trust}
 
 A repository's configuration can make `git` run programs (`core.fsmonitor`, filter drivers,
-and others), so vied runs `git` only in a trusted project (see [project-trust](#)). In a
-project that is not trusted, vied only looks for the `.git` directory, which runs nothing, and
+and others), so guru runs `git` only in a trusted project (see [project-trust](#)). In a
+project that is not trusted, guru only looks for the `.git` directory, which runs nothing, and
 the status line says `Git off: untrusted`. Once the project is trusted, with `:Trust`, Git
 features start; `:Trust revoke` stops them.
 
@@ -46,8 +46,8 @@ holding changed files. The letters are those of `git status`:
 | `?` | Not tracked |
 | `U` | A merge left conflicts in it (also on the directories holding it) |
 
-The status is read again after vied writes a file, when the terminal regains focus, after a
-shell command, and when the repository's index, `HEAD`, or a branch or tag changes. Where vied
+The status is read again after guru writes a file, when the terminal regains focus, after a
+shell command, and when the repository's index, `HEAD`, or a branch or tag changes. Where guru
 cannot watch the repository for changes, it reads the status every 30 seconds, and reads a
 file's index version again when the index has a new one.
 
@@ -126,8 +126,8 @@ blame = false
 
 | Key | Meaning |
 |-----|---------|
-| `enabled` {#config-git.enabled} | Whether vied uses Git at all (default `true`) |
+| `enabled` {#config-git.enabled} | Whether guru uses Git at all (default `true`) |
 | `signs` {#config-git.signs} | Whether the sign column shows changes against the index (default `true`); [`]h`](#), [`[h`](#), and the commands work either way |
 | `blame` {#config-git.blame} | Whether the cursor line shows who last changed it, at its end, once the cursor has stayed on it for a moment (default `false`), in the [GitBlame](#highlight-groups) group |
 
-The `[git]` section applies when vied starts, and only from the user configuration.
+The `[git]` section applies when guru starts, and only from the user configuration.

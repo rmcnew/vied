@@ -104,11 +104,11 @@ impl Editor {
                  (see :help undo-persistence)"
             )),
             UndoRead::Newer => self.info(format!(
-                "\"{name}\": the undo file was written by a newer vied and is left alone"
+                "\"{name}\": the undo file was written by a newer guru and is left alone"
             )),
             UndoRead::Unusable(reason) => self.set_message(
                 MessageKind::Error,
-                format!("vied: the undo file of \"{name}\" cannot be used: {reason}"),
+                format!("guru: the undo file of \"{name}\" cannot be used: {reason}"),
             ),
         }
     }

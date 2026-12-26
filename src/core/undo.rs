@@ -164,8 +164,8 @@ pub enum TimeStep {
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::time::Duration;
-/// use vied::core::text::{ByteIdx, Edit, Position, Text, Transaction};
-/// use vied::core::undo::UndoTree;
+/// use guru::core::text::{ByteIdx, Edit, Position, Text, Transaction};
+/// use guru::core::undo::UndoTree;
 ///
 /// let mut text = Text::from("abc");
 /// let mut tree = UndoTree::new(Duration::ZERO);
@@ -709,8 +709,8 @@ impl UndoTree {
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use std::time::Duration;
-    /// use vied::core::text::{ByteIdx, Edit, Position, Text, Transaction};
-    /// use vied::core::undo::UndoTree;
+    /// use guru::core::text::{ByteIdx, Edit, Position, Text, Transaction};
+    /// use guru::core::undo::UndoTree;
     ///
     /// let mut text = Text::from("abc");
     /// let mut tree = UndoTree::new(Duration::ZERO);

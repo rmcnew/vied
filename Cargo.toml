@@ -1,18 +1,18 @@
 [package]
-name = "vied"
+name = "guru"
 version = "1.0.0"
 edition = "2024"
 authors = ["Richard Scott McNew"]
 description = "A terminal text editor with Vim key bindings and grammar"
 license = "AGPL-3.0-only"
 readme = "README.md"
-repository = "https://github.com/rmcnew/vied"
-#documentation = "https://docs.rs/vied"  # uncomment after initial publishing to crates.io
+repository = "https://github.com/rmcnew/guru"
+#documentation = "https://docs.rs/guru"  # uncomment after initial publishing to crates.io
 rust-version = "1.97.1"
 
 [dependencies]
 # The types of the Agent Client Protocol, stable protocol version 1 (design §16, D14, plan
-# M8.0). vied's own JSON-RPC transport (`crate::acp`) carries them, with a limit on every
+# M8.0). guru's own JSON-RPC transport (`crate::acp`) carries them, with a limit on every
 # message and bounded queues (design G28), as for LSP; the SDK crate `agent-client-protocol`
 # has neither. Apache-2.0; without the default `schemars` feature.
 agent-client-protocol-schema = { version = "1.26.1", default-features = false }
@@ -30,18 +30,18 @@ encoding_rs = "0.8.44"
 fancy-regex = "0.21"
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
 # Line and character diffs for diff mode and Git change signs (design §13, D22, batch B6).
-# Apache-2.0; without the default `unified_diff` feature, which vied does not use.
+# Apache-2.0; without the default `unified_diff` feature, which guru does not use.
 imara-diff = { version = "0.2.0", default-features = false }
 # Directory walks for the file picker and `.gitignore` rules for the file tree and the picker
 # (plan M3.7, M3.8, batch B4).
 ignore = "0.4.35"
-# Language Server Protocol types (design §11.2, D19, batch B5). vied's own JSON-RPC transport
+# Language Server Protocol types (design §11.2, D19, batch B5). guru's own JSON-RPC transport
 # (`crate::lsp`) carries them, with limits on every message (design G28).
 lsp-types = "0.97.0"
 # Watching open local files for changes made by others (design §5.6).
 notify = "9.0.0"
 # SSH environments (design §10.3, D12, plan M7.2): the system `ssh` with native multiplexing.
-# vied starts the master connection itself, so that interactive authentication goes through
+# guru starts the master connection itself, so that interactive authentication goes through
 # its askpass helper (design Q1), and attaches to it with `Session::resume_mux`.
 openssh = { version = "0.11.6", default-features = false, features = ["native-mux"] }
 # File access on SSH hosts over SFTP, through the same multiplexed connection (design §10.3).
@@ -112,7 +112,7 @@ proptest = "1.12.0"
 tempfile = "3.27.0"
 
 [features]
-# Every grammar is built in by default; `--no-default-features` builds vied without them, and
+# Every grammar is built in by default; `--no-default-features` builds guru without them, and
 # a list of `lang-*` features picks some (plan M3.0, design §9.2).
 default = ["lang-all"]
 lang-all = [

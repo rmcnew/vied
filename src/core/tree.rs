@@ -138,8 +138,8 @@ enum DirState {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::{EnvPath, Location};
-/// use vied::core::tree::{FileTree, RowKind, TreeEntry, TreeListing};
+/// use guru::core::location::{EnvPath, Location};
+/// use guru::core::tree::{FileTree, RowKind, TreeEntry, TreeListing};
 ///
 /// let root = EnvPath::new("/project")?;
 /// let mut tree = FileTree::new(Location::local(root.clone()));
@@ -596,8 +596,8 @@ fn build_ignore(dir: &EnvPath, text: &str) -> Option<Gitignore> {
 ///
 /// ```
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// use vied::core::location::EnvPath;
-/// use vied::core::tree::moved_path;
+/// use guru::core::location::EnvPath;
+/// use guru::core::tree::moved_path;
 ///
 /// let from = EnvPath::new("/p/old")?;
 /// let to = EnvPath::new("/p/new")?;

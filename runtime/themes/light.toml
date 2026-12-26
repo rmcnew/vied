@@ -1,4 +1,4 @@
-# vied's light theme (`:colorscheme light`). Colors are downsampled on terminals with fewer
+# guru's light theme (`:colorscheme light`). Colors are downsampled on terminals with fewer
 # than 16 million. See `:help theme-files` for the format.
 
 [palette]

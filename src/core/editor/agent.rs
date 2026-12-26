@@ -4,11 +4,11 @@
 //! Each session is one agent process, started by the ACP service in the project's
 //! environment (design D24) with the tab page's working directory as the project root. The
 //! pane is a right-hand panel of two windows: the transcript, a read-only Markdown buffer that
-//! vied renders from the session's [`Transcript`], and the prompt below it, an ordinary buffer
+//! guru renders from the session's [`Transcript`], and the prompt below it, an ordinary buffer
 //! edited with every Vim command. The transcript window's status line is the session's header,
 //! and the prompt window's lists the context attached to the next prompt.
 //!
-//! Agents ask before they act, and vied asks the user: permission requests, commands, and
+//! Agents ask before they act, and guru asks the user: permission requests, commands, and
 //! reads and writes that leave the project wait in a queue and are asked one at a time in
 //! Normal mode, when no typed key can answer them by accident, with the safe answer first.
 
@@ -340,13 +340,13 @@ impl Editor {
             .unwrap_or_else(|| DEFAULT_AGENT.to_string());
         let Some(config) = self.agents.config.get(&name).cloned() else {
             self.error(format!(
-                "vied: no agent named {name}; agents: {}",
+                "guru: no agent named {name}; agents: {}",
                 self.agents.config.names().join(", ")
             ));
             return;
         };
         let Some(root) = self.current_dir().cloned() else {
-            self.error("vied: the working directory is not known");
+            self.error("guru: the working directory is not known");
             return;
         };
         self.agents.next_session += 1;
@@ -542,7 +542,7 @@ impl Editor {
             })));
     }
 
-    /// Adds a note of vied's to a session's transcript.
+    /// Adds a note of guru's to a session's transcript.
     pub(super) fn agent_note(&mut self, id: SessionId, text: impl Into<String>) {
         if let Some(session) = self.agents.session_mut(id) {
             let turn = session.current_turn();
@@ -592,7 +592,7 @@ impl Editor {
                 }
                 self.agent_note(id, format!("could not start: {error}"));
                 let name = self.agent_name(id);
-                self.error(format!("vied: agent {name}: {error}"));
+                self.error(format!("guru: agent {name}: {error}"));
             }
             AgentEvent::AuthRequired {
                 methods, command, ..
@@ -761,7 +761,7 @@ impl Editor {
         self.drop_agent_questions(id);
         if let Err(error) = &result {
             let name = self.agent_name(id);
-            self.error(format!("vied: agent {name}: {error}"));
+            self.error(format!("guru: agent {name}: {error}"));
         }
         if wrote {
             match review {
@@ -1327,7 +1327,7 @@ impl Editor {
             Question::CleanStart { session, buffers } => match picked {
                 1 => self.agent_save_then_send(session, buffers),
                 2 => self.agent_send_now(session),
-                _ => self.info("vied: not sent"),
+                _ => self.info("guru: not sent"),
             },
             Question::RestoreChanged {
                 session,
@@ -1686,7 +1686,7 @@ impl Editor {
         let target = self.agent_target();
         let need = |editor: &mut Self| -> Option<SessionId> {
             if target.is_none() {
-                editor.error("vied: no agent session; :Agent new starts one");
+                editor.error("guru: no agent session; :Agent new starts one");
             }
             target
         };
@@ -1706,7 +1706,7 @@ impl Editor {
             ("sessions", []) => self.agent_sessions(),
             ("show", [n]) => match n.parse::<u64>().map(SessionId) {
                 Ok(id) if self.agents.session(id).is_some() => self.agent_show(id, true),
-                _ => self.error(format!("vied: no agent session {n}")),
+                _ => self.error(format!("guru: no agent session {n}")),
             },
             ("send", []) => {
                 if let Some(id) = need(self) {
@@ -1760,7 +1760,7 @@ impl Editor {
                     [n] => match n.parse::<u64>() {
                         Ok(turn) => Some(turn),
                         Err(_) => {
-                            self.error(format!("vied: not a turn number: {n}"));
+                            self.error(format!("guru: not a turn number: {n}"));
                             return;
                         }
                     },
@@ -1778,14 +1778,14 @@ impl Editor {
             ("help", []) => {
                 let _ = self.help("agent");
             }
-            _ => self.error(format!("vied: unknown :Agent command: {}", args.trim())),
+            _ => self.error(format!("guru: unknown :Agent command: {}", args.trim())),
         }
     }
 
     /// `:Agent sessions`: picks a session to show.
     fn agent_sessions(&mut self) {
         if self.agents.sessions.is_empty() {
-            self.error("vied: no agent session; :Agent new starts one");
+            self.error("guru: no agent session; :Agent new starts one");
             return;
         }
         let items: Vec<PickerItem> = self
@@ -1814,7 +1814,7 @@ impl Editor {
     fn agent_cancel(&mut self, id: SessionId) {
         let running = self.agents.session(id).is_some_and(|s| s.turn.is_some());
         if !running {
-            self.info("vied: no turn is running");
+            self.info("guru: no turn is running");
             return;
         }
         self.effects
@@ -1852,7 +1852,7 @@ impl Editor {
             .map(|i| i.modes.iter().map(|m| m.id.clone()).collect())
             .unwrap_or_default();
         match mode {
-            None if modes.is_empty() => self.info("vied: the agent offers no modes"),
+            None if modes.is_empty() => self.info("guru: the agent offers no modes"),
             None => {
                 let current = session.mode.clone().unwrap_or_default();
                 let shown: Vec<String> = modes
@@ -1868,7 +1868,7 @@ impl Editor {
                 self.info(format!("modes: {}", shown.join(" ")));
             }
             Some(mode) if !modes.iter().any(|m| m == mode) => {
-                self.error(format!("vied: the agent offers no mode {mode}"));
+                self.error(format!("guru: the agent offers no mode {mode}"));
             }
             Some(mode) => self
                 .effects
@@ -1899,7 +1899,7 @@ impl Editor {
     fn agent_add(&mut self, id: SessionId, lines: Option<(LineIdx, LineIdx)>, diagnostics: bool) {
         let buffer = self.window.buffer();
         let Some(location) = self.buffers.get(buffer).and_then(|b| b.location()).cloned() else {
-            self.error("vied: :Agent add attaches a file's buffer");
+            self.error("guru: :Agent add attaches a file's buffer");
             return;
         };
         let attachment = if diagnostics {
@@ -1923,7 +1923,7 @@ impl Editor {
                 })
                 .unwrap_or_default();
             if list.is_empty() {
-                self.info("vied: the buffer has no diagnostics");
+                self.info("guru: the buffer has no diagnostics");
                 return;
             }
             Attachment::Diagnostics {
@@ -1943,7 +1943,7 @@ impl Editor {
         if !session.attachments.contains(&attachment) {
             session.attachments.push(attachment);
         }
-        self.info(format!("vied: attached {label}"));
+        self.info(format!("guru: attached {label}"));
         self.agent_header(id);
     }
 
@@ -1960,16 +1960,16 @@ impl Editor {
         match &session.state {
             SessionState::Ready => {}
             SessionState::Starting | SessionState::SigningIn => {
-                self.error("vied: the agent is not ready yet");
+                self.error("guru: the agent is not ready yet");
                 return;
             }
             SessionState::Failed(_) | SessionState::Ended(_) => {
-                self.error("vied: the agent is not running; :Agent restart starts it again");
+                self.error("guru: the agent is not running; :Agent restart starts it again");
                 return;
             }
         }
         if session.turn.is_some() {
-            self.error("vied: the agent is working; :Agent cancel stops it");
+            self.error("guru: the agent is working; :Agent cancel stops it");
             return;
         }
         let empty = self
@@ -1977,7 +1977,7 @@ impl Editor {
             .get(session.prompt_buffer)
             .is_none_or(|b| b.text().contents().trim().is_empty());
         if empty && session.attachments.is_empty() {
-            self.error("vied: the prompt is empty");
+            self.error("guru: the prompt is empty");
             return;
         }
         let (env, root) = (session.env.clone(), session.root.clone());
@@ -2113,7 +2113,7 @@ fn place_risk(place: &Place, root: &EnvPath) -> String {
         Place::Protected(dir) => {
             let why = match dir.as_str() {
                 ".git" => "Git's hooks and configuration run code",
-                ".vied" => "vied's project configuration can run commands",
+                ".guru" => "guru's project configuration can run commands",
                 ".devcontainer" => "the development container's definition runs commands",
                 _ => "its files can run code",
             };
